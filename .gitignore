@@ -1,0 +1,33 @@
+# Build artifacts & compiled binaries
+build/
+dist/
+*.exe
+*.dll
+*.o
+*.obj
+*.res
+*.pdb
+*.map
+*.zip
+
+# Local video recording, capture & promo scratch files
+.video-work/
+*.mp4
+*.mp3
+*.wav
+*.mov
+*.mkv
+HyperTask-*.jpg
+HyperTask-*.csv
+HyperTask-*-description.txt
+assets/hypertask_icon_256.png
+
+# Python & IDE caches
+__pycache__/
+*.pyc
+.vscode/
+.vs/
+.idea/
+*.swp
+Thumbs.db
+desktop.ini

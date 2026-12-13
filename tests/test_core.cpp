@@ -1,0 +1,298 @@
+#include "../src/core/nt_engine.hpp"
+#include "../src/core/process_model.hpp"
+#include "../src/core/process_ops.hpp"
+#include "../src/core/system_info.hpp"
+#include "../src/core/types.hpp"
+#include "../src/core/win_compat.hpp"
+#include "../src/theme/i18n.hpp"
+
+#include <windows.h>
+
+#include <cmath>
+#include <cstring>
+#include <iostream>
+#include <string>
+
+using namespace ht::core;
+
+static int g_failures = 0;
+
+#define CHECK(cond, msg)                                                           \
+    do {                                                                           \
+        if (!(cond)) {                                                             \
+            std::cerr << "[FAIL] " << (msg) << " (" << #cond << ")\n";             \
+            ++g_failures;                                                          \
+        } else {                                                                   \
+            std::cout << "[PASS] " << (msg) << "\n";                               \
+        }                                                                          \
+    } while (0)
+
+static void test_ring_buffer() {
+    RingBuffer<float, 4> rb;
+    CHECK(rb.empty() && rb.size() == 0, "RingBuffer starts empty");
+    rb.push(1.0f);
+    rb.push(2.0f);
+    rb.push(3.0f);
+    CHECK(rb.size() == 3 && rb.at(0) == 1.0f && rb.latest() == 3.0f, "RingBuffer partial fill order");
+    rb.push(4.0f);
+    rb.push(5.0f);
+    CHECK(rb.size() == 4 && rb.at(0) == 2.0f && rb.at(3) == 5.0f && rb.latest() == 5.0f, "RingBuffer wrap-around");
+}
+
+static void test_nt_engine_live() {
+    NtEngine engine;
+    CHECK(engine.logical_cores() >= 1, "NtEngine detects logical CPU cores");
+
+    SystemSnapshot snap{};
+    CHECK(engine.sample(snap), "NtEngine initial deep sample succeeds");
+    CHECK(snap.processes.size() > 10, "NtEngine enumerates live Windows processes");
+    CHECK(snap.sys.mem_total_bytes > 100ULL * 1024ULL * 1024ULL, "NtEngine reads physical RAM");
+
+    const uint32_t self_pid = GetCurrentProcessId();
+    bool found_self = false;
+    for (const auto& p : snap.processes) {
+        if (p.pid == self_pid) {
+            found_self = true;
+            CHECK(p.working_set_bytes > 0 && p.private_bytes > 0 && p.private_bytes <= p.working_set_bytes && p.commit_bytes > 0,
+                  "Self process has valid Private Working Set (<= Total WorkingSet) & Commit bytes");
+            CHECK(p.name_len > 0, "Self process has non-empty UTF-8 image name");
+            break;
+        }
+    }
+    CHECK(found_self, "NtEngine finds current test process");
+
+    Sleep(25);
+    CHECK(engine.sample(snap), "NtEngine steady-state deep sample succeeds");
+    CHECK(snap.sys.heap_allocs_per_tick == 0, "NtEngine performs ZERO heap allocations on steady-state tick");
+    CHECK(engine.sample_fast_tick(snap), "NtEngine Tier-1 fast tick (Class 252) succeeds");
+    CHECK(engine.sample_system_only(snap), "NtEngine system-only minimized tick succeeds");
+
+    // Simulate holding F5 at ~30Hz (30ms repeat) for 450ms -> verify rolling >=350ms baseline avoids 0%/50%/100% quantization!
+    int non_quantized_samples = 0;
+    for (int k = 0; k < 16; ++k) {
+        Sleep(30);
+        // Generate small deterministic CPU work so at least one core has fractional load
+        volatile uint64_t spin = 0;
+        for (int s = 0; s < 150000; ++s) spin += static_cast<uint64_t>(s);
+        (void)spin;
+        engine.sample_system_only(snap);
+        if (k >= 12) {
+            for (uint32_t c = 0; c < snap.sys.logical_cores; ++c) {
+                const float v = snap.sys.core_cpu_percent[c];
+                if (v > 2.0f && v < 98.0f && std::fabs(v - 50.0f) > 2.0f) {
+                    ++non_quantized_samples;
+                }
+            }
+        }
+    }
+    CHECK(non_quantized_samples > 0, "Rapid 30Hz F5 refresh produces smooth non-quantized per-core CPU% (not stuck at 0/50/100%)");
+}
+
+static void test_hardware_and_app_history() {
+    HardwareSpecs hw{};
+    init_hardware_specs(hw);
+    CHECK(!hw.cpu.brand_name.empty() && !hw.cpu.short_name.empty(), "CPU brand & short model queried from Registry");
+    CHECK(hw.cpu.physical_cores >= 1 && hw.cpu.logical_cores >= hw.cpu.physical_cores, "CPU core topology valid");
+    CHECK(!hw.disk_hw.media_type.empty(), "Disk media type detected (SSD/NVMe/HDD)");
+    CHECK(!hw.volumes.empty(), "Local fixed disk volumes enumerated");
+    CHECK(GetModuleHandleW(L"dxgi.dll") == nullptr, "Zero dxgi.dll loaded at startup (saves ~25 MB RAM)");
+    CHECK(GetModuleHandleW(L"gdiplus.dll") == nullptr, "Zero gdiplus.dll loaded (100% pure Win32 GDI!)");
+    CHECK(GetModuleHandleW(L"shell32.dll") == nullptr, "Zero shell32.dll loaded at startup (saves ~45 MB Shell/D3D/Storage DLLs!)");
+    CHECK(GetModuleHandleW(L"wlanapi.dll") == nullptr, "wlanapi.dll unloaded immediately after SSID query");
+
+    // Verify synchronized hardware + PDH dynamic update
+    NtEngine engine;
+    SystemSnapshot snap{};
+    engine.sample(snap);
+    Sleep(40);
+    engine.sample_hybrid(snap);
+    update_hardware_dynamic(hw, snap, true, true);
+    Sleep(80);
+    engine.sample_hybrid(snap);
+    update_hardware_dynamic(hw, snap, true, true);
+    apply_gpu_pid_util(snap, hw);
+    apply_net_pid_bps(snap, hw);
+    CHECK(hw.gpu.available && !hw.gpu.name.empty(), "GPU detected via Registry/PDH with driver info");
+    const bool is_virtual_gpu = (hw.gpu.name.find("Basic") != std::string::npos ||
+                                 hw.gpu.name.find("Hyper-V") != std::string::npos ||
+                                 hw.gpu.name.find("Remote") != std::string::npos ||
+                                 hw.gpu.name.find("VMware") != std::string::npos ||
+                                 hw.gpu.name.find("VirtualBox") != std::string::npos);
+    CHECK(is_virtual_gpu ? !hw.gpu.engines.empty() : hw.gpu.engines.size() >= 4,
+          "Dynamic GPU engine channels discovered (virtual adapter >=1, hardware GPU >=4)");
+    std::cout << "[INFO] GPU 0: " << hw.gpu.name << " (" << hw.gpu.engines.size() << " engines, "
+              << hw.gpu_pid_util.size() << " active GPU PIDs, SharedUsed=" << (hw.gpu.shared_used_bytes / (1024 * 1024)) << " MB)\n";
+    std::cout << "[INFO] TCP EStats active net PIDs: " << hw.net_pid_bps.size() << "\n";
+    for (const auto& kv : hw.net_pid_bps) {
+        std::cout << "  -> PID " << kv.first << " = " << kv.second << " B/s\n";
+    }
+    if (hw.npu.available) {
+        std::cout << "[INFO] NPU 0: " << hw.npu.name << " (Ver " << hw.npu.driver_version << ")\n";
+    }
+    std::cout << "[INFO] Disk 0: " << hw.disk_hw.media_type << " | " << hw.disk_hw.model << "\n";
+    std::cout << "[INFO] Net: " << hw.net.type_label << " | SSID=" << hw.net.ssid << " | " << hw.net.name << "\n";
+
+    // Verify AppHistoryTracker aggregation and baseline reset
+    AppHistoryTracker hist;
+    hist.update(snap);
+    CHECK(!hist.entries().empty(), "AppHistoryTracker aggregates running applications");
+    hist.reset_baseline(snap);
+    bool all_zero_after_reset = true;
+    for (const auto& e : hist.entries()) {
+        if (e.cpu_time_100ns != 0 || e.disk_read_bytes != 0 || e.disk_write_bytes != 0) {
+            all_zero_after_reset = false;
+            break;
+        }
+    }
+    CHECK(all_zero_after_reset, "AppHistoryTracker reset_baseline zeroes cumulative counters");
+
+    // Verify Startup apps & Services enumeration
+    auto startups = query_startup_apps();
+    auto services = query_windows_services();
+    CHECK(!services.empty(), "SCM enumerates Windows services");
+    std::cout << "[INFO] SMBIOS RAM: " << hw.ram_hw.speed_mts << " MT/s, slots "
+              << hw.ram_hw.slots_used << "/" << hw.ram_hw.slots_total
+              << " (" << hw.ram_hw.mem_type << " " << hw.ram_hw.form_factor << ")\n";
+    std::cout << "[INFO] Startup apps: " << startups.size() << ", Services: " << services.size() << "\n";
+}
+
+static void test_process_model_and_ops() {
+    SystemSnapshot snap{};
+    snap.sys.logical_cores = 8;
+    auto add_proc = [&](uint32_t pid, uint32_t ppid, const char* name, float cpu, uint64_t mem, uint64_t ctime, uint64_t net_bps = 0) {
+        ProcessRecord r{};
+        r.pid = pid; r.parent_pid = ppid; r.cpu_percent = cpu;
+        r.working_set_bytes = mem; r.private_bytes = mem; r.create_time_100ns = ctime;
+        r.net_bps = net_bps;
+        r.status = ProcessStatus::Running;
+        r.name_len = static_cast<uint8_t>(std::strlen(name));
+        std::memcpy(r.name, name, r.name_len + 1);
+        snap.processes.push_back(r);
+    };
+
+    add_proc(100, 4, "explorer.exe", 2.0f, 80ULL << 20, 100, 12000);
+    add_proc(200, 100, "chrome.exe", 12.5f, 300ULL << 20, 200, 450000);
+    add_proc(201, 200, "chrome_gpu.exe", 6.0f, 150ULL << 20, 300, 0);
+    add_proc(300, 4, "notepad.exe", 0.1f, 15ULL << 20, 150, 950000);
+
+    ProcessModel model;
+    ProcessQuery q{};
+    q.sort_column = SortColumn::Cpu;
+    q.sort_descending = true;
+    model.update(snap, q);
+    CHECK(model.row_count() == 4 && model.rows()[0].pid == 200, "Flat CPU sort puts chrome.exe first");
+
+    q.sort_column = SortColumn::Network;
+    q.sort_descending = true;
+    model.update(snap, q);
+    CHECK(model.row_count() == 4 && model.rows()[0].pid == 300 && model.rows()[1].pid == 200,
+          "Network descending sort orders processes by real net_bps");
+
+    q.sort_column = SortColumn::Cpu;
+    q.sort_descending = true;
+    q.tree_mode = true;
+    model.update(snap, q);
+    model.toggle_collapse(200);
+    model.update(snap, q);
+    CHECK(model.row_count() == 3, "Tree mode collapse hides child node");
+
+    // Verify apply_net_pid_bps populates matching process records and zeroes absent ones
+    HardwareSpecs mock_hw{};
+    mock_hw.net_pid_bps[100] = 256000;
+    apply_net_pid_bps(snap, mock_hw);
+    CHECK(snap.processes[0].net_bps == 256000 && snap.processes[1].net_bps == 0,
+          "apply_net_pid_bps maps live per-PID rates accurately");
+
+    // ProcessOps safety & affinity query
+    CHECK(is_explorer_process_name("explorer.exe") && is_explorer_process_name("EXPLORER.EXE") && !is_explorer_process_name("notepad.exe"),
+          "Explorer process detection works case-insensitively");
+    CHECK(!terminate_process(0).ok && !terminate_process(4).ok && !terminate_process(GetCurrentProcessId()).ok,
+          "ProcessOps blocks terminating PID 0, PID 4, and self");
+    CHECK(!set_efficiency_mode(GetCurrentProcessId(), true).ok, "ProcessOps blocks EcoQoS on self");
+
+    uint64_t pm = 0, sm = 0;
+    CHECK(get_process_affinity(GetCurrentProcessId(), pm, sm) && pm != 0 && sm != 0,
+          "get_process_affinity reads real processor affinity mask");
+
+    auto det = query_process_details(GetCurrentProcessId(), true);
+    CHECK(!det.full_path.empty() && det.priority != ProcessPriority::Unknown,
+          "query_process_details resolves full path & priority");
+}
+
+static void test_v9_i18n_identity_and_lazy_dlls() {
+    // 1. Verify zero lazy DLLs are statically loaded before first invocation!
+    CHECK(GetModuleHandleW(L"shell32.dll") == nullptr, "Zero shell32.dll statically loaded at startup");
+    CHECK(GetModuleHandleW(L"pdh.dll") == nullptr, "Zero pdh.dll statically loaded at startup");
+    CHECK(GetModuleHandleW(L"wtsapi32.dll") == nullptr, "Zero wtsapi32.dll statically loaded at startup");
+    CHECK(GetModuleHandleW(L"powrprof.dll") == nullptr, "Zero powrprof.dll statically loaded at startup");
+
+    // 2. Multi-language i18n checks (zero heap allocation, all 4 languages populated)
+    const auto sys_lang = ht::i18n::detect_system_lang();
+    CHECK(static_cast<uint8_t>(sys_lang) < static_cast<uint8_t>(ht::i18n::Lang::Count),
+          "i18n::detect_system_lang resolves valid system UI language");
+    CHECK(ht::i18n::resolve_lang(ht::i18n::LangChoice::Auto) == sys_lang,
+          "i18n::resolve_lang(Auto) follows Windows system language");
+    CHECK(std::wcscmp(ht::i18n::tr(ht::i18n::Lang::EnUS, ht::i18n::S::AppTitle), L"Task Manager") == 0 &&
+          std::wcscmp(ht::i18n::tr(ht::i18n::Lang::ZhCN, ht::i18n::S::AppTitle), L"任务管理器") == 0 &&
+          std::wcscmp(ht::i18n::tr(ht::i18n::Lang::JaJP, ht::i18n::S::AppTitle), L"タスク マネージャー") == 0,
+          "i18n lookup table returns localized strings for ZhCN/EnUS/JaJP");
+
+    // 3. Startup command -> exe path extraction & PrivateExtractIconsW + MUI localized identity probe
+    const std::wstring parsed_q = extract_exe_path_w("\"C:\\Windows\\System32\\notepad.exe\" --arg");
+    CHECK(parsed_q == L"C:\\Windows\\System32\\notepad.exe", "extract_exe_path_w parses quoted command line");
+    const std::wstring parsed_env = extract_exe_path_w("%SystemRoot%\\explorer.exe /root");
+    CHECK(!parsed_env.empty() && parsed_env.find(L'%') == std::wstring::npos && parsed_env.find(L"explorer.exe") != std::wstring::npos,
+          "extract_exe_path_w expands %SystemRoot% environment variable");
+
+    std::string expl_desc;
+    HICON expl_icon = nullptr;
+    query_exe_identity(L"C:\\Windows\\explorer.exe", expl_desc, expl_icon, 16);
+    CHECK(!expl_desc.empty(), "query_exe_identity reads localized MUI FileDescription for explorer.exe");
+    CHECK(expl_icon != nullptr, "query_exe_identity extracts native 16x16 HICON via user32!PrivateExtractIconsW (zero shell32!)");
+    CHECK(GetModuleHandleW(L"shell32.dll") == nullptr, "Icon extraction still keeps ZERO shell32.dll loaded!");
+    if (expl_icon) DestroyIcon(expl_icon);
+
+    // Verify dwm.exe fallback & canonical Windows Task Manager localized name
+    const std::wstring dwm_path = resolve_system_fallback_exe_w("dwm.exe");
+    CHECK(!dwm_path.empty(), "resolve_system_fallback_exe_w locates protected System32\\dwm.exe");
+    std::string dwm_desc;
+    HICON dwm_icon = nullptr;
+    query_exe_identity(dwm_path.c_str(), dwm_desc, dwm_icon, 16);
+    if (dwm_icon) DestroyIcon(dwm_icon);
+    const char* dwm_zh = ht::i18n::system_process_friendly_name(ht::i18n::Lang::ZhCN, "dwm.exe");
+    const char* dwm_en = ht::i18n::system_process_friendly_name(ht::i18n::Lang::EnUS, "dwm.exe");
+    CHECK(dwm_zh && std::strcmp(dwm_zh, "桌面窗口管理器") == 0 && dwm_en && std::strcmp(dwm_en, "Desktop Window Manager") == 0,
+          "Canonical Windows process names match Task Manager in zh-CN & en-US");
+
+    // Verify native msvcrt fmt_a/fmt_w + universal DPI helper (zero libmingwex bloat, Win7-11 compatible!)
+    char fmt_a_buf[64]{};
+    ht::win::fmt_a(fmt_a_buf, sizeof(fmt_a_buf), "%I64u", static_cast<unsigned long long>(123456789012ULL));
+    wchar_t fmt_w_buf[64]{};
+    ht::win::fmt_w(fmt_w_buf, 64, L"%ls (%u)", L"Test", 42u);
+    CHECK(std::strcmp(fmt_a_buf, "123456789012") == 0 && std::wcscmp(fmt_w_buf, L"Test (42)") == 0,
+          "Native msvcrt fmt_a(%I64u) and fmt_w(%ls) format cleanly without libmingwex bloat");
+    CHECK(ht::win::get_dpi_for_system() >= 96, "Universal lazy DPI helper returns valid system DPI (>=96)");
+
+    // 4. Read-only Task Manager replacement status probe (never mutates HKLM in unit tests)
+    const bool replaced = is_taskmgr_replaced();
+    const bool elevated = is_current_process_elevated();
+    std::cout << "[INFO] Elevated=" << (elevated ? "yes" : "no")
+              << ", TaskMgr IFEO Replaced=" << (replaced ? "yes" : "no")
+              << ", Explorer=\"" << expl_desc << "\", DWM_MUI=\"" << dwm_desc << "\"\n";
+}
+
+int main() {
+    std::cout << "=== HyperTask Core Unit Test Suite ===\n";
+    test_v9_i18n_identity_and_lazy_dlls();
+    test_ring_buffer();
+    test_nt_engine_live();
+    test_hardware_and_app_history();
+    test_process_model_and_ops();
+
+    if (g_failures == 0) {
+        std::cout << "\nALL CORE TESTS PASSED!\n";
+        return 0;
+    }
+    std::cerr << "\nTESTS FAILED: " << g_failures << "\n";
+    return 1;
+}

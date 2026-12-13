@@ -1,0 +1,46 @@
+#pragma once
+// Native Windows process control & inspection operations for HyperTask.
+// Supports End Task, End Process Tree, Suspend/Resume, Efficiency Mode (Win11 EcoQoS),
+// Set Priority, Set CPU Affinity (native dialog), Open File Location, File Properties,
+// Online Search, and full Process Details (Publisher, Description, GDI/USER objects).
+
+#include "types.hpp"
+
+#include <windows.h>
+#include <cstdint>
+
+namespace ht::core {
+
+ProcessActionResult terminate_process(uint32_t pid);
+ProcessActionResult terminate_process_tree(uint32_t pid, const SystemSnapshot& snap);
+ProcessActionResult restart_explorer_process(uint32_t pid);
+bool is_explorer_process_name(const char* name) noexcept;
+ProcessActionResult suspend_process(uint32_t pid);
+ProcessActionResult resume_process(uint32_t pid);
+ProcessActionResult set_process_priority(uint32_t pid, ProcessPriority priority);
+ProcessActionResult set_efficiency_mode(uint32_t pid, bool enable);
+ProcessActionResult set_process_affinity(uint32_t pid, uint64_t mask);
+bool get_process_affinity(uint32_t pid, uint64_t& proc_mask, uint64_t& sys_mask);
+ProcessActionResult show_affinity_dialog(HWND owner, uint32_t pid, const char* proc_name);
+ProcessActionResult open_file_location(uint32_t pid);
+ProcessActionResult show_file_properties(HWND owner, uint32_t pid);
+ProcessActionResult search_process_online(const char* proc_name);
+ProcessDetails query_process_details(uint32_t pid, bool query_version_info = true);
+
+// Native zero-Shell32 icon (user32!PrivateExtractIconsW) + lazy VERSION.dll FileDescription extractor
+void query_exe_identity(const wchar_t* full_path, std::string& out_desc, HICON& out_icon, int icon_px = 16);
+bool query_pid_image_path_w(uint32_t pid, wchar_t* out_buf, uint32_t buf_chars) noexcept;
+std::wstring resolve_system_fallback_exe_w(const char* image_name);
+std::wstring extract_exe_path_w(const std::string& raw_cmd_or_path);
+
+// Windows Task Manager IFEO replacement & UAC elevation helpers
+bool is_current_process_elevated() noexcept;
+bool is_taskmgr_replaced() noexcept;
+ProcessActionResult set_taskmgr_replaced_direct(bool enable);
+ProcessActionResult set_taskmgr_replaced(bool enable, HWND owner);
+ProcessActionResult relaunch_self_as_admin(HWND owner, const wchar_t* extra_args = nullptr);
+
+const char* priority_to_string(ProcessPriority p) noexcept;
+const char* status_to_string(ProcessStatus s) noexcept;
+
+} // namespace ht::core

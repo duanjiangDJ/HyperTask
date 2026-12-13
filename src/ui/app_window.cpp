@@ -1,0 +1,5489 @@
+#include "app_window.hpp"
+#include "../core/win_compat.hpp"
+
+#include <shellapi.h>
+#include <windowsx.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <unordered_map>
+
+namespace ht::ui {
+namespace {
+
+constexpr UINT kMsgSnapshotReady = WM_APP + 1;
+constexpr UINT kMsgTrayIcon = WM_APP + 2;
+constexpr UINT kMsgActivateFromCli = WM_APP + 3;
+constexpr UINT kTrayIconId = 1001;
+constexpr UINT_PTR kAnimTimerId = 1002;
+constexpr UINT_PTR kIconProbeTimerId = 1003;
+constexpr double kPageAnimDurationMs = 260.0;
+constexpr double kPerfAnimDurationMs = 230.0;
+constexpr double kRailAnimDurationMs = 240.0;
+constexpr UINT kAppIconResId = 101;
+
+constexpr float kTitleBarHeight = 42.0f;
+constexpr float kSummaryBarHeight = 30.0f;
+constexpr float kRailCompactWidth = 52.0f;
+constexpr float kRowHeight = 30.0f;
+constexpr float kScrollbarThickness = 10.0f;
+
+constexpr float kDefaultProcPx[9] = {277.0f, 74.0f, 76.0f, 94.0f, 88.0f, 96.0f, 72.0f, 64.0f, 60.0f};
+constexpr float kDefaultDetPx[10] = {175.0f, 64.0f, 76.0f, 98.0f, 64.0f, 94.0f, 94.0f, 82.0f, 74.0f, 240.0f};
+
+enum HitKind : int {
+    HitNone = 0,
+    HitNavPage = 1,
+    HitRailToggle = 2,
+    HitSearchBox = 3,
+    HitSearchClear = 4,
+    HitProcViewMode = 5,
+    HitRunNewTask = 6,
+    HitColumnHeader = 7,
+    HitColDivider = 8,
+    HitRailSplitter = 9,
+    HitPerfSplitter = 10,
+    HitProcessRow = 11,
+    HitProcGroupChevron = 12,
+    HitCategoryHeader = 13,
+    HitActionEndTask = 14,
+    HitActionRestartExplorer = 15,
+    HitActionEndTree = 16,
+    HitActionEcoMode = 17,
+    HitActionOpenFolder = 18,
+    HitActionAffinity = 19,
+    HitPerfSelect = 20,
+    HitCpuGraphToggle = 21,
+    HitGpuEngineDropdown = 22,
+    HitHistoryReset = 23,
+    HitStartupRow = 24,
+    HitStartupToggle = 25,
+    HitUserRow = 26,
+    HitServiceRow = 27,
+    HitServiceStart = 28,
+    HitServiceStop = 29,
+    HitServiceRestart = 30,
+    HitRefreshTab = 31,
+    HitOpenServicesMmc = 32,
+    HitOpenResMon = 33,
+    HitToggleAlwaysOnTop = 34,
+    HitToggleMinToTray = 35,
+    HitSetThemeId = 36,
+    HitSetSpeedMs = 37,
+    HitTrimMemory = 38,
+    HitCapMin = 39,
+    HitCapMax = 40,
+    HitCapClose = 41,
+    HitSummaryRestore = 42,
+    HitSummarySwitchMode = 43,
+    HitPerfPaneArea = 44,
+    HitVScrollThumb = 45,
+    HitHScrollThumb = 46,
+    HitToggleAnimations = 47,
+    HitToggleReplaceTaskMgr = 48,
+    HitSetLang = 49,
+    HitRelaunchAdmin = 50,
+    HitTabColHeader = 51,
+    HitUserChevron = 52,
+    HitToggleExpandGroups = 53,
+    HitHotkeyBind = 54,
+    HitHotkeyReset = 55,
+    HitSetStartPage = 56,
+};
+
+enum ContextMenuId : UINT {
+    CmdEndTask = 40001,
+    CmdEndTree = 40002,
+    CmdRestartExplorer = 40003,
+    CmdEcoToggle = 40004,
+    CmdSuspend = 40005,
+    CmdResume = 40006,
+    CmdGoToDetails = 40007,
+    CmdSetAffinity = 40008,
+    CmdOpenFolder = 40009,
+    CmdSearchOnline = 40010,
+    CmdProperties = 40011,
+    CmdCopyPid = 40012,
+    CmdPrioRealtime = 40013,
+    CmdPrioHigh = 40014,
+    CmdPrioAboveNormal = 40015,
+    CmdPrioNormal = 40016,
+    CmdPrioBelowNormal = 40017,
+    CmdPrioIdle = 40018,
+    CmdExpandAllGroups = 40019,
+    CmdSvcStart = 40020,
+    CmdSvcStop = 40021,
+    CmdSvcRestart = 40022,
+    CmdSvcGoToDetails = 40023,
+    CmdCollapseAllGroups = 40024,
+    CmdToggleDefaultExpand = 40025,
+    CmdTrayRestore = 40030,
+    CmdTrayExit = 40031,
+    CmdPerfSummaryOverview = 40040,
+    CmdPerfSummaryGraph = 40041,
+    CmdPerfExitSummary = 40042,
+    CmdPerfToggleCpuGrid = 40043,
+    CmdPerfCopySummary = 40044,
+    CmdColProcBase = 40100, // 40100..40108
+    CmdColDetBase = 40120,  // 40120..40129
+    CmdColResetProc = 40140,
+    CmdColResetDet = 40141,
+    CmdValMemValue = 40150,
+    CmdValMemPct = 40151,
+    CmdValDiskValue = 40152,
+    CmdValDiskPct = 40153,
+    CmdValNetValue = 40154,
+    CmdValNetPct = 40155,
+    CmdGpuEngineBase = 40200, // 40200..40249
+};
+
+struct ScaleResult {
+    float ceiling;
+    const wchar_t* label;
+};
+
+ScaleResult auto_scale_disk_bps(
+    const core::RingBuffer<float, core::kHistoryCapacity>& r,
+    const core::RingBuffer<float, core::kHistoryCapacity>& w) noexcept {
+    float peak = 0.0f;
+    for (size_t i = 0; i < r.size(); ++i) peak = std::max(peak, r.at(i));
+    for (size_t i = 0; i < w.size(); ++i) peak = std::max(peak, w.at(i));
+
+    constexpr float kKB = 1024.0f;
+    constexpr float kMB = 1024.0f * 1024.0f;
+    constexpr float kGB = 1024.0f * 1024.0f * 1024.0f;
+    static constexpr ScaleResult kTiers[] = {
+        {100.0f * kKB, L"100 KB/s"},
+        {500.0f * kKB, L"500 KB/s"},
+        {1.0f * kMB, L"1 MB/s"},
+        {5.0f * kMB, L"5 MB/s"},
+        {10.0f * kMB, L"10 MB/s"},
+        {50.0f * kMB, L"50 MB/s"},
+        {100.0f * kMB, L"100 MB/s"},
+        {500.0f * kMB, L"500 MB/s"},
+        {1.0f * kGB, L"1 GB/s"},
+        {5.0f * kGB, L"5 GB/s"},
+    };
+    const float needed = peak * 1.15f;
+    for (const auto& tier : kTiers) {
+        if (needed <= tier.ceiling) return tier;
+    }
+    return kTiers[std::size(kTiers) - 1];
+}
+
+ScaleResult auto_scale_net_bps(
+    const core::RingBuffer<float, core::kHistoryCapacity>& rx,
+    const core::RingBuffer<float, core::kHistoryCapacity>& tx) noexcept {
+    float peak = 0.0f;
+    for (size_t i = 0; i < rx.size(); ++i) peak = std::max(peak, rx.at(i));
+    for (size_t i = 0; i < tx.size(); ++i) peak = std::max(peak, tx.at(i));
+
+    constexpr float kKbps = 1000.0f;
+    constexpr float kMbps = 1'000'000.0f;
+    constexpr float kGbps = 1'000'000'000.0f;
+    static constexpr ScaleResult kTiers[] = {
+        {100.0f * kKbps, L"100 Kbps"},
+        {500.0f * kKbps, L"500 Kbps"},
+        {1.0f * kMbps, L"1 Mbps"},
+        {5.0f * kMbps, L"5 Mbps"},
+        {10.0f * kMbps, L"10 Mbps"},
+        {50.0f * kMbps, L"50 Mbps"},
+        {100.0f * kMbps, L"100 Mbps"},
+        {500.0f * kMbps, L"500 Mbps"},
+        {1.0f * kGbps, L"1 Gbps"},
+        {2.5f * kGbps, L"2.5 Gbps"},
+        {10.0f * kGbps, L"10 Gbps"},
+    };
+    const float needed = peak * 1.15f;
+    for (const auto& tier : kTiers) {
+        if (needed <= tier.ceiling) return tier;
+    }
+    return kTiers[std::size(kTiers) - 1];
+}
+
+std::string to_lower_ascii(std::string_view sv) {
+    std::string out(sv);
+    for (char& c : out) if (c >= 'A' && c <= 'Z') c |= 0x20;
+    return out;
+}
+
+bool icontains(const std::string& haystack, const std::string& needle) noexcept {
+    if (needle.empty()) return true;
+    if (haystack.size() < needle.size()) return false;
+    for (size_t i = 0; i + needle.size() <= haystack.size(); ++i) {
+        size_t j = 0;
+        for (; j < needle.size(); ++j) {
+            unsigned char a = static_cast<unsigned char>(haystack[i + j]);
+            unsigned char b = static_cast<unsigned char>(needle[j]);
+            if (a >= 'A' && a <= 'Z') a |= 0x20;
+            if (b >= 'A' && b <= 'Z') b |= 0x20;
+            if (a != b) break;
+        }
+        if (j == needle.size()) return true;
+    }
+    return false;
+}
+
+theme::Color win11_cell_heat(float ratio, const theme::SemanticTheme& t) noexcept {
+    const float r = std::clamp(ratio, 0.0f, 1.0f);
+    if (r < 0.02f) return theme::Color{0, 0, 0, 0};
+    if (r >= 0.50f) {
+        return t.is_dark ? theme::Color{0.82f, 0.36f, 0.14f, 0.42f} : theme::Color{0.96f, 0.58f, 0.20f, 0.42f};
+    }
+    if (r >= 0.15f) {
+        return t.is_dark ? theme::Color{0.78f, 0.52f, 0.14f, 0.28f} : theme::Color{0.98f, 0.76f, 0.28f, 0.34f};
+    }
+    return t.is_dark ? theme::Color{0.74f, 0.58f, 0.18f, 0.14f} : theme::Color{0.99f, 0.88f, 0.45f, 0.24f};
+}
+
+void format_mbps(uint64_t bps, char* buf, size_t n) noexcept {
+    const double mbps = static_cast<double>(bps) * 8.0 / 1'000'000.0;
+    if (mbps >= 100.0) ht::win::fmt_a(buf, n, "%.0f Mbps", mbps);
+    else if (mbps >= 1.0) ht::win::fmt_a(buf, n, "%.1f Mbps", mbps);
+    else {
+        const double kbps = static_cast<double>(bps) * 8.0 / 1000.0;
+        if (kbps >= 10.0) ht::win::fmt_a(buf, n, "%.0f Kbps", kbps);
+        else if (bps > 0) ht::win::fmt_a(buf, n, "%.1f Kbps", std::max(0.1, kbps));
+        else ht::win::fmt_a(buf, n, "0 Mbps");
+    }
+}
+
+void format_cache_kb(uint64_t bytes, char* buf, size_t n) noexcept {
+    if (bytes >= 1024ULL * 1024ULL) {
+        ht::win::fmt_a(buf, n, "%.1f MB", static_cast<double>(bytes) / (1024.0 * 1024.0));
+    } else if (bytes >= 1024ULL) {
+        ht::win::fmt_a(buf, n, "%I64u KB", static_cast<unsigned long long>(bytes / 1024ULL));
+    } else {
+        ht::win::fmt_a(buf, n, "—");
+    }
+}
+
+void copy_text_to_clipboard(HWND hwnd, const std::string& text) {
+    if (!OpenClipboard(hwnd)) return;
+    EmptyClipboard();
+    HGLOBAL hmem = GlobalAlloc(GMEM_MOVEABLE, text.size() + 1);
+    if (hmem) {
+        void* dst = GlobalLock(hmem);
+        if (dst) {
+            memcpy(dst, text.c_str(), text.size() + 1);
+            GlobalUnlock(hmem);
+            SetClipboardData(CF_TEXT, hmem);
+        } else {
+            GlobalFree(hmem);
+        }
+    }
+    CloseClipboard();
+}
+
+void sync_hw_dynamic_fields(core::HardwareSpecs& dst, const core::HardwareSpecs& src) {
+    dst.cpu.current_mhz = src.cpu.current_mhz;
+    dst.net.link_speed_bps = src.net.link_speed_bps;
+    dst.net.total_rx_bytes = src.net.total_rx_bytes;
+    dst.net.total_tx_bytes = src.net.total_tx_bytes;
+    if (!src.net.ssid.empty()) dst.net.ssid = src.net.ssid;
+
+    dst.gpu.dedicated_used_bytes = src.gpu.dedicated_used_bytes;
+    dst.gpu.shared_used_bytes = src.gpu.shared_used_bytes;
+    dst.gpu.util_overall = src.gpu.util_overall;
+    dst.gpu.util_3d = src.gpu.util_3d;
+    dst.gpu.util_copy = src.gpu.util_copy;
+    dst.gpu.util_video_decode = src.gpu.util_video_decode;
+    dst.gpu.util_video_proc = src.gpu.util_video_proc;
+    dst.gpu.mem_usage_percent = src.gpu.mem_usage_percent;
+    dst.gpu.util_history = src.gpu.util_history;
+    dst.gpu.eng_3d_history = src.gpu.eng_3d_history;
+    dst.gpu.eng_copy_history = src.gpu.eng_copy_history;
+    dst.gpu.eng_decode_history = src.gpu.eng_decode_history;
+    dst.gpu.eng_proc_history = src.gpu.eng_proc_history;
+    dst.gpu.mem_history = src.gpu.mem_history;
+    dst.gpu.engines = src.gpu.engines;
+    dst.gpu_pid_util = src.gpu_pid_util;
+    dst.net_pid_bps = src.net_pid_bps;
+
+    dst.npu.util_percent = src.npu.util_percent;
+    dst.npu.shared_used_bytes = src.npu.shared_used_bytes;
+    dst.npu.util_history = src.npu.util_history;
+    dst.npu.mem_history = src.npu.mem_history;
+
+    dst.disk_hw.active_percent = src.disk_hw.active_percent;
+    dst.disk_hw.avg_response_ms = src.disk_hw.avg_response_ms;
+    dst.disk_active_history = src.disk_active_history;
+    dst.disk_read_bps_history = src.disk_read_bps_history;
+    dst.disk_write_bps_history = src.disk_write_bps_history;
+    dst.net_rx_bps_history = src.net_rx_bps_history;
+    dst.net_tx_bps_history = src.net_tx_bps_history;
+    dst.core_histories = src.core_histories;
+}
+
+} // namespace
+
+AppWindow::AppWindow() {
+    hits_.reserve(384);
+    grouped_rows_.reserve(512);
+    LARGE_INTEGER freq{};
+    QueryPerformanceFrequency(&freq);
+    anim_qpc_freq_ms_ = freq.QuadPart > 0 ? (static_cast<double>(freq.QuadPart) / 1000.0) : 1.0;
+
+    // Load persisted preferences (0 = Auto follow system language)
+    const uint32_t saved_lang = i18n::load_pref_u32(L"Language", 0u);
+    lang_choice_ = (saved_lang < static_cast<uint32_t>(i18n::LangChoice::Count))
+                       ? static_cast<i18n::LangChoice>(saved_lang)
+                       : i18n::LangChoice::Auto;
+    lang_ = i18n::resolve_lang(lang_choice_);
+
+    const uint32_t saved_theme = i18n::load_pref_u32(L"Theme", static_cast<uint32_t>(theme::ThemeId::FluentDarkMica));
+    if (saved_theme < static_cast<uint32_t>(theme::ThemeId::Count)) {
+        theme_id_ = static_cast<theme::ThemeId>(saved_theme);
+    }
+
+    const uint32_t saved_start = i18n::load_pref_u32(L"StartPage", static_cast<uint32_t>(NavPage::Processes));
+    if (saved_start <= static_cast<uint32_t>(NavPage::Services)) {
+        default_start_page_ = static_cast<NavPage>(saved_start);
+        page_ = default_start_page_;
+        active_page_atomic_.store(static_cast<uint8_t>(page_), std::memory_order_relaxed);
+    }
+
+    // Respect Windows OS reduced-motion setting on first launch, overridable by saved preference
+    BOOL os_anim = TRUE;
+    bool def_anim = true;
+    if (SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &os_anim, 0)) {
+        def_anim = (os_anim != FALSE);
+    }
+    animations_enabled_ = (i18n::load_pref_u32(L"Animations", def_anim ? 1u : 0u) != 0u);
+    expand_groups_by_default_ = (i18n::load_pref_u32(L"ExpandGroupsDefault", 0u) != 0u);
+    load_hotkeys();
+    is_admin_ = core::is_current_process_elevated();
+    taskmgr_replaced_ = core::is_taskmgr_replaced();
+}
+
+AppWindow::~AppWindow() {
+    stop_sampler_thread();
+    remove_tray_icon();
+    if (wake_event_) {
+        CloseHandle(wake_event_);
+        wake_event_ = nullptr;
+    }
+    if (app_icon_big_) DestroyIcon(app_icon_big_);
+    if (app_icon_small_) DestroyIcon(app_icon_small_);
+}
+
+float AppWindow::current_rail_width() const noexcept {
+    if (rail_anim_active_) return rail_anim_cur_w_;
+    return rail_collapsed_ ? kRailCompactWidth : rail_width_;
+}
+
+RectF AppWindow::perf_right_pane_rect(float w, float h) const noexcept {
+    const float rw = current_rail_width();
+    const RectF area = make_rect(rw + 12.0f, kTitleBarHeight + 8.0f, w - 12.0f, h - 10.0f);
+    const float lw = std::clamp(perf_left_width_, 195.0f, std::min(360.0f, area.width() * 0.42f));
+    return make_rect(area.left + lw + 12.0f, area.top, area.right, area.bottom);
+}
+
+bool AppWindow::is_pressed(int kind, int param) const noexcept {
+    if (pressed_hit_kind_ != kind) return false;
+    return (param < 0) || (pressed_hit_param_ == param);
+}
+
+float AppWindow::measure_button_w(theme::lucide::IconId icon, const wchar_t* label, float min_w) {
+    const float tw = renderer_.measure_text_width(label ? label : L"", FontStyle::SmallBold);
+    const float pad = (icon != theme::lucide::IconId::Count) ? 34.0f : 22.0f;
+    return std::max(min_w, std::ceil(tw + pad));
+}
+
+void AppWindow::draw_action_button(const theme::SemanticTheme& t, RectF r, theme::lucide::IconId icon,
+                                   const wchar_t* label, theme::Color icon_col, int hit_kind,
+                                   bool enabled, int param, bool accent_fill) {
+    const bool hov = enabled && point_in_rect(hover_x_, hover_y_, r);
+    const bool prs = enabled && is_pressed(hit_kind, param);
+
+    theme::Color bg = t.surface_elevated;
+    theme::Color bd = t.border_subtle;
+    if (!enabled) {
+        bg = t.surface_card;
+    } else if (accent_fill) {
+        bg = prs ? theme::blend_over(theme::with_alpha(t.accent, 0.22f), t.surface_card)
+                 : (hov ? theme::blend_over(theme::with_alpha(t.accent, 0.18f), t.surface_card)
+                        : theme::blend_over(theme::with_alpha(t.accent, 0.13f), t.surface_card));
+        bd = theme::blend_over(theme::with_alpha(t.accent, prs ? 0.85f : 0.72f), t.border_subtle);
+    } else if (prs) {
+        bg = theme::blend_over(theme::with_alpha(t.accent, 0.12f), t.surface_card);
+        bd = theme::blend_over(theme::with_alpha(t.accent, 0.60f), t.border_subtle);
+    } else if (hov) {
+        bg = theme::blend_over(theme::with_alpha(t.text_primary, 0.06f), t.surface_elevated);
+        bd = theme::blend_over(theme::with_alpha(t.accent, 0.38f), t.border_subtle);
+    }
+
+    const RectF draw_r = prs ? make_rect(r.left, r.top + 0.7f, r.right, r.bottom + 0.7f) : r;
+    renderer_.fill_rounded_rect(draw_r, 6.0f, bg);
+    renderer_.stroke_rounded_rect(draw_r, 6.0f, bd, prs ? 1.25f : 1.0f);
+
+    if (icon != theme::lucide::IconId::Count) {
+        const float icy = (draw_r.top + draw_r.bottom) * 0.5f;
+        renderer_.draw_icon(icon, make_rect(draw_r.left + 8.0f, icy - 7.0f, draw_r.left + 22.0f, icy + 7.0f),
+                            enabled ? icon_col : t.text_muted, 1.75f);
+        renderer_.draw_text(label, make_rect(draw_r.left + 24.0f, draw_r.top, draw_r.right - 6.0f, draw_r.bottom),
+                            enabled ? (accent_fill ? t.accent : t.text_primary) : t.text_muted,
+                            FontStyle::SmallBold, TextAlign::Center);
+    } else {
+        renderer_.draw_text(label, draw_r,
+                            enabled ? (accent_fill ? t.accent : t.text_primary) : t.text_muted,
+                            FontStyle::SmallBold, TextAlign::Center);
+    }
+    if (enabled) add_hit(r, hit_kind, param);
+}
+
+bool AppWindow::is_selected_explorer() const noexcept {
+    if (selected_pid_ == 0) return false;
+    for (const auto& p : snapshot_.processes) {
+        if (p.pid == selected_pid_) {
+            return core::is_explorer_process_name(p.name);
+        }
+    }
+    return false;
+}
+
+void AppWindow::set_language_choice(i18n::LangChoice choice) {
+    lang_choice_ = choice;
+    lang_ = i18n::resolve_lang(choice);
+    i18n::save_pref_u32(L"Language", static_cast<uint32_t>(choice));
+    if (hwnd_) {
+        SetWindowTextW(hwnd_, L(i18n::S::AppTitle));
+        InvalidateRect(hwnd_, nullptr, FALSE);
+    }
+}
+
+void AppWindow::set_expand_groups_default(bool expand) {
+    expand_groups_by_default_ = expand;
+    toggled_proc_groups_.clear();
+    i18n::save_pref_u32(L"ExpandGroupsDefault", expand ? 1u : 0u);
+    rebuild_grouped_rows();
+    if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+bool AppWindow::is_group_expanded(const std::string& key) const noexcept {
+    const bool in_set = (toggled_proc_groups_.find(key) != toggled_proc_groups_.end());
+    return expand_groups_by_default_ ? !in_set : in_set;
+}
+
+void AppWindow::toggle_group_expanded(const std::string& key) {
+    if (key.empty()) return;
+    if (toggled_proc_groups_.find(key) != toggled_proc_groups_.end()) {
+        toggled_proc_groups_.erase(key);
+    } else {
+        toggled_proc_groups_.insert(key);
+    }
+    rebuild_grouped_rows();
+}
+
+void AppWindow::expand_or_collapse_all_groups(bool expand_all) {
+    toggled_proc_groups_.clear();
+    if (expand_all != expand_groups_by_default_) {
+        for (const auto& p : snapshot_.processes) {
+            toggled_proc_groups_.insert(to_lower_ascii(std::string_view(p.name, p.name_len)));
+        }
+    }
+    rebuild_grouped_rows();
+    if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void AppWindow::load_hotkeys() {
+    static constexpr uint32_t kDefaults[static_cast<size_t>(HotkeyAction::Count)] = {
+        VK_SPACE, VK_F5, 'M', 'S', 'V', 'A'
+    };
+    for (size_t i = 0; i < static_cast<size_t>(HotkeyAction::Count); ++i) {
+        wchar_t key_name[24];
+        ht::win::fmt_w(key_name, 24, L"Hotkey%u", static_cast<unsigned>(i));
+        const uint32_t v = i18n::load_pref_u32(key_name, kDefaults[i]);
+        hotkeys_[i] = ((v & 0xFFFFu) != 0) ? v : kDefaults[i];
+    }
+}
+
+void AppWindow::save_hotkey(HotkeyAction act) {
+    const size_t i = static_cast<size_t>(act);
+    if (i >= static_cast<size_t>(HotkeyAction::Count)) return;
+    wchar_t key_name[24];
+    ht::win::fmt_w(key_name, 24, L"Hotkey%u", static_cast<unsigned>(i));
+    i18n::save_pref_u32(key_name, hotkeys_[i]);
+}
+
+void AppWindow::reset_hotkeys_to_default() {
+    static constexpr uint32_t kDefaults[static_cast<size_t>(HotkeyAction::Count)] = {
+        VK_SPACE, VK_F5, 'M', 'S', 'V', 'A'
+    };
+    capturing_hotkey_idx_ = -1;
+    for (size_t i = 0; i < static_cast<size_t>(HotkeyAction::Count); ++i) {
+        hotkeys_[i] = kDefaults[i];
+        save_hotkey(static_cast<HotkeyAction>(i));
+    }
+    if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+std::wstring AppWindow::format_hotkey(uint32_t chord) {
+    const uint32_t mods = (chord >> 16) & 0x7u;
+    const uint32_t vk = chord & 0xFFFFu;
+    std::wstring out;
+    if (mods & 1u) out += L"Ctrl+";
+    if (mods & 2u) out += L"Shift+";
+    if (mods & 4u) out += L"Alt+";
+
+    if (vk == VK_SPACE) out += L"Space";
+    else if (vk == VK_TAB) out += L"Tab";
+    else if (vk == VK_RETURN) out += L"Enter";
+    else if (vk == VK_BACK) out += L"Backspace";
+    else if (vk == VK_DELETE) out += L"Delete";
+    else if (vk == VK_INSERT) out += L"Insert";
+    else if (vk == VK_HOME) out += L"Home";
+    else if (vk == VK_END) out += L"End";
+    else if (vk == VK_PRIOR) out += L"PgUp";
+    else if (vk == VK_NEXT) out += L"PgDn";
+    else if (vk >= VK_F1 && vk <= VK_F12) {
+        wchar_t fb[12];
+        ht::win::fmt_w(fb, 12, L"F%u", static_cast<unsigned>(vk - VK_F1 + 1));
+        out += fb;
+    } else if ((vk >= 'A' && vk <= 'Z') || (vk >= '0' && vk <= '9')) {
+        out.push_back(static_cast<wchar_t>(vk));
+    } else {
+        const UINT sc = MapVirtualKeyW(vk, MAPVK_VK_TO_VSC);
+        wchar_t kn[32]{};
+        if (sc != 0 && GetKeyNameTextW(static_cast<LONG>(sc << 16), kn, 32) > 0) {
+            out += kn;
+        } else {
+            wchar_t hb[16];
+            ht::win::fmt_w(hb, 16, L"VK_%02X", static_cast<unsigned>(vk));
+            out += hb;
+        }
+    }
+    return out;
+}
+
+void AppWindow::maybe_finish_startup_bench() {
+    if (!bench_mode_ || bench_done_) return;
+    if (bench_cpu_live_qpc_ == 0 && snapshot_.sequence >= 2) {
+        LARGE_INTEGER now{};
+        QueryPerformanceCounter(&now);
+        bench_cpu_live_qpc_ = now.QuadPart;
+    }
+    if (bench_first_paint_qpc_ == 0 || !hw_static_synced_ || snapshot_.sequence < 3) return;
+    if (icon_probe_timer_running_) return;
+
+    LARGE_INTEGER now{};
+    QueryPerformanceCounter(&now);
+    if (bench_live_ready_qpc_ == 0) bench_live_ready_qpc_ = now.QuadPart;
+    bench_done_ = true;
+
+    const double ttfw = static_cast<double>(bench_window_qpc_ - bench_start_qpc_) / anim_qpc_freq_ms_;
+    const double ttfp = static_cast<double>(bench_first_paint_qpc_ - bench_start_qpc_) / anim_qpc_freq_ms_;
+    const double cpu_net = bench_cpu_live_qpc_ > 0
+                               ? static_cast<double>(bench_cpu_live_qpc_ - bench_start_qpc_) / anim_qpc_freq_ms_
+                               : ttfp;
+    const double ttli = static_cast<double>(bench_live_ready_qpc_ - bench_start_qpc_) / anim_qpc_freq_ms_;
+
+    // Query self Private Working Set at settled live-ready moment
+    uint64_t self_priv_kb = 0;
+    const uint32_t self_pid = GetCurrentProcessId();
+    for (const auto& p : snapshot_.processes) {
+        if (p.pid == self_pid) {
+            self_priv_kb = p.private_bytes / 1024ULL;
+            break;
+        }
+    }
+
+    char json[448];
+    ht::win::fmt_a(json, sizeof(json),
+                  "{\"ttfw_ms\":%.2f,\"ttfp_ms\":%.2f,\"cpu_disk_net_live_ms\":%.2f,\"all_hw_gpu_live_ms\":%.2f,\"first_frame_us\":%.1f,\"procs\":%u,\"self_priv_kb\":%I64u}\n",
+                  ttfw, ttfp, cpu_net, ttli, renderer_.last_frame_us(), static_cast<unsigned>(snapshot_.processes.size()),
+                  static_cast<unsigned long long>(self_priv_kb));
+    HANDLE hf = CreateFileW(bench_out_path_.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (hf != INVALID_HANDLE_VALUE) {
+        DWORD wr = 0;
+        WriteFile(hf, json, static_cast<DWORD>(std::strlen(json)), &wr, nullptr);
+        CloseHandle(hf);
+    }
+    PostMessageW(hwnd_, WM_CLOSE, 0, 0);
+}
+
+void AppWindow::schedule_icon_probe_followup() {
+    if (!hwnd_ || icon_probe_timer_running_) return;
+    icon_probe_timer_running_ = true;
+    SetTimer(hwnd_, kIconProbeTimerId, 16, nullptr);
+}
+
+void AppWindow::resolve_row_identity(const std::string& key_lower, uint32_t pid, const std::string& fallback_name,
+                                     const std::string& window_title, bool prefer_window_title,
+                                     int& probe_budget, bool& more_pending, HICON& out_icon, std::string& out_label) {
+    out_icon = nullptr;
+    const core::AppIdentity* id = id_cache_.find(key_lower);
+    if (!id && (pid > 4 || !fallback_name.empty())) {
+        if (probe_budget > 0) {
+            --probe_budget;
+            const int icon_px = std::max(16, static_cast<int>(std::lround(16.0f * renderer_.dpi_scale())));
+            id = &id_cache_.probe_pid(key_lower, pid, fallback_name.c_str(), icon_px);
+        } else {
+            more_pending = true;
+        }
+    }
+
+    if (id) {
+        out_icon = id->icon;
+    }
+
+    // Friendly name FIRST (100% consistent with Windows 11 Task Manager across all 4 languages):
+    //   1. Canonical Windows OS/PPL localized process names (e.g. dwm.exe -> 桌面窗口管理器 / Desktop Window Manager)
+    //   2. Visible window title when preferred on single-window App
+    //   3. MUI-localized FileDescription from GetFileVersionInfoExW(FILE_VER_GET_LOCALISED)
+    //   4. Window title fallback -> raw image name
+    if (const char* canon = i18n::system_process_friendly_name(lang_, key_lower)) {
+        out_label = canon;
+    } else if (prefer_window_title && !window_title.empty()) {
+        out_label = window_title;
+    } else if (id && !id->friendly_name.empty()) {
+        out_label = id->friendly_name;
+    } else if (!window_title.empty()) {
+        out_label = window_title;
+    } else {
+        out_label = fallback_name;
+    }
+}
+
+bool AppWindow::create(HINSTANCE instance, int show_cmd, int initial_tab) {
+    instance_ = instance;
+    if (initial_tab >= 0 && initial_tab <= static_cast<int>(NavPage::Settings)) {
+        page_ = static_cast<NavPage>(initial_tab);
+        active_page_atomic_.store(static_cast<uint8_t>(page_), std::memory_order_relaxed);
+    }
+
+    // Load our custom branded multi-resolution ICO from embedded resource 101
+    app_icon_big_ = static_cast<HICON>(LoadImageW(
+        instance, MAKEINTRESOURCEW(kAppIconResId), IMAGE_ICON, 48, 48, LR_DEFAULTCOLOR));
+    app_icon_small_ = static_cast<HICON>(LoadImageW(
+        instance, MAKEINTRESOURCEW(kAppIconResId), IMAGE_ICON, 24, 24, LR_DEFAULTCOLOR));
+
+    WNDCLASSEXW wc{};
+    wc.cbSize = sizeof(wc);
+    wc.style = CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS;
+    wc.lpfnWndProc = &AppWindow::wnd_proc_thunk;
+    wc.hInstance = instance;
+    wc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
+    wc.hIcon = app_icon_big_ ? app_icon_big_ : LoadIconW(nullptr, MAKEINTRESOURCEW(32512));
+    wc.hIconSm = app_icon_small_ ? app_icon_small_ : wc.hIcon;
+    wc.lpszClassName = L"HyperTaskMainWindow";
+    if (!RegisterClassExW(&wc)) return false;
+
+    const UINT sys_dpi = ht::win::get_dpi_for_system();
+    const float init_scale = sys_dpi > 0 ? (static_cast<float>(sys_dpi) / 96.0f) : 1.0f;
+    const int screen_w = GetSystemMetrics(SM_CXSCREEN);
+    const int screen_h = GetSystemMetrics(SM_CYSCREEN);
+    const int init_w = std::min(static_cast<int>(1220.0f * init_scale), screen_w - 80);
+    const int init_h = std::min(static_cast<int>(760.0f * init_scale), screen_h - 100);
+    const int pos_x = std::max(20, (screen_w - init_w) / 2);
+    const int pos_y = std::max(20, (screen_h - init_h) / 2);
+
+    hwnd_ = CreateWindowExW(
+        0,
+        wc.lpszClassName,
+        L(i18n::S::AppTitle),
+        WS_OVERLAPPEDWINDOW,
+        pos_x, pos_y, init_w, init_h,
+        nullptr, nullptr, instance, this);
+
+    if (!hwnd_) return false;
+
+    SetWindowPos(hwnd_, nullptr, 0, 0, 0, 0,
+                 SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+
+    if (!renderer_.init(hwnd_)) return false;
+    theme::apply_window_backdrop(hwnd_, theme::get_theme(theme_id_));
+
+    // Ultra-fast cold startup (< 25 ms to first visible frame, 100% preserving native Win11 DWM pop-in animation!):
+    //   - Populate ONLY 1 fast Class 5 NtEngine snapshot (~3 ms) + visible app window tags (~1 ms)
+    //   - Heavy hardware specs (SMBIOS, Disk IOCTL, Wi-Fi SSID wlanapi, GPU/NPU Registry, PDH) run async off UI thread!
+    hw_specs_.cpu.logical_cores = engine_.logical_cores();
+    hw_specs_.cpu.physical_cores = std::max(1u, hw_specs_.cpu.logical_cores / 2u);
+    engine_.sample(snapshot_);
+    meta_cache_.refresh_visible_windows();
+    last_win_enum_tick_ = GetTickCount64();
+
+    back_snapshot_ = snapshot_;
+    back_hw_specs_ = hw_specs_;
+    rebuild_model();
+    if (page_ == NavPage::AppHistory) {
+        app_history_.update(snapshot_);
+        filtered_history_idx_.clear();
+        for (size_t i = 0; i < app_history_.entries().size(); ++i) filtered_history_idx_.push_back(i);
+        sort_history_indices();
+    } else if (page_ == NavPage::Startup) {
+        refresh_startup_list();
+    } else if (page_ == NavPage::Users) {
+        refresh_users_list();
+    } else if (page_ == NavPage::Services) {
+        refresh_services_list();
+    }
+
+    // Launch background telemetry & async hardware probe BEFORE showing window, then pop in immediately!
+    start_sampler_thread();
+
+    ShowWindow(hwnd_, show_cmd);
+    if (bench_mode_ && bench_window_qpc_ == 0) {
+        LARGE_INTEGER now{};
+        QueryPerformanceCounter(&now);
+        bench_window_qpc_ = now.QuadPart;
+    }
+    UpdateWindow(hwnd_);
+    SetForegroundWindow(hwnd_);
+    return true;
+}
+
+int AppWindow::run_message_loop() {
+    MSG msg{};
+    while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+    return static_cast<int>(msg.wParam);
+}
+
+LRESULT CALLBACK AppWindow::wnd_proc_thunk(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    AppWindow* self = nullptr;
+    if (msg == WM_NCCREATE) {
+        auto* cs = reinterpret_cast<CREATESTRUCTW*>(lp);
+        self = static_cast<AppWindow*>(cs->lpCreateParams);
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
+        self->hwnd_ = hwnd;
+    } else {
+        self = reinterpret_cast<AppWindow*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    }
+    if (self) return self->handle_message(msg, wp, lp);
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+LRESULT AppWindow::handle_nchittest(POINT screen_pt) const {
+    RECT wr{};
+    GetWindowRect(hwnd_, &wr);
+    const bool maximized = IsZoomed(hwnd_) != FALSE;
+    const float scale = renderer_.dpi_scale();
+    const int border = std::max(5, static_cast<int>(std::lround(6.0f * scale)));
+
+    if (!maximized) {
+        const bool on_l = (screen_pt.x < wr.left + border);
+        const bool on_r = (screen_pt.x >= wr.right - border);
+        const bool on_t = (screen_pt.y < wr.top + border);
+        const bool on_b = (screen_pt.y >= wr.bottom - border);
+
+        if (on_t && on_l) return HTTOPLEFT;
+        if (on_t && on_r) return HTTOPRIGHT;
+        if (on_b && on_l) return HTBOTTOMLEFT;
+        if (on_b && on_r) return HTBOTTOMRIGHT;
+        if (on_l) return HTLEFT;
+        if (on_r) return HTRIGHT;
+        if (on_t) return HTTOP;
+        if (on_b) return HTBOTTOM;
+    }
+
+    POINT cpt = screen_pt;
+    ScreenToClient(hwnd_, &cpt);
+    const float dx = static_cast<float>(cpt.x) / scale;
+    const float dy = static_cast<float>(cpt.y) / scale;
+
+    const bool in_summary = (summary_mode_ != SummaryMode::None);
+    const float tb_h = in_summary ? kSummaryBarHeight : kTitleBarHeight;
+    if (dy >= 0.0f && dy < tb_h) {
+        if (point_in_rect(dx, dy, cap_close_rect_) ||
+            point_in_rect(dx, dy, cap_max_rect_) ||
+            point_in_rect(dx, dy, cap_min_rect_)) {
+            return HTCLIENT;
+        }
+        if (in_summary) {
+            if (point_in_rect(dx, dy, summary_btn1_rect_) || point_in_rect(dx, dy, summary_btn2_rect_)) {
+                return HTCLIENT;
+            }
+            return HTCAPTION;
+        }
+        if (point_in_rect(dx, dy, search_rect_)) return HTCLIENT;
+        return HTCAPTION;
+    }
+
+    return HTCLIENT;
+}
+
+LRESULT AppWindow::handle_message(UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+        case WM_NCCALCSIZE: {
+            if (wp == TRUE) {
+                auto* ncc = reinterpret_cast<NCCALCSIZE_PARAMS*>(lp);
+                if (IsZoomed(hwnd_)) {
+                    const UINT dpi = ht::win::get_dpi_for_window(hwnd_);
+                    const int pad = ht::win::get_system_metrics_for_dpi(SM_CXPADDEDBORDER, dpi);
+                    const int fx = ht::win::get_system_metrics_for_dpi(SM_CXFRAME, dpi) + pad;
+                    const int fy = ht::win::get_system_metrics_for_dpi(SM_CYFRAME, dpi) + pad;
+                    ncc->rgrc[0].left += fx;
+                    ncc->rgrc[0].top += fy;
+                    ncc->rgrc[0].right -= fx;
+                    ncc->rgrc[0].bottom -= fy;
+                }
+                return 0;
+            }
+            return 0;
+        }
+
+        case WM_NCHITTEST: {
+            const POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+            return handle_nchittest(pt);
+        }
+
+        case WM_GETMINMAXINFO: {
+            auto* mmi = reinterpret_cast<MINMAXINFO*>(lp);
+            const float s = renderer_.dpi_scale();
+            if (summary_mode_ != SummaryMode::None) {
+                mmi->ptMinTrackSize.x = static_cast<LONG>(260.0f * s);
+                mmi->ptMinTrackSize.y = static_cast<LONG>(210.0f * s);
+            } else {
+                mmi->ptMinTrackSize.x = static_cast<LONG>(680.0f * s);
+                mmi->ptMinTrackSize.y = static_cast<LONG>(480.0f * s);
+            }
+            return 0;
+        }
+
+        case WM_SETCURSOR: {
+            if (LOWORD(lp) == HTCLIENT) {
+                if (drag_kind_ == DragKind::RailSplitter || drag_kind_ == DragKind::PerfSplitter ||
+                    drag_kind_ == DragKind::ProcColResize || drag_kind_ == DragKind::DetColResize ||
+                    hover_resize_cursor_) {
+                    SetCursor(LoadCursorW(nullptr, MAKEINTRESOURCEW(32644))); // IDC_SIZEWE
+                    return TRUE;
+                }
+                if (hover_ibeam_cursor_) {
+                    SetCursor(LoadCursorW(nullptr, MAKEINTRESOURCEW(32513))); // IDC_IBEAM
+                    return TRUE;
+                }
+                if (hover_hand_cursor_) {
+                    SetCursor(LoadCursorW(nullptr, MAKEINTRESOURCEW(32649))); // IDC_HAND
+                    return TRUE;
+                }
+            }
+            return DefWindowProcW(hwnd_, msg, wp, lp);
+        }
+
+        case WM_ERASEBKGND:
+            return 1;
+
+        case WM_SIZE: {
+            finish_page_transition();
+            if (wp == SIZE_MINIMIZED) {
+                window_minimized_.store(true, std::memory_order_relaxed);
+                // Free full-screen DDB backbuffer while minimized -> drops minimized RAM to OS floor!
+                renderer_.discard_device_resources();
+                if (minimize_to_tray_) {
+                    update_tray_icon(true);
+                    ShowWindow(hwnd_, SW_HIDE);
+                }
+                core::NtEngine::trim_self_working_set();
+                return 0;
+            }
+            window_minimized_.store(false, std::memory_order_relaxed);
+            const uint32_t w = LOWORD(lp);
+            const uint32_t h = HIWORD(lp);
+            if (w > 0 && h > 0) {
+                renderer_.resize(w, h);
+                InvalidateRect(hwnd_, nullptr, FALSE);
+            }
+            return 0;
+        }
+
+        case WM_DPICHANGED: {
+            finish_page_transition();
+            const auto* suggested = reinterpret_cast<const RECT*>(lp);
+            SetWindowPos(hwnd_, nullptr, suggested->left, suggested->top,
+                         suggested->right - suggested->left, suggested->bottom - suggested->top,
+                         SWP_NOZORDER | SWP_NOACTIVATE);
+            RECT rc{};
+            GetClientRect(hwnd_, &rc);
+            renderer_.resize(static_cast<uint32_t>(rc.right - rc.left), static_cast<uint32_t>(rc.bottom - rc.top));
+            InvalidateRect(hwnd_, nullptr, FALSE);
+            return 0;
+        }
+
+        case WM_TIMER:
+            if (wp == kIconProbeTimerId) {
+                KillTimer(hwnd_, kIconProbeTimerId);
+                icon_probe_timer_running_ = false;
+                InvalidateRect(hwnd_, nullptr, FALSE);
+                return 0;
+            }
+            if (wp == kAnimTimerId) {
+                if (rail_anim_active_) {
+                    LARGE_INTEGER now{};
+                    QueryPerformanceCounter(&now);
+                    const float t_lin = std::clamp(
+                        static_cast<float>((static_cast<double>(now.QuadPart - rail_anim_start_qpc_) / anim_qpc_freq_ms_) / kRailAnimDurationMs),
+                        0.0f, 1.0f);
+                    const float e = Renderer::eval_cubic_bezier(0.32f, 0.72f, 0.0f, 1.0f, t_lin);
+                    rail_anim_cur_w_ = rail_anim_from_w_ + (rail_anim_to_w_ - rail_anim_from_w_) * e;
+                    if (t_lin >= 0.999f || std::fabs(rail_anim_cur_w_ - rail_anim_to_w_) < 0.35f) {
+                        rail_anim_cur_w_ = rail_anim_to_w_;
+                        rail_anim_active_ = false;
+                    }
+                }
+                if (anim_active_ && (anim_need_to_capture_ || !renderer_.has_transition_buffers())) {
+                    LARGE_INTEGER now{};
+                    QueryPerformanceCounter(&now);
+                    if (static_cast<double>(now.QuadPart - anim_start_qpc_) / anim_qpc_freq_ms_ >= anim_duration_ms_) {
+                        finish_page_transition();
+                    }
+                }
+                update_anim_timer();
+                InvalidateRect(hwnd_, nullptr, FALSE);
+            }
+            return 0;
+
+        case kMsgSnapshotReady:
+            on_snapshot_ready();
+            return 0;
+
+        case kMsgActivateFromCli: {
+            restore_from_tray();
+            const int tab = static_cast<int>(wp);
+            if (tab >= 0 && tab <= static_cast<int>(NavPage::Settings)) {
+                switch_page(static_cast<NavPage>(tab), false);
+            }
+            return 0;
+        }
+
+        case kMsgTrayIcon:
+            if (lp == WM_LBUTTONDBLCLK || lp == WM_LBUTTONUP) {
+                restore_from_tray();
+            } else if (lp == WM_RBUTTONUP) {
+                HMENU m = CreatePopupMenu();
+                AppendMenuW(m, MF_STRING, CmdTrayRestore, L"打开任务管理器");
+                AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+                AppendMenuW(m, MF_STRING, CmdTrayExit, L"退出");
+                POINT pt{};
+                GetCursorPos(&pt);
+                SetForegroundWindow(hwnd_);
+                TrackPopupMenu(m, TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd_, nullptr);
+                DestroyMenu(m);
+            }
+            return 0;
+
+        case WM_PAINT: {
+            PAINTSTRUCT ps{};
+            HDC hdc = BeginPaint(hwnd_, &ps);
+            on_paint(hdc, false);
+            EndPaint(hwnd_, &ps);
+            return 0;
+        }
+
+        case WM_PRINTCLIENT:
+            on_paint(reinterpret_cast<HDC>(wp), true);
+            return 0;
+
+        case WM_MOUSEMOVE: {
+            const float s = renderer_.dpi_scale();
+            on_mouse_move(static_cast<float>(GET_X_LPARAM(lp)) / s, static_cast<float>(GET_Y_LPARAM(lp)) / s);
+            return 0;
+        }
+
+        case WM_LBUTTONDOWN: {
+            const float s = renderer_.dpi_scale();
+            on_left_down(static_cast<float>(GET_X_LPARAM(lp)) / s, static_cast<float>(GET_Y_LPARAM(lp)) / s, false);
+            return 0;
+        }
+
+        case WM_LBUTTONDBLCLK: {
+            const float s = renderer_.dpi_scale();
+            on_left_down(static_cast<float>(GET_X_LPARAM(lp)) / s, static_cast<float>(GET_Y_LPARAM(lp)) / s, true);
+            return 0;
+        }
+
+        case WM_LBUTTONUP:
+            on_left_up();
+            return 0;
+
+        case WM_CAPTURECHANGED:
+            drag_kind_ = DragKind::None;
+            if (pressed_hit_kind_ != 0) {
+                pressed_hit_kind_ = 0;
+                pressed_hit_param_ = -1;
+                InvalidateRect(hwnd_, nullptr, FALSE);
+            }
+            return 0;
+
+        case WM_RBUTTONDOWN: {
+            const float s = renderer_.dpi_scale();
+            on_right_down(static_cast<float>(GET_X_LPARAM(lp)) / s, static_cast<float>(GET_Y_LPARAM(lp)) / s);
+            return 0;
+        }
+
+        case WM_MOUSEWHEEL:
+            on_mouse_wheel(GET_WHEEL_DELTA_WPARAM(wp), (GET_KEYSTATE_WPARAM(wp) & MK_SHIFT) != 0);
+            return 0;
+
+        case WM_KEYDOWN:
+            on_key_down(wp);
+            return 0;
+
+        case WM_CHAR:
+            on_char(static_cast<wchar_t>(wp));
+            return 0;
+
+        case WM_COMMAND:
+            on_command(LOWORD(wp));
+            return 0;
+
+        case WM_DESTROY:
+            if (icon_probe_timer_running_) {
+                KillTimer(hwnd_, kIconProbeTimerId);
+                icon_probe_timer_running_ = false;
+            }
+            finish_page_transition();
+            stop_sampler_thread();
+            remove_tray_icon();
+            id_cache_.clear();
+            PostQuitMessage(0);
+            return 0;
+
+        default:
+            return DefWindowProcW(hwnd_, msg, wp, lp);
+    }
+}
+
+void AppWindow::set_always_on_top(bool on) {
+    always_on_top_ = on;
+    SetWindowPos(hwnd_, on ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+}
+
+static BOOL lazy_shell_notify_icon(DWORD msg, NOTIFYICONDATAW* nid) {
+    using FnNotifyW = BOOL(WINAPI*)(DWORD, PNOTIFYICONDATAW);
+    static FnNotifyW fn = nullptr;
+    if (!fn) {
+        HMODULE sh = LoadLibraryW(L"shell32.dll");
+        if (sh) fn = reinterpret_cast<FnNotifyW>(reinterpret_cast<void*>(GetProcAddress(sh, "Shell_NotifyIconW")));
+    }
+    return fn ? fn(msg, nid) : FALSE;
+}
+
+void AppWindow::update_tray_icon(bool add_or_modify) {
+    if (!hwnd_) return;
+    NOTIFYICONDATAW nid{};
+    nid.cbSize = sizeof(nid);
+    nid.hWnd = hwnd_;
+    nid.uID = kTrayIconId;
+    nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+    nid.uCallbackMessage = kMsgTrayIcon;
+    nid.hIcon = app_icon_small_ ? app_icon_small_ : LoadIconW(nullptr, MAKEINTRESOURCEW(32512));
+    ht::win::fmt_w(nid.szTip, 128, L"任务管理器 — CPU %.0f%% | 内存 %.0f%% | GPU %.0f%%",
+                  snapshot_.sys.total_cpu_percent, snapshot_.sys.mem_load_percent, hw_specs_.gpu.util_overall);
+    if (!tray_icon_added_ && add_or_modify) {
+        if (lazy_shell_notify_icon(NIM_ADD, &nid)) tray_icon_added_ = true;
+    } else if (tray_icon_added_) {
+        lazy_shell_notify_icon(NIM_MODIFY, &nid);
+    }
+}
+
+void AppWindow::remove_tray_icon() {
+    if (!tray_icon_added_ || !hwnd_) return;
+    NOTIFYICONDATAW nid{};
+    nid.cbSize = sizeof(nid);
+    nid.hWnd = hwnd_;
+    nid.uID = kTrayIconId;
+    lazy_shell_notify_icon(NIM_DELETE, &nid);
+    tray_icon_added_ = false;
+}
+
+void AppWindow::restore_from_tray() {
+    window_minimized_.store(false, std::memory_order_relaxed);
+    ShowWindow(hwnd_, SW_RESTORE);
+    SetForegroundWindow(hwnd_);
+    trigger_immediate_sample();
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void AppWindow::set_summary_mode(SummaryMode mode) {
+    if (!hwnd_ || summary_mode_ == mode) return;
+    finish_page_transition();
+
+    const bool was_normal = (summary_mode_ == SummaryMode::None);
+    if (was_normal && mode != SummaryMode::None) {
+        normal_was_maximized_ = (IsZoomed(hwnd_) != FALSE);
+        if (normal_was_maximized_) ShowWindow(hwnd_, SW_RESTORE);
+        GetWindowRect(hwnd_, &normal_window_rect_);
+    }
+
+    summary_mode_ = mode;
+    summary_mode_atomic_.store(static_cast<uint8_t>(mode), std::memory_order_relaxed);
+
+    if (mode == SummaryMode::None) {
+        if (normal_window_rect_.right > normal_window_rect_.left &&
+            normal_window_rect_.bottom > normal_window_rect_.top) {
+            SetWindowPos(hwnd_, always_on_top_ ? HWND_TOPMOST : HWND_NOTOPMOST,
+                         normal_window_rect_.left, normal_window_rect_.top,
+                         normal_window_rect_.right - normal_window_rect_.left,
+                         normal_window_rect_.bottom - normal_window_rect_.top, SWP_NOACTIVATE);
+        }
+        if (normal_was_maximized_) ShowWindow(hwnd_, SW_MAXIMIZE);
+    } else {
+        page_ = NavPage::Performance;
+        active_page_atomic_.store(static_cast<uint8_t>(NavPage::Performance), std::memory_order_relaxed);
+        search_focused_ = false;
+
+        RECT cur_rc{};
+        GetWindowRect(hwnd_, &cur_rc);
+        const float s = renderer_.dpi_scale();
+        int target_w = 0, target_h = 0;
+        if (mode == SummaryMode::Overview) {
+            const int card_count = 4 + (hw_specs_.gpu.available ? 1 : 0) + (hw_specs_.npu.available ? 1 : 0);
+            target_w = static_cast<int>(std::lround(330.0f * s));
+            target_h = static_cast<int>(std::lround((kSummaryBarHeight + 16.0f + card_count * 78.0f) * s));
+        } else {
+            // Single-Hardware Live Graph Summary View (exact Win11 TaskMgr graph-only compact mode!)
+            target_w = static_cast<int>(std::lround(460.0f * s));
+            target_h = static_cast<int>(std::lround((perf_res_ == PerfResource::Gpu0 ? 370.0f : 310.0f) * s));
+        }
+        SetWindowPos(hwnd_, always_on_top_ ? HWND_TOPMOST : HWND_NOTOPMOST,
+                     cur_rc.left, cur_rc.top, target_w, target_h, SWP_NOACTIVATE);
+    }
+
+    trigger_immediate_sample();
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void AppWindow::reset_table_columns(bool details_table) {
+    horiz_scroll_ = 0.0f;
+    if (!details_table) {
+        for (int i = 0; i < kProcColCount; ++i) {
+            proc_col_px_[i] = kDefaultProcPx[i];
+            proc_col_vis_[i] = true;
+            proc_col_order_[i] = i;
+        }
+        gpu_col_visible_atomic_.store(true, std::memory_order_relaxed);
+        net_col_visible_atomic_.store(true, std::memory_order_relaxed);
+    } else {
+        for (int i = 0; i < kDetColCount; ++i) {
+            det_col_px_[i] = kDefaultDetPx[i];
+            det_col_vis_[i] = true;
+            det_col_order_[i] = i;
+        }
+    }
+    show_toast("已重置列宽、顺序与默认列显示");
+}
+
+namespace {
+struct SrwGuard {
+    SRWLOCK& lock;
+    explicit SrwGuard(SRWLOCK& l) noexcept : lock(l) { AcquireSRWLockExclusive(&lock); }
+    ~SrwGuard() noexcept { ReleaseSRWLockExclusive(&lock); }
+};
+} // namespace
+
+DWORD WINAPI AppWindow::sampler_thread_proc(LPVOID param) {
+    if (auto* self = static_cast<AppWindow*>(param)) {
+        self->run_sampler_loop();
+    }
+    return 0;
+}
+
+void AppWindow::run_sampler_loop() {
+    core::SystemSnapshot local_snap;
+    core::HardwareSpecs local_hw;
+    {
+        SrwGuard lk(snap_lock_);
+        local_snap = back_snapshot_;
+        local_hw = back_hw_specs_;
+    }
+
+    // ── Parallel 3-Wave Startup Pipeline (makes ALL 5 per-process hardware metrics live in ~100–250ms!) ──
+    // Wave 0 (t = 0 ms): Prime PDH GPU/NPU T0 on a concurrent one-shot helper thread AND TCP EStats T0 immediately!
+    struct PdhPrimeCtx {
+        int64_t done_qpc = 0;
+    } pdh_ctx{};
+    HANDLE pdh_prime_thread = CreateThread(
+        nullptr, 0,
+        [](LPVOID p) -> DWORD {
+            auto* c = static_cast<PdhPrimeCtx*>(p);
+            core::prime_pdh_gpu_baseline();
+            LARGE_INTEGER q{};
+            QueryPerformanceCounter(&q);
+            c->done_qpc = q.QuadPart;
+            return 0;
+        },
+        &pdh_ctx, 0, nullptr);
+    core::prime_tcp_net_baseline();
+
+    // Wave 1 (t ≈ 45 ms, while Win11 window pop-in & PDH T0 run concurrently):
+    // 2nd delta sample -> LIVE CPU%, Memory, Disk I/O, AND Per-PID Network across all processes immediately!
+    if (sampler_running_.load(std::memory_order_relaxed)) {
+        if (wake_event_) WaitForSingleObject(wake_event_, 45);
+        else Sleep(45);
+        if (sampler_running_.load(std::memory_order_relaxed) && engine_.sample_hybrid(local_snap)) {
+            core::update_hardware_dynamic(local_hw, local_snap, false, true);
+            core::apply_net_pid_bps(local_snap, local_hw);
+            {
+                SrwGuard lk(snap_lock_);
+                back_snapshot_.sequence = local_snap.sequence;
+                back_snapshot_.sys = local_snap.sys;
+                back_snapshot_.processes = local_snap.processes;
+                back_snapshot_.cpu_history = local_snap.cpu_history;
+                back_snapshot_.kernel_history = local_snap.kernel_history;
+                back_snapshot_.mem_history = local_snap.mem_history;
+                back_snapshot_.disk_mbps_history = local_snap.disk_mbps_history;
+                back_snapshot_.net_mbps_history = local_snap.net_mbps_history;
+                sync_hw_dynamic_fields(back_hw_specs_, local_hw);
+            }
+            if (hwnd_) PostMessageW(hwnd_, kMsgSnapshotReady, 0, 0);
+        }
+    }
+
+    // Wave 2 (concurrent with PDH T0): query SMBIOS RAM, Disk IOCTL, Wi-Fi SSID, GPU/NPU Registry,
+    // then immediately take PDH T1 -> LIVE Per-PID GPU%, System GPU/NPU%, and full hardware specs!
+    if (sampler_running_.load(std::memory_order_relaxed)) {
+        core::init_hardware_specs(local_hw);
+        if (pdh_prime_thread) {
+            WaitForSingleObject(pdh_prime_thread, 2500);
+            CloseHandle(pdh_prime_thread);
+            pdh_prime_thread = nullptr;
+        }
+        // Guarantee >= 55 ms PDH delta window so T1 returns real non-zero GPU% (usually 0 ms wait since init_hardware_specs ran concurrently!)
+        if (pdh_ctx.done_qpc > 0) {
+            LARGE_INTEGER now{};
+            QueryPerformanceCounter(&now);
+            const double elapsed_ms = static_cast<double>(now.QuadPart - pdh_ctx.done_qpc) / anim_qpc_freq_ms_;
+            if (elapsed_ms < 55.0) {
+                const DWORD rem = static_cast<DWORD>(std::ceil(55.0 - elapsed_ms));
+                if (wake_event_) WaitForSingleObject(wake_event_, rem);
+                else Sleep(rem);
+            }
+        }
+        if (sampler_running_.load(std::memory_order_relaxed)) {
+            engine_.sample_hybrid(local_snap);
+            core::update_hardware_dynamic(local_hw, local_snap, true, true);
+            core::apply_gpu_pid_util(local_snap, local_hw);
+            core::apply_net_pid_bps(local_snap, local_hw);
+            {
+                SrwGuard lk(snap_lock_);
+                back_snapshot_.sequence = local_snap.sequence;
+                back_snapshot_.sys = local_snap.sys;
+                back_snapshot_.processes = local_snap.processes;
+                back_snapshot_.cpu_history = local_snap.cpu_history;
+                back_snapshot_.kernel_history = local_snap.kernel_history;
+                back_snapshot_.mem_history = local_snap.mem_history;
+                back_snapshot_.disk_mbps_history = local_snap.disk_mbps_history;
+                back_snapshot_.net_mbps_history = local_snap.net_mbps_history;
+                back_hw_specs_ = local_hw;
+                hw_static_ready_.store(true, std::memory_order_release);
+            }
+            if (hwnd_) PostMessageW(hwnd_, kMsgSnapshotReady, 0, 0);
+            core::NtEngine::trim_self_working_set();
+        }
+    } else if (pdh_prime_thread) {
+        WaitForSingleObject(pdh_prime_thread, 1000);
+        CloseHandle(pdh_prime_thread);
+    }
+
+    uint32_t proc_gpu_div = 0;
+    bool first_steady_tick = true;
+    while (sampler_running_.load(std::memory_order_relaxed)) {
+        const bool minimized = window_minimized_.load(std::memory_order_relaxed);
+        DWORD target_ms = minimized ? 2000u : refresh_ms_.load(std::memory_order_relaxed);
+        if (first_steady_tick && !minimized) {
+            // One quick 250 ms convergence tick right after startup, then normal 1000 ms low-CPU cadence!
+            target_ms = std::min<DWORD>(target_ms, 250u);
+            first_steady_tick = false;
+        }
+        if (wake_event_) {
+            WaitForSingleObject(wake_event_, target_ms);
+        } else {
+            Sleep(target_ms);
+        }
+        if (!sampler_running_.load(std::memory_order_relaxed)) break;
+        if (paused_.load(std::memory_order_relaxed)) continue;
+
+        const auto active_p = static_cast<NavPage>(active_page_atomic_.load(std::memory_order_relaxed));
+        const bool in_summary = (summary_mode_atomic_.load(std::memory_order_relaxed) != 0);
+        const bool on_perf = (active_p == NavPage::Performance || in_summary);
+        const bool need_proc_list = !minimized && !on_perf &&
+                                    (active_p == NavPage::Processes || active_p == NavPage::Details ||
+                                     active_p == NavPage::AppHistory || active_p == NavPage::Users);
+        // Throttle heavy PDH GPU wildcard query to every 3 ticks on Processes tab (cuts PDH CPU ~67%!), full rate on Performance!
+        bool need_pdh = false;
+        if (!minimized) {
+            if (on_perf) {
+                need_pdh = true;
+            } else if (active_p == NavPage::Processes && gpu_col_visible_atomic_.load(std::memory_order_relaxed)) {
+                need_pdh = ((proc_gpu_div++ % 3u) == 0u);
+            }
+        }
+        const bool need_proc_net = !minimized && need_proc_list && (active_p == NavPage::Processes && net_col_visible_atomic_.load(std::memory_order_relaxed));
+
+        bool ok = false;
+        if (!need_proc_list) {
+            ok = engine_.sample_system_only(local_snap);
+        } else {
+            ok = engine_.sample_hybrid(local_snap);
+        }
+
+        if (ok) {
+            core::update_hardware_dynamic(local_hw, local_snap, need_pdh, need_proc_net);
+            if (need_proc_list) {
+                core::apply_gpu_pid_util(local_snap, local_hw);
+                core::apply_net_pid_bps(local_snap, local_hw);
+            }
+
+            {
+                SrwGuard lk(snap_lock_);
+                back_snapshot_.sequence = local_snap.sequence;
+                back_snapshot_.sys = local_snap.sys;
+                if (need_proc_list) {
+                    back_snapshot_.processes.swap(local_snap.processes);
+                } else {
+                    back_snapshot_.processes.clear();
+                }
+                back_snapshot_.cpu_history = local_snap.cpu_history;
+                back_snapshot_.kernel_history = local_snap.kernel_history;
+                back_snapshot_.mem_history = local_snap.mem_history;
+                back_snapshot_.disk_mbps_history = local_snap.disk_mbps_history;
+                back_snapshot_.net_mbps_history = local_snap.net_mbps_history;
+                sync_hw_dynamic_fields(back_hw_specs_, local_hw);
+            }
+            if (hwnd_) {
+                PostMessageW(hwnd_, kMsgSnapshotReady, 0, 0);
+            }
+        }
+    }
+}
+
+void AppWindow::start_sampler_thread() {
+    if (sampler_running_.exchange(true)) return;
+    if (!wake_event_) {
+        wake_event_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    }
+    sampler_thread_ = CreateThread(nullptr, 0, &AppWindow::sampler_thread_proc, this, 0, nullptr);
+}
+
+void AppWindow::stop_sampler_thread() {
+    sampler_running_.store(false, std::memory_order_relaxed);
+    if (wake_event_) SetEvent(wake_event_);
+    if (sampler_thread_) {
+        WaitForSingleObject(sampler_thread_, 3000);
+        CloseHandle(sampler_thread_);
+        sampler_thread_ = nullptr;
+    }
+}
+
+void AppWindow::trigger_immediate_sample() {
+    if (wake_event_) SetEvent(wake_event_);
+}
+
+void AppWindow::on_snapshot_ready() {
+    if (paused_.load(std::memory_order_relaxed)) return;
+
+    {
+        SrwGuard lk(snap_lock_);
+        snapshot_.sequence = back_snapshot_.sequence;
+        snapshot_.sys = back_snapshot_.sys;
+        if (!back_snapshot_.processes.empty()) {
+            snapshot_.processes.swap(back_snapshot_.processes);
+            back_snapshot_.processes.clear();
+        }
+        snapshot_.cpu_history = back_snapshot_.cpu_history;
+        snapshot_.kernel_history = back_snapshot_.kernel_history;
+        snapshot_.mem_history = back_snapshot_.mem_history;
+        snapshot_.disk_mbps_history = back_snapshot_.disk_mbps_history;
+        snapshot_.net_mbps_history = back_snapshot_.net_mbps_history;
+        if (!hw_static_synced_ && hw_static_ready_.load(std::memory_order_acquire)) {
+            hw_specs_ = back_hw_specs_;
+            hw_static_synced_ = true;
+        } else {
+            sync_hw_dynamic_fields(hw_specs_, back_hw_specs_);
+        }
+    }
+
+    if (tray_icon_added_) update_tray_icon(false);
+    if (window_minimized_.load(std::memory_order_relaxed) || !IsWindowVisible(hwnd_)) {
+        return;
+    }
+
+    if (!trimmed_after_warmup_ && snapshot_.sequence >= 4) {
+        trimmed_after_warmup_ = true;
+        core::NtEngine::trim_self_working_set();
+    }
+
+    const uint64_t now = GetTickCount64();
+    if (summary_mode_ == SummaryMode::None && (page_ == NavPage::Processes || page_ == NavPage::Details) && now - last_win_enum_tick_ >= 10000ULL) {
+        meta_cache_.refresh_visible_windows();
+        meta_cache_.prune(snapshot_);
+        last_win_enum_tick_ = now;
+    }
+
+    if (summary_mode_ == SummaryMode::None) {
+        if (page_ == NavPage::Processes || page_ == NavPage::Details) {
+            rebuild_model();
+        } else if (page_ == NavPage::AppHistory) {
+            app_history_.update(snapshot_);
+            filtered_history_idx_.clear();
+            const auto& ents = app_history_.entries();
+            for (size_t i = 0; i < ents.size(); ++i) {
+                if (icontains(ents[i].app_name, query_.search_text)) filtered_history_idx_.push_back(i);
+            }
+            sort_history_indices();
+        } else if (page_ == NavPage::Users) {
+            refresh_users_list();
+        }
+    }
+
+    if (bench_mode_) maybe_finish_startup_bench();
+
+    // Defer telemetry repaint during active animation so motion stays locked at 60 FPS with 0 stutter
+    if (!anim_active_ && !rail_anim_active_) {
+        InvalidateRect(hwnd_, nullptr, FALSE);
+    }
+}
+
+float AppWindow::nav_item_y(NavPage p, float h) const noexcept {
+    if (p == NavPage::Settings) return h - 46.0f;
+    return kTitleBarHeight + 42.0f + static_cast<float>(static_cast<int>(p)) * 40.0f;
+}
+
+void AppWindow::update_anim_timer() {
+    if (!hwnd_) return;
+    const bool need = anim_active_ || rail_anim_active_;
+    if (need && !anim_timer_running_) {
+        SetTimer(hwnd_, kAnimTimerId, 16, nullptr);
+        anim_timer_running_ = true;
+    } else if (!need && anim_timer_running_) {
+        KillTimer(hwnd_, kAnimTimerId);
+        anim_timer_running_ = false;
+    }
+}
+
+void AppWindow::toggle_rail_collapsed() {
+    const float cur_w = current_rail_width();
+    rail_collapsed_ = !rail_collapsed_;
+    const float target_w = rail_collapsed_ ? kRailCompactWidth : rail_width_;
+    if (animations_enabled_ && summary_mode_ == SummaryMode::None && hwnd_) {
+        finish_page_transition();
+        rail_anim_from_w_ = cur_w;
+        rail_anim_to_w_ = target_w;
+        rail_anim_cur_w_ = cur_w;
+        LARGE_INTEGER now{};
+        QueryPerformanceCounter(&now);
+        rail_anim_start_qpc_ = now.QuadPart;
+        rail_anim_active_ = true;
+        update_anim_timer();
+    } else {
+        rail_anim_active_ = false;
+        rail_anim_cur_w_ = target_w;
+        update_anim_timer();
+    }
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void AppWindow::start_page_transition(NavPage old_page, NavPage new_page) {
+    if (!hwnd_ || !animations_enabled_ || summary_mode_ != SummaryMode::None || rail_anim_active_ || old_page == new_page) {
+        finish_page_transition();
+        return;
+    }
+
+    const float rw = current_rail_width();
+    const float w = renderer_.width();
+    const float h = renderer_.height();
+    const RectF content = make_rect(rw + 12.0f, kTitleBarHeight + 8.0f, w - 12.0f, h - 10.0f);
+
+    const float start_pill_y = (anim_active_ && anim_kind_ == TransitionKind::NavPage) ? anim_pill_cur_y_ : nav_item_y(old_page, h);
+    if (!renderer_.capture_transition_from(content)) {
+        finish_page_transition();
+        return;
+    }
+
+    anim_kind_ = TransitionKind::NavPage;
+    anim_duration_ms_ = kPageAnimDurationMs;
+    anim_region_ = content;
+    anim_pill_from_y_ = start_pill_y;
+    anim_pill_to_y_ = nav_item_y(new_page, h);
+    anim_pill_cur_y_ = start_pill_y;
+    anim_direction_ = (static_cast<int>(new_page) > static_cast<int>(old_page)) ? 1 : -1;
+
+    LARGE_INTEGER now{};
+    QueryPerformanceCounter(&now);
+    anim_start_qpc_ = now.QuadPart;
+    anim_active_ = true;
+    anim_need_to_capture_ = true;
+    update_anim_timer();
+}
+
+void AppWindow::start_perf_transition(PerfResource old_res, PerfResource new_res) {
+    if (!hwnd_ || !animations_enabled_ || summary_mode_ != SummaryMode::None || rail_anim_active_ || old_res == new_res) {
+        finish_page_transition();
+        return;
+    }
+    const RectF right_pane = perf_right_pane_rect(renderer_.width(), renderer_.height());
+    if (!renderer_.capture_transition_from(right_pane)) {
+        finish_page_transition();
+        return;
+    }
+
+    anim_kind_ = TransitionKind::PerfHardware;
+    anim_duration_ms_ = kPerfAnimDurationMs;
+    anim_region_ = right_pane;
+    anim_direction_ = (static_cast<int>(new_res) > static_cast<int>(old_res)) ? 1 : -1;
+
+    LARGE_INTEGER now{};
+    QueryPerformanceCounter(&now);
+    anim_start_qpc_ = now.QuadPart;
+    anim_active_ = true;
+    anim_need_to_capture_ = true;
+    update_anim_timer();
+}
+
+void AppWindow::finish_page_transition() {
+    const bool was_active = anim_active_;
+    anim_active_ = false;
+    anim_need_to_capture_ = false;
+    anim_kind_ = TransitionKind::None;
+    // Immediately VirtualFree temporary transition buffers -> 0 bytes idle RAM!
+    renderer_.release_transition_buffers();
+    update_anim_timer();
+    if (was_active && hwnd_) {
+        InvalidateRect(hwnd_, nullptr, FALSE);
+    }
+}
+
+void AppWindow::switch_page(NavPage p, bool allow_animate) {
+    if (summary_mode_ != SummaryMode::None) {
+        set_summary_mode(SummaryMode::None);
+    }
+    const NavPage old_p = page_;
+    if (allow_animate && animations_enabled_ && old_p != p) {
+        start_page_transition(old_p, p);
+    } else {
+        finish_page_transition();
+    }
+
+    page_ = p;
+    active_page_atomic_.store(static_cast<uint8_t>(p), std::memory_order_relaxed);
+    scroll_offset_ = 0.0f;
+    horiz_scroll_ = 0.0f;
+    hovered_row_ = -1;
+    hovered_hit_idx_ = -1;
+    search_focused_ = false;
+
+    if (p == NavPage::Performance) {
+        trigger_immediate_sample();
+    } else if (p == NavPage::AppHistory) {
+        app_history_.update(snapshot_);
+        filtered_history_idx_.clear();
+        for (size_t i = 0; i < app_history_.entries().size(); ++i) {
+            if (icontains(app_history_.entries()[i].app_name, query_.search_text)) filtered_history_idx_.push_back(i);
+        }
+        sort_history_indices();
+    } else if (p == NavPage::Startup && startup_apps_.empty()) {
+        refresh_startup_list();
+    } else if (p == NavPage::Users) {
+        refresh_users_list();
+    } else if (p == NavPage::Services && services_.empty()) {
+        refresh_services_list();
+    } else if (p == NavPage::Details || p == NavPage::Processes) {
+        rebuild_model();
+        trigger_immediate_sample();
+    }
+    capturing_hotkey_idx_ = -1;
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void AppWindow::jump_to_details_pid(uint32_t pid) {
+    if (pid == 0) {
+        show_toast("该服务当前未关联运行中的进程", true);
+        return;
+    }
+    query_.search_text.clear();
+    select_pid(pid);
+    switch_page(NavPage::Details);
+    for (size_t i = 0; i < details_sorted_rec_idx_.size(); ++i) {
+        const uint32_t ridx = details_sorted_rec_idx_[i];
+        if (ridx < snapshot_.processes.size() && snapshot_.processes[ridx].pid == pid) {
+            scroll_offset_ = std::max(0.0f, static_cast<float>(i) * kRowHeight - 120.0f);
+            break;
+        }
+    }
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void AppWindow::rebuild_model() {
+    query_.tree_mode = false;
+    model_.update(snapshot_, query_);
+    if (page_ == NavPage::Processes) {
+        rebuild_grouped_rows();
+    } else if (page_ == NavPage::Details) {
+        rebuild_details_sorted();
+    }
+
+    if (page_ == NavPage::AppHistory) {
+        filtered_history_idx_.clear();
+        const auto& ents = app_history_.entries();
+        for (size_t i = 0; i < ents.size(); ++i) {
+            if (icontains(ents[i].app_name, query_.search_text)) filtered_history_idx_.push_back(i);
+        }
+        sort_history_indices();
+    } else if (page_ == NavPage::Startup) {
+        filtered_startup_idx_.clear();
+        for (size_t i = 0; i < startup_apps_.size(); ++i) {
+            if (icontains(startup_apps_[i].name, query_.search_text) ||
+                icontains(startup_apps_[i].command, query_.search_text)) {
+                filtered_startup_idx_.push_back(i);
+            }
+        }
+        sort_startup_indices();
+    } else if (page_ == NavPage::Services) {
+        filtered_service_idx_.clear();
+        for (size_t i = 0; i < services_.size(); ++i) {
+            if (icontains(services_[i].name, query_.search_text) ||
+                icontains(services_[i].display_name, query_.search_text)) {
+                filtered_service_idx_.push_back(i);
+            }
+        }
+        sort_services_indices();
+    }
+}
+
+void AppWindow::rebuild_details_sorted() {
+    details_sorted_rec_idx_.clear();
+    const auto& rows = model_.rows();
+    details_sorted_rec_idx_.reserve(rows.size());
+    for (const auto& dr : rows) {
+        if (dr.record_index < snapshot_.processes.size()) {
+            details_sorted_rec_idx_.push_back(dr.record_index);
+        }
+    }
+    const int col = details_sort_col_;
+    const bool desc = details_sort_desc_;
+    std::sort(details_sorted_rec_idx_.begin(), details_sorted_rec_idx_.end(), [&](uint32_t ia, uint32_t ib) {
+        const auto& a = snapshot_.processes[ia];
+        const auto& b = snapshot_.processes[ib];
+        int c = 0;
+        switch (col) {
+            case 0: c = _stricmp(a.name, b.name); break;
+            case 1: c = (a.pid > b.pid) - (a.pid < b.pid); break;
+            case 2: c = static_cast<int>(a.status) - static_cast<int>(b.status); break;
+            case 3: {
+                const auto& ma = meta_cache_.get_or_probe(a, false);
+                const auto& mb = meta_cache_.get_or_probe(b, false);
+                c = _stricmp(ma.user_name.c_str(), mb.user_name.c_str());
+                break;
+            }
+            case 4: c = (a.cpu_percent > b.cpu_percent) - (a.cpu_percent < b.cpu_percent); break;
+            case 5: {
+                const uint64_t ma = a.private_bytes > 0 ? a.private_bytes : a.working_set_bytes;
+                const uint64_t mb = b.private_bytes > 0 ? b.private_bytes : b.working_set_bytes;
+                c = (ma > mb) - (ma < mb);
+                break;
+            }
+            case 6: c = (a.commit_bytes > b.commit_bytes) - (a.commit_bytes < b.commit_bytes); break;
+            case 7: {
+                const auto& ma = meta_cache_.get_or_probe(a, false);
+                const auto& mb = meta_cache_.get_or_probe(b, false);
+                const uint32_t ga = ma.gdi_objects + ma.user_objects;
+                const uint32_t gb = mb.gdi_objects + mb.user_objects;
+                c = (ga > gb) - (ga < gb);
+                break;
+            }
+            case 8: {
+                const auto& ma = meta_cache_.get_or_probe(a, false);
+                const auto& mb = meta_cache_.get_or_probe(b, false);
+                c = static_cast<int>(ma.priority) - static_cast<int>(mb.priority);
+                break;
+            }
+            case 9: {
+                const auto& ma = meta_cache_.get_or_probe(a, false);
+                const auto& mb = meta_cache_.get_or_probe(b, false);
+                const std::string& da = !ma.file_description.empty() ? ma.file_description : ma.full_path;
+                const std::string& db = !mb.file_description.empty() ? mb.file_description : mb.full_path;
+                c = _stricmp(da.c_str(), db.c_str());
+                break;
+            }
+            default: c = (a.cpu_percent > b.cpu_percent) - (a.cpu_percent < b.cpu_percent); break;
+        }
+        if (c != 0) return desc ? (c > 0) : (c < 0);
+        return a.pid < b.pid;
+    });
+}
+
+void AppWindow::sort_history_indices() {
+    const auto& ents = app_history_.entries();
+    const int col = history_sort_col_;
+    const bool desc = history_sort_desc_;
+    std::sort(filtered_history_idx_.begin(), filtered_history_idx_.end(), [&](size_t ia, size_t ib) {
+        const auto& a = ents[ia];
+        const auto& b = ents[ib];
+        int c = 0;
+        switch (col) {
+            case 0: c = _stricmp(a.app_name.c_str(), b.app_name.c_str()); break;
+            case 1: c = (a.cpu_time_100ns > b.cpu_time_100ns) - (a.cpu_time_100ns < b.cpu_time_100ns); break;
+            case 2: c = (a.disk_read_bytes > b.disk_read_bytes) - (a.disk_read_bytes < b.disk_read_bytes); break;
+            case 3: c = (a.disk_write_bytes > b.disk_write_bytes) - (a.disk_write_bytes < b.disk_write_bytes); break;
+            case 4: c = (a.peak_mem_bytes > b.peak_mem_bytes) - (a.peak_mem_bytes < b.peak_mem_bytes); break;
+            case 5: c = (a.instances > b.instances) - (a.instances < b.instances); break;
+            default: break;
+        }
+        if (c != 0) return desc ? (c > 0) : (c < 0);
+        return _stricmp(a.app_name.c_str(), b.app_name.c_str()) < 0;
+    });
+}
+
+void AppWindow::sort_startup_indices() {
+    const int col = startup_sort_col_;
+    const bool desc = startup_sort_desc_;
+    std::sort(filtered_startup_idx_.begin(), filtered_startup_idx_.end(), [&](size_t ia, size_t ib) {
+        const auto& a = startup_apps_[ia];
+        const auto& b = startup_apps_[ib];
+        int c = 0;
+        switch (col) {
+            case 0: c = _stricmp(a.name.c_str(), b.name.c_str()); break;
+            case 1: c = _stricmp(a.publisher_or_dir.c_str(), b.publisher_or_dir.c_str()); break;
+            case 2: c = _stricmp(a.scope.c_str(), b.scope.c_str()); break;
+            case 3: c = static_cast<int>(a.enabled) - static_cast<int>(b.enabled); break;
+            case 4: c = _stricmp(a.command.c_str(), b.command.c_str()); break;
+            default: break;
+        }
+        if (c != 0) return desc ? (c > 0) : (c < 0);
+        return _stricmp(a.name.c_str(), b.name.c_str()) < 0;
+    });
+}
+
+void AppWindow::sort_services_indices() {
+    const int col = services_sort_col_;
+    const bool desc = services_sort_desc_;
+    std::sort(filtered_service_idx_.begin(), filtered_service_idx_.end(), [&](size_t ia, size_t ib) {
+        const auto& a = services_[ia];
+        const auto& b = services_[ib];
+        int c = 0;
+        switch (col) {
+            case 0: {
+                const std::string& fa = !a.display_name.empty() ? a.display_name : a.name;
+                const std::string& fb = !b.display_name.empty() ? b.display_name : b.name;
+                c = _stricmp(fa.c_str(), fb.c_str());
+                break;
+            }
+            case 1: c = _stricmp(a.name.c_str(), b.name.c_str()); break;
+            case 2: c = (a.pid > b.pid) - (a.pid < b.pid); break;
+            case 3: c = static_cast<int>(a.state) - static_cast<int>(b.state); break;
+            case 4: c = _stricmp(a.group_hint.c_str(), b.group_hint.c_str()); break;
+            default: break;
+        }
+        if (c != 0) return desc ? (c > 0) : (c < 0);
+        return _stricmp(a.name.c_str(), b.name.c_str()) < 0;
+    });
+}
+
+void AppWindow::sort_users_list() {
+    const int col = users_sort_col_;
+    const bool desc = users_sort_desc_;
+    std::sort(user_sessions_.begin(), user_sessions_.end(), [&](const core::UserSessionEntry& a, const core::UserSessionEntry& b) {
+        int c = 0;
+        switch (col) {
+            case 0: c = _stricmp(a.user_name.c_str(), b.user_name.c_str()); break;
+            case 1: c = _stricmp(a.status.c_str(), b.status.c_str()); break;
+            case 2: c = (a.cpu_percent > b.cpu_percent) - (a.cpu_percent < b.cpu_percent); break;
+            case 3: c = (a.memory_bytes > b.memory_bytes) - (a.memory_bytes < b.memory_bytes); break;
+            case 4: c = (a.disk_bps > b.disk_bps) - (a.disk_bps < b.disk_bps); break;
+            default: c = (a.cpu_percent > b.cpu_percent) - (a.cpu_percent < b.cpu_percent); break;
+        }
+        if (c != 0) return desc ? (c > 0) : (c < 0);
+        return a.session_id < b.session_id;
+    });
+}
+
+void AppWindow::rebuild_grouped_rows() {
+    grouped_rows_.clear();
+    const auto& rows = model_.rows();
+
+    struct ProcGroup {
+        std::string key;
+        std::string display_title;
+        core::ProcessCategory category = core::ProcessCategory::Background;
+        std::vector<uint32_t> rec_indices;
+        uint32_t primary_rec_idx = 0;
+        float sum_cpu = 0.0f;
+        float sum_gpu = 0.0f;
+        uint64_t sum_mem = 0;
+        uint64_t sum_disk = 0;
+        uint64_t sum_net = 0;
+        uint32_t sum_threads = 0;
+        bool has_app_window = false;
+    };
+
+    // Group processes by lowercase image name AND fold console/crashpad helper children into their parent app group!
+    std::unordered_map<uint32_t, std::string> pid_to_key;
+    pid_to_key.reserve(rows.size() * 2);
+    for (const auto& dr : rows) {
+        if (dr.record_index >= snapshot_.processes.size()) continue;
+        const auto& p = snapshot_.processes[dr.record_index];
+        pid_to_key.emplace(p.pid, to_lower_ascii(std::string_view(p.name, p.name_len)));
+    }
+
+    auto is_helper_child = [](const std::string& k) -> bool {
+        return k == "conhost.exe" || k == "openconsole.exe" || k == "crashpad_handler.exe";
+    };
+    auto is_root_shell = [](const std::string& k) -> bool {
+        return k == "explorer.exe" || k == "services.exe" || k == "svchost.exe" ||
+               k == "wininit.exe" || k == "winlogon.exe" || k == "system" || k == "smss.exe";
+    };
+
+    std::unordered_map<std::string, size_t> group_map;
+    std::vector<ProcGroup> groups;
+    groups.reserve(160);
+
+    for (const auto& dr : rows) {
+        if (dr.record_index >= snapshot_.processes.size()) continue;
+        const auto& p = snapshot_.processes[dr.record_index];
+        const auto cat = meta_cache_.classify(p);
+        const auto& meta = meta_cache_.get_or_probe(p, false);
+        std::string key = to_lower_ascii(std::string_view(p.name, p.name_len));
+        if (is_helper_child(key) && p.parent_pid > 4) {
+            auto pit = pid_to_key.find(p.parent_pid);
+            if (pit != pid_to_key.end() && !pit->second.empty() && !is_root_shell(pit->second)) {
+                key = pit->second;
+            }
+        }
+
+        auto it = group_map.find(key);
+        if (it == group_map.end()) {
+            const size_t idx = groups.size();
+            group_map[key] = idx;
+            ProcGroup g{};
+            g.key = key;
+            g.category = cat;
+            g.primary_rec_idx = dr.record_index;
+            if (cat == core::ProcessCategory::App && !meta.window_title.empty()) {
+                g.display_title = meta.window_title;
+                g.has_app_window = true;
+            }
+            g.rec_indices.push_back(dr.record_index);
+            g.sum_cpu = p.cpu_percent;
+            g.sum_gpu = p.gpu_percent;
+            g.sum_mem = p.private_bytes;
+            g.sum_disk = p.io_read_bps + p.io_write_bps;
+            g.sum_net = p.net_bps;
+            g.sum_threads = p.thread_count;
+            groups.push_back(std::move(g));
+        } else {
+            auto& g = groups[it->second];
+            g.rec_indices.push_back(dr.record_index);
+            g.sum_cpu += p.cpu_percent;
+            g.sum_gpu += p.gpu_percent;
+            g.sum_mem += p.private_bytes;
+            g.sum_disk += p.io_read_bps + p.io_write_bps;
+            g.sum_net += p.net_bps;
+            g.sum_threads += p.thread_count;
+            const std::string own_k = to_lower_ascii(std::string_view(p.name, p.name_len));
+            if (own_k == g.key && is_helper_child(to_lower_ascii(std::string_view(snapshot_.processes[g.primary_rec_idx].name, snapshot_.processes[g.primary_rec_idx].name_len)))) {
+                g.primary_rec_idx = dr.record_index;
+            }
+            if (cat == core::ProcessCategory::App && !g.has_app_window) {
+                g.category = core::ProcessCategory::App;
+                g.has_app_window = true;
+                g.primary_rec_idx = dr.record_index;
+                if (!meta.window_title.empty()) g.display_title = meta.window_title;
+            }
+        }
+    }
+
+    auto cmp_group = [&](size_t a_idx, size_t b_idx) -> bool {
+        const auto& a = groups[a_idx];
+        const auto& b = groups[b_idx];
+        const auto& pa = snapshot_.processes[a.primary_rec_idx];
+        const auto& pb = snapshot_.processes[b.primary_rec_idx];
+        int c = 0;
+        switch (query_.sort_column) {
+            case core::SortColumn::Name: c = _stricmp(pa.name, pb.name); break;
+            case core::SortColumn::Pid: c = (pa.pid > pb.pid) - (pa.pid < pb.pid); break;
+            case core::SortColumn::Cpu: c = (a.sum_cpu > b.sum_cpu) - (a.sum_cpu < b.sum_cpu); break;
+            case core::SortColumn::Memory: c = (a.sum_mem > b.sum_mem) - (a.sum_mem < b.sum_mem); break;
+            case core::SortColumn::DiskIo: c = (a.sum_disk > b.sum_disk) - (a.sum_disk < b.sum_disk); break;
+            case core::SortColumn::Network: c = (a.sum_net > b.sum_net) - (a.sum_net < b.sum_net); break;
+            case core::SortColumn::Gpu: c = (a.sum_gpu > b.sum_gpu) - (a.sum_gpu < b.sum_gpu); break;
+            case core::SortColumn::Threads: c = (a.sum_threads > b.sum_threads) - (a.sum_threads < b.sum_threads); break;
+            case core::SortColumn::Status: c = static_cast<int>(pa.status) - static_cast<int>(pb.status); break;
+            default: c = (a.sum_cpu > b.sum_cpu) - (a.sum_cpu < b.sum_cpu); break;
+        }
+        if (c != 0) return query_.sort_descending ? (c > 0) : (c < 0);
+        return _stricmp(pa.name, pb.name) < 0;
+    };
+
+    auto emit_group = [&](size_t gi) {
+        const auto& g = groups[gi];
+        if (g.rec_indices.size() == 1) {
+            const uint32_t ridx = g.rec_indices[0];
+            const auto& p = snapshot_.processes[ridx];
+            GroupedRowItem item{};
+            item.kind = ProcRowKind::SingleProcess;
+            item.category = g.category;
+            item.record_index = ridx;
+            item.depth = 0;
+            item.display_title = g.display_title;
+            item.agg_cpu = p.cpu_percent;
+            item.agg_gpu = p.gpu_percent;
+            item.agg_mem = p.private_bytes;
+            item.agg_disk_bps = p.io_read_bps + p.io_write_bps;
+            item.agg_net_bps = p.net_bps;
+            item.agg_threads = p.thread_count;
+            grouped_rows_.push_back(std::move(item));
+        } else {
+            const bool is_exp = is_group_expanded(g.key);
+            GroupedRowItem parent{};
+            parent.kind = ProcRowKind::GroupParent;
+            parent.category = g.category;
+            parent.group_count = static_cast<uint32_t>(g.rec_indices.size());
+            parent.record_index = g.primary_rec_idx;
+            parent.depth = 0;
+            parent.expanded = is_exp;
+            parent.group_key = g.key;
+            parent.display_title = g.display_title;
+            parent.agg_cpu = std::min(100.0f, g.sum_cpu);
+            parent.agg_gpu = std::min(100.0f, g.sum_gpu);
+            parent.agg_mem = g.sum_mem;
+            parent.agg_disk_bps = g.sum_disk;
+            parent.agg_net_bps = g.sum_net;
+            parent.agg_threads = g.sum_threads;
+            grouped_rows_.push_back(std::move(parent));
+
+            if (is_exp) {
+                for (uint32_t ridx : g.rec_indices) {
+                    const auto& p = snapshot_.processes[ridx];
+                    GroupedRowItem child{};
+                    child.kind = ProcRowKind::SingleProcess;
+                    child.category = g.category;
+                    child.record_index = ridx;
+                    child.depth = 1;
+                    child.agg_cpu = p.cpu_percent;
+                    child.agg_gpu = p.gpu_percent;
+                    child.agg_mem = p.private_bytes;
+                    child.agg_disk_bps = p.io_read_bps + p.io_write_bps;
+                    child.agg_net_bps = p.net_bps;
+                    child.agg_threads = p.thread_count;
+                    grouped_rows_.push_back(std::move(child));
+                }
+            }
+        }
+    };
+
+    if (proc_view_mode_ == ProcessViewMode::Flat) {
+        // Flat sort STILL keeps same-process & child tasks cleanly collapsed into groups!
+        std::vector<size_t> all_idx(groups.size());
+        for (size_t i = 0; i < groups.size(); ++i) all_idx[i] = i;
+        std::sort(all_idx.begin(), all_idx.end(), cmp_group);
+        for (size_t gi : all_idx) emit_group(gi);
+        return;
+    }
+
+    std::vector<size_t> buckets[3];
+    for (size_t i = 0; i < groups.size(); ++i) {
+        buckets[static_cast<size_t>(groups[i].category)].push_back(i);
+    }
+
+    for (int cat = 0; cat < 3; ++cat) {
+        if (buckets[cat].empty()) continue;
+        std::sort(buckets[cat].begin(), buckets[cat].end(), cmp_group);
+
+        GroupedRowItem chdr{};
+        chdr.kind = ProcRowKind::CategoryHeader;
+        chdr.category = static_cast<core::ProcessCategory>(cat);
+        chdr.group_count = static_cast<uint32_t>(buckets[cat].size());
+        grouped_rows_.push_back(std::move(chdr));
+
+        if (group_collapsed_[cat]) continue;
+        for (size_t gi : buckets[cat]) emit_group(gi);
+    }
+}
+
+void AppWindow::refresh_startup_list() {
+    startup_apps_ = core::query_startup_apps();
+    filtered_startup_idx_.clear();
+    for (size_t i = 0; i < startup_apps_.size(); ++i) {
+        if (icontains(startup_apps_[i].name, query_.search_text) ||
+            icontains(startup_apps_[i].command, query_.search_text)) {
+            filtered_startup_idx_.push_back(i);
+        }
+    }
+    sort_startup_indices();
+}
+
+void AppWindow::refresh_users_list() {
+    user_sessions_ = core::query_user_sessions(snapshot_);
+    if (!users_initialized_expand_ && !user_sessions_.empty()) {
+        users_initialized_expand_ = true;
+        expanded_user_sids_.insert(user_sessions_[0].session_id);
+        selected_user_sid_ = static_cast<int>(user_sessions_[0].session_id);
+    }
+    sort_users_list();
+}
+
+void AppWindow::refresh_services_list() {
+    services_ = core::query_windows_services();
+    filtered_service_idx_.clear();
+    for (size_t i = 0; i < services_.size(); ++i) {
+        if (icontains(services_[i].name, query_.search_text) ||
+            icontains(services_[i].display_name, query_.search_text)) {
+            filtered_service_idx_.push_back(i);
+        }
+    }
+    sort_services_indices();
+}
+
+void AppWindow::select_pid(uint32_t pid) {
+    selected_pid_ = pid;
+    if (pid > 0) selected_details_ = core::query_process_details(pid, true);
+    else selected_details_ = {};
+}
+
+void AppWindow::show_toast(const std::string& msg, bool is_error) {
+    toast_text_ = msg;
+    toast_is_error_ = is_error;
+    toast_expire_tick_ = GetTickCount64() + 3200;
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void AppWindow::add_hit(RectF rect, int kind, int param, uint32_t extra) {
+    hits_.push_back(HitTarget{rect, kind, param, extra});
+}
+
+bool AppWindow::point_in_rect(float x, float y, RectF r) const noexcept {
+    return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
+}
+
+void AppWindow::on_mouse_move(float x, float y) {
+    hover_x_ = x;
+    hover_y_ = y;
+
+    if (drag_kind_ != DragKind::None) {
+        const float dx = x - drag_start_x_;
+        const float dy = y - drag_start_y_;
+        if (std::fabs(dx) > 5.0f || std::fabs(dy) > 5.0f) drag_moved_ = true;
+
+        if (drag_kind_ == DragKind::RailSplitter) {
+            const float target = drag_orig_val_ + dx;
+            if (target < 96.0f) {
+                rail_collapsed_ = true;
+            } else {
+                rail_collapsed_ = false;
+                rail_width_ = std::clamp(target, 132.0f, 280.0f);
+            }
+        } else if (drag_kind_ == DragKind::PerfSplitter) {
+            perf_left_width_ = std::clamp(drag_orig_val_ + dx, 195.0f, 360.0f);
+        } else if (drag_kind_ == DragKind::ProcColResize && drag_col_id_ >= 0 && drag_col_id_ < kProcColCount) {
+            // Exact Win11 behavior: ONLY change the column to the left of the divider; all right columns stay fixed!
+            proc_col_px_[drag_col_id_] = std::clamp(drag_orig_val_ + dx, 46.0f, 680.0f);
+        } else if (drag_kind_ == DragKind::DetColResize && drag_col_id_ >= 0 && drag_col_id_ < kDetColCount) {
+            det_col_px_[drag_col_id_] = std::clamp(drag_orig_val_ + dx, 46.0f, 680.0f);
+        } else if (drag_kind_ == DragKind::ProcColReorder || drag_kind_ == DragKind::DetColReorder) {
+            const bool is_det = (drag_kind_ == DragKind::DetColReorder);
+            const int count = is_det ? kDetColCount : kProcColCount;
+            const int* ord = is_det ? det_col_order_ : proc_col_order_;
+            const bool* vis = is_det ? det_col_vis_ : proc_col_vis_;
+            const float* widths = is_det ? det_col_px_ : proc_col_px_;
+
+            // Compute target slot from mouse x
+            float cx = list_viewport_.left - horiz_scroll_;
+            int best_slot = drag_order_slot_;
+            float best_dist = 1e9f;
+            for (int s = 0; s < count; ++s) {
+                const int cid = ord[s];
+                if (!vis[cid]) continue;
+                const float mid = cx + widths[cid] * 0.5f;
+                if (s >= 1) { // Slot 0 (Name) is pinned like Win11 Task Manager
+                    const float dist = std::fabs(x - mid);
+                    if (dist < best_dist) {
+                        best_dist = dist;
+                        best_slot = s;
+                    }
+                }
+                cx += widths[cid];
+            }
+            drag_drop_slot_ = best_slot;
+        } else if (drag_kind_ == DragKind::VScrollThumb) {
+            const float track_h = std::max(1.0f, vscroll_track_.height());
+            const float ratio = dy / track_h;
+            scroll_offset_ = std::clamp(drag_orig_val_ + ratio * (max_scroll_y_ + list_viewport_.height()), 0.0f, max_scroll_y_);
+        } else if (drag_kind_ == DragKind::HScrollThumb) {
+            const float track_w = std::max(1.0f, hscroll_track_.width());
+            const float ratio = dx / track_w;
+            horiz_scroll_ = std::clamp(drag_orig_val_ + ratio * (max_scroll_x_ + list_viewport_.width()), 0.0f, max_scroll_x_);
+        }
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        return;
+    }
+
+    int new_row = -1;
+    if (point_in_rect(x, y, list_viewport_)) {
+        const float rel_y = (y - list_viewport_.top) + scroll_offset_;
+        const int idx = static_cast<int>(rel_y / kRowHeight);
+        if (idx >= 0) new_row = idx;
+    }
+
+    int new_hit = -1;
+    bool resize_cur = false;
+    bool ibeam_cur = false;
+    bool hand_cur = false;
+    for (int i = static_cast<int>(hits_.size()) - 1; i >= 0; --i) {
+        const auto k = hits_[static_cast<size_t>(i)].kind;
+        if (k == HitProcessRow || k == HitStartupRow || k == HitServiceRow || k == HitUserRow || k == HitPerfPaneArea) continue;
+        if (point_in_rect(x, y, hits_[static_cast<size_t>(i)].rect)) {
+            new_hit = i;
+            if (k == HitRailSplitter || k == HitPerfSplitter || k == HitColDivider) {
+                resize_cur = true;
+            } else if (k == HitSearchBox) {
+                ibeam_cur = true;
+            } else if (k != HitVScrollThumb && k != HitHScrollThumb && k != HitColumnHeader) {
+                hand_cur = true;
+            }
+            break;
+        }
+    }
+
+    hover_resize_cursor_ = resize_cur;
+    hover_ibeam_cursor_ = ibeam_cur;
+    hover_hand_cursor_ = hand_cur;
+    const bool track_perf_hover = (page_ == NavPage::Performance || summary_mode_ == SummaryMode::Graph);
+    if (new_row != hovered_row_ || new_hit != hovered_hit_idx_ || track_perf_hover) {
+        hovered_row_ = new_row;
+        hovered_hit_idx_ = new_hit;
+        InvalidateRect(hwnd_, nullptr, FALSE);
+    }
+}
+
+void AppWindow::on_left_up() {
+    const bool had_press = (pressed_hit_kind_ != 0);
+    pressed_hit_kind_ = 0;
+    pressed_hit_param_ = -1;
+    pressed_hit_extra_ = 0;
+
+    if (drag_kind_ == DragKind::None) {
+        if (had_press) InvalidateRect(hwnd_, nullptr, FALSE);
+        return;
+    }
+
+    if (drag_kind_ == DragKind::ProcColReorder || drag_kind_ == DragKind::DetColReorder) {
+        const bool is_det = (drag_kind_ == DragKind::DetColReorder);
+        if (drag_moved_ && drag_order_slot_ >= 1 && drag_drop_slot_ >= 1 && drag_order_slot_ != drag_drop_slot_) {
+            int* ord = is_det ? det_col_order_ : proc_col_order_;
+            const int moved_cid = ord[drag_order_slot_];
+            if (drag_drop_slot_ > drag_order_slot_) {
+                for (int s = drag_order_slot_; s < drag_drop_slot_; ++s) ord[s] = ord[s + 1];
+            } else {
+                for (int s = drag_order_slot_; s > drag_drop_slot_; --s) ord[s] = ord[s - 1];
+            }
+            ord[drag_drop_slot_] = moved_cid;
+        } else if (!drag_moved_ && drag_col_id_ >= 0) {
+            // Short click -> sort by this column!
+            if (is_det) {
+                if (details_sort_col_ == drag_col_id_) details_sort_desc_ = !details_sort_desc_;
+                else {
+                    details_sort_col_ = drag_col_id_;
+                    details_sort_desc_ = (drag_col_id_ >= 4 && drag_col_id_ <= 7);
+                }
+                rebuild_details_sorted();
+            } else {
+                static constexpr core::SortColumn kProcSort[9] = {
+                    core::SortColumn::Name, core::SortColumn::Status, core::SortColumn::Cpu,
+                    core::SortColumn::Memory, core::SortColumn::DiskIo, core::SortColumn::Network,
+                    core::SortColumn::Gpu, core::SortColumn::Pid, core::SortColumn::Threads
+                };
+                const core::SortColumn col = kProcSort[drag_col_id_];
+                if (query_.sort_column == col) query_.sort_descending = !query_.sort_descending;
+                else {
+                    query_.sort_column = col;
+                    query_.sort_descending = (col != core::SortColumn::Name && col != core::SortColumn::Pid);
+                }
+                rebuild_model();
+            }
+        }
+    }
+
+    drag_kind_ = DragKind::None;
+    drag_col_id_ = -1;
+    drag_order_slot_ = -1;
+    drag_drop_slot_ = -1;
+    drag_moved_ = false;
+    ReleaseCapture();
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void AppWindow::on_left_down(float x, float y, bool double_click) {
+    bool clicked_search = false;
+    for (auto it = hits_.rbegin(); it != hits_.rend(); ++it) {
+        if (!point_in_rect(x, y, it->rect)) continue;
+        pressed_hit_kind_ = it->kind;
+        pressed_hit_param_ = it->param;
+        pressed_hit_extra_ = it->extra;
+        switch (it->kind) {
+            case HitCapMin:
+                ShowWindow(hwnd_, SW_MINIMIZE);
+                return;
+            case HitCapMax:
+                ShowWindow(hwnd_, IsZoomed(hwnd_) ? SW_RESTORE : SW_MAXIMIZE);
+                return;
+            case HitCapClose:
+                PostMessageW(hwnd_, WM_CLOSE, 0, 0);
+                return;
+            case HitSummaryRestore:
+                set_summary_mode(SummaryMode::None);
+                return;
+            case HitSummarySwitchMode:
+                set_summary_mode(summary_mode_ == SummaryMode::Overview ? SummaryMode::Graph : SummaryMode::Overview);
+                return;
+
+            case HitRailToggle:
+                toggle_rail_collapsed();
+                return;
+
+            case HitRailSplitter:
+                if (double_click) {
+                    rail_collapsed_ = false;
+                    rail_width_ = 184.0f;
+                    InvalidateRect(hwnd_, nullptr, FALSE);
+                } else {
+                    drag_kind_ = DragKind::RailSplitter;
+                    drag_start_x_ = x;
+                    drag_orig_val_ = current_rail_width();
+                    SetCapture(hwnd_);
+                }
+                return;
+
+            case HitPerfSplitter:
+                if (double_click) {
+                    perf_left_width_ = 248.0f;
+                    InvalidateRect(hwnd_, nullptr, FALSE);
+                } else {
+                    drag_kind_ = DragKind::PerfSplitter;
+                    drag_start_x_ = x;
+                    drag_orig_val_ = perf_left_width_;
+                    SetCapture(hwnd_);
+                }
+                return;
+
+            case HitVScrollThumb:
+                drag_kind_ = DragKind::VScrollThumb;
+                drag_start_y_ = y;
+                drag_orig_val_ = scroll_offset_;
+                SetCapture(hwnd_);
+                return;
+
+            case HitHScrollThumb:
+                drag_kind_ = DragKind::HScrollThumb;
+                drag_start_x_ = x;
+                drag_orig_val_ = horiz_scroll_;
+                SetCapture(hwnd_);
+                return;
+
+            case HitColDivider: {
+                const bool is_det = (it->extra == 1);
+                const int cid = it->param;
+                if (double_click) {
+                    reset_table_columns(is_det);
+                    return;
+                }
+                if (cid >= 0 && cid < (is_det ? kDetColCount : kProcColCount)) {
+                    drag_kind_ = is_det ? DragKind::DetColResize : DragKind::ProcColResize;
+                    drag_col_id_ = cid;
+                    drag_start_x_ = x;
+                    drag_orig_val_ = is_det ? det_col_px_[cid] : proc_col_px_[cid];
+                    SetCapture(hwnd_);
+                }
+                return;
+            }
+
+            case HitColumnHeader: {
+                const bool is_det = (page_ == NavPage::Details);
+                const int cid = it->param;
+                const int slot = static_cast<int>(it->extra);
+                if (slot == 0) {
+                    if (is_det) {
+                        if (details_sort_col_ == 0) details_sort_desc_ = !details_sort_desc_;
+                        else { details_sort_col_ = 0; details_sort_desc_ = false; }
+                        rebuild_details_sorted();
+                    } else {
+                        const core::SortColumn col = core::SortColumn::Name;
+                        if (query_.sort_column == col) query_.sort_descending = !query_.sort_descending;
+                        else { query_.sort_column = col; query_.sort_descending = false; }
+                        rebuild_model();
+                    }
+                    InvalidateRect(hwnd_, nullptr, FALSE);
+                } else {
+                    // Non-Name column -> press-drag reorders, short click sorts on release!
+                    drag_kind_ = is_det ? DragKind::DetColReorder : DragKind::ProcColReorder;
+                    drag_col_id_ = cid;
+                    drag_order_slot_ = slot;
+                    drag_drop_slot_ = slot;
+                    drag_moved_ = false;
+                    drag_start_x_ = x;
+                    drag_start_y_ = y;
+                    SetCapture(hwnd_);
+                }
+                return;
+            }
+
+            case HitTabColHeader: {
+                const int col = it->param;
+                if (page_ == NavPage::AppHistory) {
+                    if (history_sort_col_ == col) history_sort_desc_ = !history_sort_desc_;
+                    else { history_sort_col_ = col; history_sort_desc_ = (col != 0); }
+                    sort_history_indices();
+                } else if (page_ == NavPage::Startup) {
+                    if (startup_sort_col_ == col) startup_sort_desc_ = !startup_sort_desc_;
+                    else { startup_sort_col_ = col; startup_sort_desc_ = false; }
+                    sort_startup_indices();
+                } else if (page_ == NavPage::Services) {
+                    if (services_sort_col_ == col) services_sort_desc_ = !services_sort_desc_;
+                    else { services_sort_col_ = col; services_sort_desc_ = (col == 2 || col == 3); }
+                    sort_services_indices();
+                } else if (page_ == NavPage::Users) {
+                    if (users_sort_col_ == col) users_sort_desc_ = !users_sort_desc_;
+                    else { users_sort_col_ = col; users_sort_desc_ = (col >= 2); }
+                    sort_users_list();
+                }
+                InvalidateRect(hwnd_, nullptr, FALSE);
+                return;
+            }
+
+            case HitNavPage:
+                pressed_hit_kind_ = 0;
+                pressed_hit_param_ = -1;
+                switch_page(static_cast<NavPage>(it->param), true);
+                return;
+
+            case HitSearchBox:
+                search_focused_ = true;
+                clicked_search = true;
+                InvalidateRect(hwnd_, nullptr, FALSE);
+                return;
+
+            case HitSearchClear:
+                query_.search_text.clear();
+                scroll_offset_ = 0.0f;
+                rebuild_model();
+                InvalidateRect(hwnd_, nullptr, FALSE);
+                return;
+
+            case HitProcViewMode:
+                proc_view_mode_ = static_cast<ProcessViewMode>(it->param);
+                scroll_offset_ = 0.0f;
+                rebuild_model();
+                InvalidateRect(hwnd_, nullptr, FALSE);
+                return;
+
+            case HitRunNewTask:
+                core::open_run_new_task_dialog(hwnd_);
+                return;
+
+            case HitCategoryHeader:
+                if (it->param >= 0 && it->param < 3) {
+                    group_collapsed_[it->param] = !group_collapsed_[it->param];
+                    rebuild_grouped_rows();
+                    InvalidateRect(hwnd_, nullptr, FALSE);
+                }
+                return;
+
+            case HitProcGroupChevron:
+                if (it->param >= 0 && static_cast<size_t>(it->param) < grouped_rows_.size()) {
+                    const std::string key = grouped_rows_[static_cast<size_t>(it->param)].group_key;
+                    if (!key.empty()) {
+                        toggle_group_expanded(key);
+                        InvalidateRect(hwnd_, nullptr, FALSE);
+                    }
+                }
+                return;
+
+            case HitProcessRow:
+                select_pid(it->extra);
+                if (double_click && page_ == NavPage::Processes &&
+                    it->param >= 0 && static_cast<size_t>(it->param) < grouped_rows_.size()) {
+                    const auto& row = grouped_rows_[static_cast<size_t>(it->param)];
+                    if (row.kind == ProcRowKind::GroupParent && !row.group_key.empty()) {
+                        toggle_group_expanded(row.group_key);
+                    }
+                }
+                search_focused_ = false;
+                InvalidateRect(hwnd_, nullptr, FALSE);
+                return;
+
+            case HitActionEndTask: on_command(CmdEndTask); return;
+            case HitActionRestartExplorer: on_command(CmdRestartExplorer); return;
+            case HitActionEndTree: on_command(CmdEndTree); return;
+            case HitActionEcoMode: on_command(CmdEcoToggle); return;
+            case HitActionOpenFolder: on_command(CmdOpenFolder); return;
+            case HitActionAffinity: on_command(CmdSetAffinity); return;
+
+            case HitPerfSelect: {
+                pressed_hit_kind_ = 0;
+                pressed_hit_param_ = -1;
+                const auto next_res = static_cast<PerfResource>(it->param);
+                if (double_click) {
+                    perf_res_ = next_res;
+                    if (summary_mode_ == SummaryMode::None) {
+                        set_summary_mode(SummaryMode::Overview);
+                    } else {
+                        set_summary_mode(SummaryMode::None);
+                    }
+                } else {
+                    const auto old_res = perf_res_;
+                    if (old_res != next_res) {
+                        start_perf_transition(old_res, next_res);
+                        perf_res_ = next_res;
+                    }
+                    InvalidateRect(hwnd_, nullptr, FALSE);
+                }
+                return;
+            }
+
+            case HitPerfPaneArea:
+                if (double_click) {
+                    if (summary_mode_ == SummaryMode::None) {
+                        set_summary_mode(SummaryMode::Graph);
+                    } else {
+                        set_summary_mode(SummaryMode::None);
+                    }
+                }
+                return;
+
+            case HitCpuGraphToggle:
+                cpu_logical_grid_ = !cpu_logical_grid_;
+                InvalidateRect(hwnd_, nullptr, FALSE);
+                return;
+
+            case HitGpuEngineDropdown:
+                show_gpu_engine_menu(it->param);
+                return;
+
+            case HitHistoryReset:
+                app_history_.reset_baseline(snapshot_);
+                rebuild_model();
+                show_toast("已重置应用使用历史记录基线");
+                return;
+
+            case HitStartupRow:
+                selected_startup_idx_ = it->param;
+                InvalidateRect(hwnd_, nullptr, FALSE);
+                return;
+
+            case HitStartupToggle:
+                if (selected_startup_idx_ >= 0 && static_cast<size_t>(selected_startup_idx_) < startup_apps_.size()) {
+                    auto& e = startup_apps_[static_cast<size_t>(selected_startup_idx_)];
+                    auto res = core::set_startup_app_enabled(e, !e.enabled);
+                    show_toast(res.message, !res.ok);
+                    if (res.ok) refresh_startup_list();
+                }
+                return;
+
+            case HitUserChevron: {
+                const uint32_t sid = static_cast<uint32_t>(it->param);
+                if (expanded_user_sids_.find(sid) != expanded_user_sids_.end()) expanded_user_sids_.erase(sid);
+                else expanded_user_sids_.insert(sid);
+                InvalidateRect(hwnd_, nullptr, FALSE);
+                return;
+            }
+
+            case HitUserRow: {
+                selected_user_sid_ = it->param;
+                if (double_click) {
+                    const uint32_t sid = static_cast<uint32_t>(it->param);
+                    if (expanded_user_sids_.find(sid) != expanded_user_sids_.end()) expanded_user_sids_.erase(sid);
+                    else expanded_user_sids_.insert(sid);
+                }
+                InvalidateRect(hwnd_, nullptr, FALSE);
+                return;
+            }
+
+            case HitServiceRow:
+                selected_service_idx_ = it->param;
+                InvalidateRect(hwnd_, nullptr, FALSE);
+                return;
+
+            case HitServiceStart: on_command(CmdSvcStart); return;
+            case HitServiceStop: on_command(CmdSvcStop); return;
+            case HitServiceRestart: on_command(CmdSvcRestart); return;
+            case HitOpenServicesMmc: core::open_services_mmc(); return;
+            case HitOpenResMon: core::open_resource_monitor(); return;
+
+            case HitRefreshTab:
+                if (page_ == NavPage::Startup) refresh_startup_list();
+                else if (page_ == NavPage::Services) refresh_services_list();
+                else if (page_ == NavPage::Users) refresh_users_list();
+                InvalidateRect(hwnd_, nullptr, FALSE);
+                return;
+
+            case HitToggleAlwaysOnTop:
+                set_always_on_top(!always_on_top_);
+                show_toast(always_on_top_ ? "已开启：始终置顶" : "已关闭：始终置顶");
+                return;
+
+            case HitToggleMinToTray:
+                minimize_to_tray_ = !minimize_to_tray_;
+                if (minimize_to_tray_) update_tray_icon(true);
+                else remove_tray_icon();
+                show_toast(minimize_to_tray_ ? "已开启：最小化时隐藏到托盘" : "已关闭：最小化到托盘");
+                return;
+
+            case HitToggleAnimations:
+                animations_enabled_ = !animations_enabled_;
+                i18n::save_pref_u32(L"Animations", animations_enabled_ ? 1u : 0u);
+                if (!animations_enabled_) {
+                    rail_anim_active_ = false;
+                    finish_page_transition();
+                }
+                show_toast(animations_enabled_ ? "Animations: ON" : "Animations: OFF");
+                return;
+
+            case HitToggleReplaceTaskMgr: {
+                const bool target = !taskmgr_replaced_;
+                auto res = core::set_taskmgr_replaced(target, hwnd_);
+                taskmgr_replaced_ = core::is_taskmgr_replaced();
+                show_toast(res.message, !res.ok);
+                InvalidateRect(hwnd_, nullptr, FALSE);
+                return;
+            }
+
+            case HitToggleExpandGroups:
+                set_expand_groups_default(!expand_groups_by_default_);
+                return;
+
+            case HitHotkeyBind:
+                capturing_hotkey_idx_ = (capturing_hotkey_idx_ == it->param) ? -1 : it->param;
+                search_focused_ = false;
+                InvalidateRect(hwnd_, nullptr, FALSE);
+                return;
+
+            case HitHotkeyReset:
+                reset_hotkeys_to_default();
+                return;
+
+            case HitSetLang:
+                set_language_choice(static_cast<i18n::LangChoice>(it->param));
+                return;
+
+            case HitRelaunchAdmin: {
+                auto res = core::relaunch_self_as_admin(hwnd_, L"--elevated-relaunch");
+                if (res.ok) {
+                    PostMessageW(hwnd_, WM_CLOSE, 0, 0);
+                } else {
+                    show_toast(res.message, true);
+                }
+                return;
+            }
+
+            case HitSetThemeId:
+                theme_id_ = static_cast<theme::ThemeId>(it->param);
+                i18n::save_pref_u32(L"Theme", static_cast<uint32_t>(theme_id_));
+                theme::apply_window_backdrop(hwnd_, theme::get_theme(theme_id_));
+                InvalidateRect(hwnd_, nullptr, FALSE);
+                return;
+
+            case HitSetStartPage:
+                if (it->param >= 0 && it->param <= static_cast<int>(NavPage::Services)) {
+                    default_start_page_ = static_cast<NavPage>(it->param);
+                    i18n::save_pref_u32(L"StartPage", static_cast<uint32_t>(default_start_page_));
+                    InvalidateRect(hwnd_, nullptr, FALSE);
+                }
+                return;
+
+            case HitSetSpeedMs:
+                if (it->param == 0) {
+                    paused_.store(true);
+                    show_toast("实时更新已暂停");
+                } else {
+                    paused_.store(false);
+                    refresh_ms_.store(static_cast<uint32_t>(it->param));
+                    show_toast("更新间隔已设为 " + std::to_string(it->param) + " ms");
+                }
+                return;
+
+            case HitTrimMemory:
+                core::NtEngine::trim_self_working_set();
+                trigger_immediate_sample();
+                show_toast("已释放任务管理器冷内存工作集");
+                return;
+
+            default:
+                break;
+        }
+    }
+
+    if (!clicked_search && search_focused_) {
+        search_focused_ = false;
+        InvalidateRect(hwnd_, nullptr, FALSE);
+    }
+}
+
+void AppWindow::on_right_down(float x, float y) {
+    if (summary_mode_ != SummaryMode::None) {
+        show_perf_context_menu();
+        return;
+    }
+
+    for (auto it = hits_.rbegin(); it != hits_.rend(); ++it) {
+        if (!point_in_rect(x, y, it->rect)) continue;
+        if (it->kind == HitColumnHeader || it->kind == HitColDivider) {
+            if (page_ == NavPage::Processes || page_ == NavPage::Details) {
+                show_column_header_menu(page_ == NavPage::Details);
+                return;
+            }
+        }
+        if (it->kind == HitProcessRow) {
+            select_pid(it->extra);
+            InvalidateRect(hwnd_, nullptr, FALSE);
+            show_process_context_menu(it->extra, page_ == NavPage::Details);
+            return;
+        }
+        if (it->kind == HitServiceRow && it->param >= 0 && static_cast<size_t>(it->param) < services_.size()) {
+            selected_service_idx_ = it->param;
+            InvalidateRect(hwnd_, nullptr, FALSE);
+            show_service_context_menu(services_[static_cast<size_t>(it->param)].pid);
+            return;
+        }
+        if (it->kind == HitGpuEngineDropdown) {
+            show_gpu_engine_menu(it->param);
+            return;
+        }
+        if (it->kind == HitPerfSelect || it->kind == HitPerfPaneArea) {
+            if (it->kind == HitPerfSelect) {
+                perf_res_ = static_cast<PerfResource>(it->param);
+                InvalidateRect(hwnd_, nullptr, FALSE);
+            }
+            show_perf_context_menu();
+            return;
+        }
+    }
+}
+
+void AppWindow::show_gpu_engine_menu(int slot_idx) {
+    if (slot_idx < 0 || slot_idx >= 4) return;
+    gpu_menu_target_slot_ = slot_idx;
+    HMENU menu = CreatePopupMenu();
+    if (!menu) return;
+
+    const auto& engs = hw_specs_.gpu.engines;
+    const int cur_idx = gpu_quad_slots_[slot_idx];
+    for (size_t i = 0; i < engs.size() && i < 40; ++i) {
+        wchar_t wlbl[96]{};
+        MultiByteToWideChar(CP_UTF8, 0, engs[i].label.c_str(), -1, wlbl, 96);
+        wchar_t item[128];
+        ht::win::fmt_w(item, 128, L"%ls  (%.0f%%)", wlbl, engs[i].util_percent);
+        AppendMenuW(menu, MF_STRING | (static_cast<int>(i) == cur_idx ? MF_CHECKED : MF_UNCHECKED),
+                    CmdGpuEngineBase + static_cast<UINT>(i), item);
+    }
+    if (engs.empty()) {
+        AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, L"等待 GPU 计数器初始化...");
+    }
+
+    POINT pt{};
+    GetCursorPos(&pt);
+    TrackPopupMenu(menu, TPM_RIGHTBUTTON | TPM_LEFTALIGN, pt.x, pt.y, 0, hwnd_, nullptr);
+    DestroyMenu(menu);
+}
+
+void AppWindow::show_column_header_menu(bool details_table) {
+    HMENU menu = CreatePopupMenu();
+    if (!menu) return;
+    if (!details_table) {
+        const wchar_t* names[kProcColCount] = {L"名称", L"状态", L"CPU", L"内存", L"磁盘", L"网络", L"GPU", L"PID", L"线程"};
+        for (int i = 0; i < kProcColCount; ++i) {
+            UINT fl = MF_STRING | (proc_col_vis_[i] ? MF_CHECKED : MF_UNCHECKED);
+            if (i == 0) fl |= MF_GRAYED;
+            AppendMenuW(menu, fl, CmdColProcBase + static_cast<UINT>(i), names[i]);
+        }
+        AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+
+        // Win11 TaskMgr "资源值" (Values vs Percentages) submenu
+        HMENU rv = CreatePopupMenu();
+        HMENU rm = CreatePopupMenu();
+        AppendMenuW(rm, MF_STRING | (!mem_as_percent_ ? MF_CHECKED : MF_UNCHECKED), CmdValMemValue, L"值 (MB / GB)");
+        AppendMenuW(rm, MF_STRING | (mem_as_percent_ ? MF_CHECKED : MF_UNCHECKED), CmdValMemPct, L"百分比 (%)");
+        AppendMenuW(rv, MF_POPUP, reinterpret_cast<UINT_PTR>(rm), L"内存");
+
+        HMENU rd = CreatePopupMenu();
+        AppendMenuW(rd, MF_STRING | (!disk_as_percent_ ? MF_CHECKED : MF_UNCHECKED), CmdValDiskValue, L"值 (MB/s)");
+        AppendMenuW(rd, MF_STRING | (disk_as_percent_ ? MF_CHECKED : MF_UNCHECKED), CmdValDiskPct, L"百分比 (%)");
+        AppendMenuW(rv, MF_POPUP, reinterpret_cast<UINT_PTR>(rd), L"磁盘");
+
+        HMENU rn = CreatePopupMenu();
+        AppendMenuW(rn, MF_STRING | (!net_as_percent_ ? MF_CHECKED : MF_UNCHECKED), CmdValNetValue, L"值 (Mbps)");
+        AppendMenuW(rn, MF_STRING | (net_as_percent_ ? MF_CHECKED : MF_UNCHECKED), CmdValNetPct, L"百分比 (%)");
+        AppendMenuW(rv, MF_POPUP, reinterpret_cast<UINT_PTR>(rn), L"网络");
+
+        AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(rv), L"资源值");
+        AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(menu, MF_STRING, CmdColResetProc, L"重置默认列宽、顺序与显示");
+    } else {
+        const wchar_t* names[kDetColCount] = {L"映像名称", L"PID", L"状态", L"用户名", L"CPU", L"专用工作集", L"提交大小", L"GDI/USER", L"优先级", L"描述 / 路径"};
+        for (int i = 0; i < kDetColCount; ++i) {
+            UINT fl = MF_STRING | (det_col_vis_[i] ? MF_CHECKED : MF_UNCHECKED);
+            if (i == 0) fl |= MF_GRAYED;
+            AppendMenuW(menu, fl, CmdColDetBase + static_cast<UINT>(i), names[i]);
+        }
+        AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(menu, MF_STRING, CmdColResetDet, L"重置默认列宽、顺序与显示");
+    }
+
+    POINT pt{};
+    GetCursorPos(&pt);
+    TrackPopupMenu(menu, TPM_RIGHTBUTTON | TPM_LEFTALIGN, pt.x, pt.y, 0, hwnd_, nullptr);
+    DestroyMenu(menu);
+}
+
+void AppWindow::show_perf_context_menu() {
+    HMENU menu = CreatePopupMenu();
+    if (!menu) return;
+    AppendMenuW(menu, MF_STRING | (summary_mode_ == SummaryMode::Overview ? MF_CHECKED : MF_UNCHECKED),
+                CmdPerfSummaryOverview, L"概览摘要视图（全部硬件卡片）");
+    AppendMenuW(menu, MF_STRING | (summary_mode_ == SummaryMode::Graph ? MF_CHECKED : MF_UNCHECKED),
+                CmdPerfSummaryGraph, L"图形摘要视图（仅当前硬件图表）");
+    if (summary_mode_ != SummaryMode::None) {
+        AppendMenuW(menu, MF_STRING, CmdPerfExitSummary, L"退出摘要视图");
+    }
+    if (perf_res_ == PerfResource::Cpu) {
+        AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(menu, MF_STRING | (cpu_logical_grid_ ? MF_CHECKED : MF_UNCHECKED),
+                    CmdPerfToggleCpuGrid, L"将图形更改为：逻辑处理器");
+    }
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, CmdPerfCopySummary, L"复制硬件状态摘要");
+
+    POINT pt{};
+    GetCursorPos(&pt);
+    TrackPopupMenu(menu, TPM_RIGHTBUTTON | TPM_LEFTALIGN, pt.x, pt.y, 0, hwnd_, nullptr);
+    DestroyMenu(menu);
+}
+
+void AppWindow::show_process_context_menu(uint32_t pid, bool from_details) {
+    HMENU menu = CreatePopupMenu();
+    if (!menu) return;
+
+    if (is_selected_explorer()) {
+        AppendMenuW(menu, MF_STRING, CmdRestartExplorer, L(i18n::S::MenuRestartExplorer));
+    } else {
+        AppendMenuW(menu, MF_STRING, CmdEndTask, L(i18n::S::BtnEndTask));
+        AppendMenuW(menu, MF_STRING, CmdEndTree, L(i18n::S::MenuEndTree));
+    }
+    if (!from_details) {
+        AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(menu, MF_STRING, CmdExpandAllGroups, L(i18n::S::MenuExpandAll));
+        AppendMenuW(menu, MF_STRING, CmdCollapseAllGroups, L(i18n::S::MenuCollapseAll));
+        AppendMenuW(menu, MF_STRING | (expand_groups_by_default_ ? MF_CHECKED : MF_UNCHECKED),
+                    CmdToggleDefaultExpand, L(i18n::S::MenuDefaultExpandGroups));
+    }
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, CmdEcoToggle, selected_details_.is_efficiency_mode ? L(i18n::S::MenuEcoOff) : L(i18n::S::MenuEcoOn));
+    AppendMenuW(menu, MF_STRING, CmdSuspend, L(i18n::S::MenuSuspend));
+    AppendMenuW(menu, MF_STRING, CmdResume, L(i18n::S::MenuResume));
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+
+    if (!from_details) {
+        AppendMenuW(menu, MF_STRING, CmdGoToDetails, L(i18n::S::MenuGoToDetails));
+    }
+
+    HMENU prio = CreatePopupMenu();
+    AppendMenuW(prio, MF_STRING, CmdPrioRealtime, L(i18n::S::PrioRealtime));
+    AppendMenuW(prio, MF_STRING, CmdPrioHigh, L(i18n::S::PrioHigh));
+    AppendMenuW(prio, MF_STRING, CmdPrioAboveNormal, L(i18n::S::PrioAboveNormal));
+    AppendMenuW(prio, MF_STRING, CmdPrioNormal, L(i18n::S::PrioNormal));
+    AppendMenuW(prio, MF_STRING, CmdPrioBelowNormal, L(i18n::S::PrioBelowNormal));
+    AppendMenuW(prio, MF_STRING, CmdPrioIdle, L(i18n::S::PrioIdle));
+    AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(prio), L(i18n::S::MenuSetPriority));
+    AppendMenuW(menu, MF_STRING, CmdSetAffinity, L(i18n::S::MenuSetAffinity));
+
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, CmdOpenFolder, L(i18n::S::MenuOpenFolder));
+    AppendMenuW(menu, MF_STRING, CmdSearchOnline, L(i18n::S::MenuSearchOnline));
+    AppendMenuW(menu, MF_STRING, CmdProperties, L(i18n::S::MenuProperties));
+    AppendMenuW(menu, MF_STRING, CmdCopyPid, L(i18n::S::MenuCopyPid));
+
+    POINT pt{};
+    GetCursorPos(&pt);
+    TrackPopupMenu(menu, TPM_RIGHTBUTTON | TPM_LEFTALIGN, pt.x, pt.y, 0, hwnd_, nullptr);
+    DestroyMenu(menu);
+    (void)pid;
+}
+
+void AppWindow::show_service_context_menu(uint32_t pid) {
+    HMENU menu = CreatePopupMenu();
+    if (!menu) return;
+    AppendMenuW(menu, MF_STRING, CmdSvcStart, L(i18n::S::BtnStart));
+    AppendMenuW(menu, MF_STRING, CmdSvcStop, L(i18n::S::BtnStop));
+    AppendMenuW(menu, MF_STRING, CmdSvcRestart, L(i18n::S::BtnRestart));
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, pid > 0 ? MF_STRING : (MF_STRING | MF_GRAYED), CmdSvcGoToDetails, L(i18n::S::MenuGoToDetails));
+    POINT pt{};
+    GetCursorPos(&pt);
+    TrackPopupMenu(menu, TPM_RIGHTBUTTON | TPM_LEFTALIGN, pt.x, pt.y, 0, hwnd_, nullptr);
+    DestroyMenu(menu);
+}
+
+void AppWindow::on_command(UINT cmd_id) {
+    if (cmd_id == CmdTrayRestore) { restore_from_tray(); return; }
+    if (cmd_id == CmdTrayExit) { DestroyWindow(hwnd_); return; }
+    if (cmd_id == CmdExpandAllGroups) { expand_or_collapse_all_groups(true); return; }
+    if (cmd_id == CmdCollapseAllGroups) { expand_or_collapse_all_groups(false); return; }
+    if (cmd_id == CmdToggleDefaultExpand) { set_expand_groups_default(!expand_groups_by_default_); return; }
+    if (cmd_id == CmdPerfSummaryOverview) { set_summary_mode(SummaryMode::Overview); return; }
+    if (cmd_id == CmdPerfSummaryGraph) { set_summary_mode(SummaryMode::Graph); return; }
+    if (cmd_id == CmdPerfExitSummary) { set_summary_mode(SummaryMode::None); return; }
+    if (cmd_id == CmdPerfToggleCpuGrid) {
+        cpu_logical_grid_ = !cpu_logical_grid_;
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        return;
+    }
+    if (cmd_id == CmdPerfCopySummary) {
+        char buf[512];
+        ht::win::fmt_a(buf, sizeof(buf),
+                      "CPU: %s (%.1f%%, %.2f GHz)\r\nRAM: %.1f / %.1f GB (%s %u MT/s)\r\nGPU 0: %s (%.0f%%)\r\nNPU 0: %s (%.0f%%)",
+                      hw_specs_.cpu.brand_name.c_str(), snapshot_.sys.total_cpu_percent,
+                      static_cast<double>(hw_specs_.cpu.current_mhz) / 1000.0,
+                      static_cast<double>(snapshot_.sys.mem_used_bytes) / (1024.0 * 1024.0 * 1024.0),
+                      static_cast<double>(snapshot_.sys.mem_total_bytes) / (1024.0 * 1024.0 * 1024.0),
+                      hw_specs_.ram_hw.mem_type.c_str(), hw_specs_.ram_hw.speed_mts,
+                      hw_specs_.gpu.available ? hw_specs_.gpu.name.c_str() : "N/A", hw_specs_.gpu.util_overall,
+                      hw_specs_.npu.available ? hw_specs_.npu.name.c_str() : "N/A", hw_specs_.npu.util_percent);
+        copy_text_to_clipboard(hwnd_, buf);
+        show_toast("已复制硬件状态摘要到剪贴板");
+        return;
+    }
+
+    if (cmd_id >= CmdGpuEngineBase && cmd_id < CmdGpuEngineBase + 50) {
+        const int eng_idx = static_cast<int>(cmd_id - CmdGpuEngineBase);
+        if (gpu_menu_target_slot_ >= 0 && gpu_menu_target_slot_ < 4 &&
+            static_cast<size_t>(eng_idx) < hw_specs_.gpu.engines.size()) {
+            gpu_quad_slots_[gpu_menu_target_slot_] = eng_idx;
+            InvalidateRect(hwnd_, nullptr, FALSE);
+        }
+        return;
+    }
+
+    if (cmd_id >= CmdColProcBase && cmd_id < CmdColProcBase + kProcColCount) {
+        const int idx = static_cast<int>(cmd_id - CmdColProcBase);
+        if (idx > 0) {
+            proc_col_vis_[idx] = !proc_col_vis_[idx];
+            if (idx == 5) net_col_visible_atomic_.store(proc_col_vis_[5], std::memory_order_relaxed);
+            if (idx == 6) gpu_col_visible_atomic_.store(proc_col_vis_[6], std::memory_order_relaxed);
+            InvalidateRect(hwnd_, nullptr, FALSE);
+        }
+        return;
+    }
+    if (cmd_id >= CmdColDetBase && cmd_id < CmdColDetBase + kDetColCount) {
+        const int idx = static_cast<int>(cmd_id - CmdColDetBase);
+        if (idx > 0) {
+            det_col_vis_[idx] = !det_col_vis_[idx];
+            InvalidateRect(hwnd_, nullptr, FALSE);
+        }
+        return;
+    }
+    if (cmd_id == CmdColResetProc) { reset_table_columns(false); return; }
+    if (cmd_id == CmdColResetDet) { reset_table_columns(true); return; }
+    if (cmd_id == CmdValMemValue) { mem_as_percent_ = false; InvalidateRect(hwnd_, nullptr, FALSE); return; }
+    if (cmd_id == CmdValMemPct) { mem_as_percent_ = true; InvalidateRect(hwnd_, nullptr, FALSE); return; }
+    if (cmd_id == CmdValDiskValue) { disk_as_percent_ = false; InvalidateRect(hwnd_, nullptr, FALSE); return; }
+    if (cmd_id == CmdValDiskPct) { disk_as_percent_ = true; InvalidateRect(hwnd_, nullptr, FALSE); return; }
+    if (cmd_id == CmdValNetValue) { net_as_percent_ = false; InvalidateRect(hwnd_, nullptr, FALSE); return; }
+    if (cmd_id == CmdValNetPct) { net_as_percent_ = true; InvalidateRect(hwnd_, nullptr, FALSE); return; }
+
+    if (cmd_id >= CmdSvcStart && cmd_id <= CmdSvcGoToDetails) {
+        if (selected_service_idx_ < 0 || static_cast<size_t>(selected_service_idx_) >= services_.size()) {
+            show_toast("请先选中一个服务", true);
+            return;
+        }
+        const auto& svc = services_[static_cast<size_t>(selected_service_idx_)];
+        if (cmd_id == CmdSvcGoToDetails) {
+            jump_to_details_pid(svc.pid);
+            return;
+        }
+        core::ServiceAction act = (cmd_id == CmdSvcStart) ? core::ServiceAction::Start
+                                                          : (cmd_id == CmdSvcStop ? core::ServiceAction::Stop : core::ServiceAction::Restart);
+        auto res = core::control_windows_service(svc.name, act);
+        show_toast(res.message, !res.ok);
+        if (res.ok) refresh_services_list();
+        return;
+    }
+
+    if (selected_pid_ == 0 && cmd_id >= CmdEndTask && cmd_id <= CmdPrioIdle) {
+        show_toast("请先选中一个进程", true);
+        return;
+    }
+
+    const char* cur_name = "";
+    for (const auto& p : snapshot_.processes) {
+        if (p.pid == selected_pid_) { cur_name = p.name; break; }
+    }
+
+    core::ProcessActionResult res{};
+    switch (cmd_id) {
+        case CmdRestartExplorer: res = core::restart_explorer_process(selected_pid_); break;
+        case CmdEndTask:
+            res = core::is_explorer_process_name(cur_name) ? core::restart_explorer_process(selected_pid_)
+                                                           : core::terminate_process(selected_pid_);
+            break;
+        case CmdEndTree: res = core::terminate_process_tree(selected_pid_, snapshot_); break;
+        case CmdEcoToggle: {
+            const bool enable = !selected_details_.is_efficiency_mode;
+            res = core::set_efficiency_mode(selected_pid_, enable);
+            if (res.ok) {
+                engine_.mark_efficiency_pid(selected_pid_, enable);
+                meta_cache_.invalidate_pid(selected_pid_);
+            }
+            break;
+        }
+        case CmdSuspend: res = core::suspend_process(selected_pid_); break;
+        case CmdResume: res = core::resume_process(selected_pid_); break;
+        case CmdGoToDetails: jump_to_details_pid(selected_pid_); return;
+        case CmdSetAffinity: res = core::show_affinity_dialog(hwnd_, selected_pid_, cur_name); break;
+        case CmdOpenFolder: res = core::open_file_location(selected_pid_); break;
+        case CmdSearchOnline: res = core::search_process_online(cur_name); break;
+        case CmdProperties: res = core::show_file_properties(hwnd_, selected_pid_); break;
+        case CmdCopyPid:
+            copy_text_to_clipboard(hwnd_, std::to_string(selected_pid_));
+            show_toast("已复制 PID " + std::to_string(selected_pid_));
+            return;
+        case CmdPrioRealtime: res = core::set_process_priority(selected_pid_, core::ProcessPriority::Realtime); meta_cache_.invalidate_pid(selected_pid_); break;
+        case CmdPrioHigh: res = core::set_process_priority(selected_pid_, core::ProcessPriority::High); meta_cache_.invalidate_pid(selected_pid_); break;
+        case CmdPrioAboveNormal: res = core::set_process_priority(selected_pid_, core::ProcessPriority::AboveNormal); meta_cache_.invalidate_pid(selected_pid_); break;
+        case CmdPrioNormal: res = core::set_process_priority(selected_pid_, core::ProcessPriority::Normal); engine_.mark_efficiency_pid(selected_pid_, false); meta_cache_.invalidate_pid(selected_pid_); break;
+        case CmdPrioBelowNormal: res = core::set_process_priority(selected_pid_, core::ProcessPriority::BelowNormal); meta_cache_.invalidate_pid(selected_pid_); break;
+        case CmdPrioIdle: res = core::set_process_priority(selected_pid_, core::ProcessPriority::Idle); meta_cache_.invalidate_pid(selected_pid_); break;
+        default: return;
+    }
+
+    if (!res.message.empty()) show_toast(res.message, !res.ok);
+    if (res.ok) {
+        trigger_immediate_sample();
+        select_pid(selected_pid_);
+    }
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void AppWindow::on_mouse_wheel(int delta, bool shift_down) {
+    if (summary_mode_ != SummaryMode::None) return;
+
+    if (shift_down && max_scroll_x_ > 0.0f) {
+        horiz_scroll_ -= (static_cast<float>(delta) / 120.0f) * 48.0f;
+        horiz_scroll_ = std::clamp(horiz_scroll_, 0.0f, max_scroll_x_);
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        return;
+    }
+
+    if (max_scroll_y_ <= 0.0f) return;
+    scroll_offset_ -= (static_cast<float>(delta) / 120.0f) * (kRowHeight * 3.0f);
+    scroll_offset_ = std::clamp(scroll_offset_, 0.0f, max_scroll_y_);
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void AppWindow::on_key_down(WPARAM vk) {
+    const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+    const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+    const bool alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
+
+    // Interactive shortcut capture mode in Settings
+    if (capturing_hotkey_idx_ >= 0 && capturing_hotkey_idx_ < static_cast<int>(HotkeyAction::Count)) {
+        if (vk == VK_ESCAPE) {
+            capturing_hotkey_idx_ = -1;
+            InvalidateRect(hwnd_, nullptr, FALSE);
+            return;
+        }
+        if (vk == VK_CONTROL || vk == VK_SHIFT || vk == VK_MENU || vk == VK_LWIN || vk == VK_RWIN) {
+            return;
+        }
+        const uint32_t mods = (ctrl ? 1u : 0u) | (shift ? 2u : 0u) | (alt ? 4u : 0u);
+        hotkeys_[capturing_hotkey_idx_] = (mods << 16) | static_cast<uint32_t>(vk & 0xFFFFu);
+        save_hotkey(static_cast<HotkeyAction>(capturing_hotkey_idx_));
+        capturing_hotkey_idx_ = -1;
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        return;
+    }
+
+    if (ctrl && vk == 'F' && summary_mode_ == SummaryMode::None) {
+        search_focused_ = true;
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        return;
+    }
+    if (vk == VK_ESCAPE) {
+        if (summary_mode_ != SummaryMode::None) {
+            set_summary_mode(SummaryMode::None);
+            return;
+        }
+        if (search_focused_ && !query_.search_text.empty()) {
+            query_.search_text.clear();
+            rebuild_model();
+        }
+        search_focused_ = false;
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        return;
+    }
+
+    if (!search_focused_) {
+        const uint32_t mods = (ctrl ? 1u : 0u) | (shift ? 2u : 0u) | (alt ? 4u : 0u);
+        const uint32_t chord = (mods << 16) | static_cast<uint32_t>(vk & 0xFFFFu);
+
+        if (chord == hotkeys_[static_cast<size_t>(HotkeyAction::RefreshNow)]) {
+            trigger_immediate_sample();
+            if (page_ == NavPage::Startup) refresh_startup_list();
+            else if (page_ == NavPage::Services) refresh_services_list();
+            else if (page_ == NavPage::Users) refresh_users_list();
+            InvalidateRect(hwnd_, nullptr, FALSE);
+            return;
+        }
+        if (chord == hotkeys_[static_cast<size_t>(HotkeyAction::PauseResume)]) {
+            const bool p = !paused_.load();
+            paused_.store(p);
+            show_toast(p ? "已暂停更新" : "已恢复实时更新");
+            return;
+        }
+        if (chord == hotkeys_[static_cast<size_t>(HotkeyAction::ToggleRail)] && summary_mode_ == SummaryMode::None) {
+            toggle_rail_collapsed();
+            return;
+        }
+        if (chord == hotkeys_[static_cast<size_t>(HotkeyAction::ToggleOverview)] && page_ == NavPage::Performance) {
+            set_summary_mode(summary_mode_ == SummaryMode::None ? SummaryMode::Overview : SummaryMode::None);
+            return;
+        }
+        if (chord == hotkeys_[static_cast<size_t>(HotkeyAction::ToggleGraph)] && page_ == NavPage::Performance) {
+            set_summary_mode(summary_mode_ == SummaryMode::Graph ? SummaryMode::None : SummaryMode::Graph);
+            return;
+        }
+        if (chord == hotkeys_[static_cast<size_t>(HotkeyAction::ToggleAnim)] && summary_mode_ == SummaryMode::None) {
+            animations_enabled_ = !animations_enabled_;
+            i18n::save_pref_u32(L"Animations", animations_enabled_ ? 1u : 0u);
+            if (!animations_enabled_) {
+                rail_anim_active_ = false;
+                finish_page_transition();
+            }
+            InvalidateRect(hwnd_, nullptr, FALSE);
+            return;
+        }
+        if (vk == VK_DELETE && summary_mode_ == SummaryMode::None && selected_pid_ > 0 &&
+            (page_ == NavPage::Processes || page_ == NavPage::Details || page_ == NavPage::Users)) {
+            on_command(is_selected_explorer() ? CmdRestartExplorer : CmdEndTask);
+            return;
+        }
+        if (mods == 0 && vk >= '1' && vk <= '8') {
+            switch_page(static_cast<NavPage>(vk - '1'));
+            return;
+        }
+        if (mods == 0 && vk == 'G' && page_ == NavPage::Performance && perf_res_ == PerfResource::Cpu) {
+            cpu_logical_grid_ = !cpu_logical_grid_;
+            InvalidateRect(hwnd_, nullptr, FALSE);
+            return;
+        }
+        if (mods == 0 && vk == 'T') {
+            theme_id_ = theme::next_theme(theme_id_);
+            i18n::save_pref_u32(L"Theme", static_cast<uint32_t>(theme_id_));
+            theme::apply_window_backdrop(hwnd_, theme::get_theme(theme_id_));
+            InvalidateRect(hwnd_, nullptr, FALSE);
+            return;
+        }
+    }
+}
+
+void AppWindow::on_char(wchar_t ch) {
+    if (!search_focused_ || summary_mode_ != SummaryMode::None) return;
+    if (ch == L'\b') {
+        if (!query_.search_text.empty()) {
+            query_.search_text.pop_back();
+            scroll_offset_ = 0.0f;
+            rebuild_model();
+            InvalidateRect(hwnd_, nullptr, FALSE);
+        }
+        return;
+    }
+    if (ch >= 32 && ch < 127 && query_.search_text.size() < 48) {
+        query_.search_text.push_back(static_cast<char>(ch));
+        scroll_offset_ = 0.0f;
+        rebuild_model();
+        InvalidateRect(hwnd_, nullptr, FALSE);
+    }
+}
+
+void AppWindow::draw_vertical_scrollbar(const theme::SemanticTheme& t, RectF track, float content_h, float view_h) {
+    max_scroll_y_ = std::max(0.0f, content_h - view_h);
+    scroll_offset_ = std::clamp(scroll_offset_, 0.0f, max_scroll_y_);
+    vscroll_track_ = track;
+    if (max_scroll_y_ <= 0.5f) return;
+
+    renderer_.fill_rect(track, theme::blend_over(theme::with_alpha(t.surface_subtle, 0.45f), t.surface_card));
+    const float th = track.height();
+    const float thumb_h = std::clamp(th * (view_h / std::max(1.0f, content_h)), 26.0f, th);
+    const float ty = track.top + (scroll_offset_ / max_scroll_y_) * (th - thumb_h);
+    const RectF thumb = make_rect(track.left + 2.0f, ty + 1.0f, track.right - 2.0f, ty + thumb_h - 1.0f);
+    const bool active = (drag_kind_ == DragKind::VScrollThumb) || point_in_rect(hover_x_, hover_y_, thumb);
+    renderer_.fill_rounded_rect(thumb, 3.0f, active ? t.accent : t.text_muted);
+    add_hit(make_rect(track.left - 2.0f, thumb.top, track.right + 2.0f, thumb.bottom), HitVScrollThumb);
+}
+
+void AppWindow::draw_horizontal_scrollbar(const theme::SemanticTheme& t, RectF track, float content_w, float view_w) {
+    max_scroll_x_ = std::max(0.0f, content_w - view_w);
+    horiz_scroll_ = std::clamp(horiz_scroll_, 0.0f, max_scroll_x_);
+    hscroll_track_ = track;
+    if (max_scroll_x_ <= 0.5f) return;
+
+    renderer_.fill_rect(track, theme::blend_over(theme::with_alpha(t.surface_subtle, 0.45f), t.surface_card));
+    const float tw = track.width();
+    const float thumb_w = std::clamp(tw * (view_w / std::max(1.0f, content_w)), 32.0f, tw);
+    const float tx = track.left + (horiz_scroll_ / max_scroll_x_) * (tw - thumb_w);
+    const RectF thumb = make_rect(tx + 1.0f, track.top + 2.0f, tx + thumb_w - 1.0f, track.bottom - 2.0f);
+    const bool active = (drag_kind_ == DragKind::HScrollThumb) || point_in_rect(hover_x_, hover_y_, thumb);
+    renderer_.fill_rounded_rect(thumb, 3.0f, active ? t.accent : t.text_muted);
+    add_hit(make_rect(thumb.left, track.top - 2.0f, thumb.right, track.bottom + 2.0f), HitHScrollThumb);
+}
+
+void AppWindow::on_paint(HDC hdc, bool full_present) {
+    const auto& t = theme::get_theme(theme_id_);
+
+    // Fast animation frame path (frames 2..N) for NavPage & PerfHardware smooth crossfade+slide:
+    // ZERO full-window clear, ZERO text/table redraw, single-pass runtime-AVX2 blend!
+    if (summary_mode_ == SummaryMode::None && anim_active_ && !rail_anim_active_ &&
+        !anim_need_to_capture_ && renderer_.has_transition_buffers()) {
+        if (renderer_.begin_animation_frame()) {
+            const RectF region = anim_region_;
+            LARGE_INTEGER now{};
+            QueryPerformanceCounter(&now);
+            const float t_lin = std::clamp(
+                static_cast<float>((static_cast<double>(now.QuadPart - anim_start_qpc_) / anim_qpc_freq_ms_) / anim_duration_ms_),
+                0.0f, 1.0f);
+            const float eased_raw = Renderer::eval_cubic_bezier(0.23f, 1.0f, 0.32f, 1.0f, t_lin);
+            const bool done = (t_lin >= 0.999f || eased_raw >= 0.996f);
+            const float eased_content = done ? 1.0f : eased_raw;
+
+            if (anim_kind_ == TransitionKind::NavPage) {
+                const float eased_pill = done ? 1.0f : Renderer::eval_cubic_bezier(0.32f, 0.72f, 0.0f, 1.0f, t_lin);
+                anim_pill_cur_y_ = anim_pill_from_y_ + (anim_pill_to_y_ - anim_pill_from_y_) * eased_pill;
+                renderer_.restore_transition_rail_strip();
+                if (done) {
+                    renderer_.fill_rounded_rect(
+                        make_rect(9.0f, anim_pill_to_y_ + 8.0f, 12.0f, anim_pill_to_y_ + 28.0f), 2.0f, t.accent);
+                } else {
+                    renderer_.fill_rounded_rect(
+                        make_rect(9.0f, anim_pill_cur_y_ + 7.0f, 12.2f, anim_pill_cur_y_ + 29.0f), 2.0f, t.accent);
+                }
+            }
+
+            renderer_.composite_page_transition(region, eased_content, anim_direction_, t, done);
+            renderer_.end_animation_frame(hdc, region, full_present);
+            if (done) {
+                // Pixel-perfect final frame already blitted; VirtualFree temporary buffers immediately -> 0 KB idle RAM!
+                anim_active_ = false;
+                anim_need_to_capture_ = false;
+                anim_kind_ = TransitionKind::None;
+                renderer_.release_transition_buffers();
+                update_anim_timer();
+            }
+            return;
+        }
+    }
+
+    if (!renderer_.begin_draw(t)) return;
+
+    hits_.clear();
+    list_viewport_ = RectF{0, 0, 0, 0};
+    search_rect_ = RectF{0, 0, 0, 0};
+    summary_btn1_rect_ = RectF{0, 0, 0, 0};
+    summary_btn2_rect_ = RectF{0, 0, 0, 0};
+    max_scroll_y_ = 0.0f;
+    max_scroll_x_ = 0.0f;
+
+    const float w = renderer_.width();
+    const float h = renderer_.height();
+
+    if (summary_mode_ != SummaryMode::None) {
+        draw_summary_view(t, w, h);
+    } else {
+        const float rw = current_rail_width();
+        const RectF content = make_rect(rw + 12.0f, kTitleBarHeight + 8.0f, w - 12.0f, h - 10.0f);
+
+        float eased_content = 1.0f;
+        if (anim_active_) {
+            LARGE_INTEGER now{};
+            QueryPerformanceCounter(&now);
+            const float t_lin = std::clamp(
+                static_cast<float>((static_cast<double>(now.QuadPart - anim_start_qpc_) / anim_qpc_freq_ms_) / anim_duration_ms_),
+                0.0f, 1.0f);
+            // Smooth ease-out cubic-bezier(0.23, 1, 0.32, 1) for simultaneous crossfade + subtle directional slide
+            eased_content = Renderer::eval_cubic_bezier(0.23f, 1.0f, 0.32f, 1.0f, t_lin);
+            if (anim_kind_ == TransitionKind::NavPage) {
+                const float eased_pill = Renderer::eval_cubic_bezier(0.32f, 0.72f, 0.0f, 1.0f, t_lin);
+                anim_pill_cur_y_ = anim_pill_from_y_ + (anim_pill_to_y_ - anim_pill_from_y_) * eased_pill;
+            }
+        }
+
+        draw_titlebar(t, w);
+        draw_nav_rail(t, rw, h);
+
+        auto render_active_page = [&]() {
+            switch (page_) {
+                case NavPage::Processes: draw_processes_page(t, content); break;
+                case NavPage::Performance: draw_performance_page(t, content); break;
+                case NavPage::AppHistory: draw_app_history_page(t, content); break;
+                case NavPage::Startup: draw_startup_page(t, content); break;
+                case NavPage::Users: draw_users_page(t, content); break;
+                case NavPage::Details: draw_details_page(t, content); break;
+                case NavPage::Services: draw_services_page(t, content); break;
+                case NavPage::Settings: draw_settings_page(t, content); break;
+            }
+        };
+
+        if (anim_active_ && !rail_anim_active_) {
+            const RectF region = (anim_kind_ == TransitionKind::PerfHardware) ? perf_right_pane_rect(w, h) : content;
+            anim_region_ = region;
+            if (anim_need_to_capture_) {
+                if (anim_kind_ == TransitionKind::NavPage) {
+                    renderer_.capture_transition_rail_strip(make_rect(7.0f, kTitleBarHeight + 40.0f, 15.0f, h - 8.0f));
+                }
+                render_active_page();
+                renderer_.capture_transition_to(region);
+                anim_need_to_capture_ = false;
+            }
+            if (anim_kind_ == TransitionKind::NavPage) {
+                renderer_.fill_rounded_rect(
+                    make_rect(9.0f, anim_pill_cur_y_ + 7.0f, 12.2f, anim_pill_cur_y_ + 29.0f), 2.0f, t.accent);
+            }
+            if (renderer_.has_transition_buffers()) {
+                renderer_.composite_page_transition(region, eased_content, anim_direction_, t, false);
+            } else {
+                render_active_page();
+            }
+        } else {
+            render_active_page();
+        }
+    }
+
+    if (!toast_text_.empty() && GetTickCount64() < toast_expire_tick_) {
+        const float tw = std::min(380.0f, w - 24.0f);
+        const RectF tr = make_rect(w - tw - 12.0f, h - 42.0f, w - 12.0f, h - 12.0f);
+        renderer_.fill_rounded_rect(tr, 8.0f, t.surface_elevated);
+        renderer_.stroke_rounded_rect(tr, 8.0f, toast_is_error_ ? t.danger : t.accent, 1.2f);
+        renderer_.draw_text_utf8(toast_text_, make_rect(tr.left + 12.0f, tr.top, tr.right - 12.0f, tr.bottom),
+                                 toast_is_error_ ? t.danger : t.text_primary, FontStyle::SmallBold);
+    }
+
+    renderer_.end_draw(hdc);
+    first_paint_completed_ = true;
+
+    if (bench_mode_) {
+        if (bench_first_paint_qpc_ == 0 && !snapshot_.processes.empty()) {
+            LARGE_INTEGER now{};
+            QueryPerformanceCounter(&now);
+            bench_first_paint_qpc_ = now.QuadPart;
+        }
+        maybe_finish_startup_bench();
+    }
+}
+
+// =================================================================================================
+// UNIFIED WIN11 NATIVE TITLEBAR (Custom Branded Icon + Search + Caption Buttons)
+// =================================================================================================
+void AppWindow::draw_titlebar(const theme::SemanticTheme& t, float w) {
+    renderer_.fill_rect(make_rect(0, 0, w, kTitleBarHeight), t.rail_bg);
+    renderer_.draw_line(0, kTitleBarHeight - 1.0f, w, kTitleBarHeight - 1.0f, t.border_subtle, 1.0f);
+
+    if (app_icon_small_) {
+        renderer_.draw_hicon(app_icon_small_, make_rect(12.0f, 10.0f, 32.0f, 30.0f));
+    } else {
+        renderer_.draw_icon(theme::lucide::IconId::Activity, make_rect(14.0f, 13.0f, 30.0f, 29.0f), t.accent, 1.85f);
+    }
+    const wchar_t* app_title = L(i18n::S::AppTitle);
+    const float title_w = std::ceil(renderer_.measure_text_width(app_title, FontStyle::BodyMedium));
+    const float title_left = 40.0f;
+    const float title_right = title_left + title_w + 4.0f;
+    renderer_.draw_text(app_title, make_rect(title_left, 0.0f, title_right, kTitleBarHeight), t.text_primary, FontStyle::BodyMedium);
+
+    float left_end_x = title_right;
+    if (is_admin_) {
+        const wchar_t* badge_txt = L(i18n::S::AdminBadge);
+        const float badge_w = std::ceil(renderer_.measure_text_width(badge_txt, FontStyle::SmallBold)) + 16.0f;
+        const float bx = title_right + 6.0f;
+        renderer_.draw_pill(make_rect(bx, 11.0f, bx + badge_w, kTitleBarHeight - 11.0f),
+                            badge_txt, theme::with_alpha(t.accent, 0.16f), t.accent, FontStyle::SmallBold);
+        left_end_x = bx + badge_w;
+    }
+
+    const float bw = 46.0f;
+    cap_close_rect_ = make_rect(w - bw, 0.0f, w, kTitleBarHeight - 1.0f);
+    cap_max_rect_ = make_rect(w - bw * 2.0f, 0.0f, w - bw, kTitleBarHeight - 1.0f);
+    cap_min_rect_ = make_rect(w - bw * 3.0f, 0.0f, w - bw * 2.0f, kTitleBarHeight - 1.0f);
+
+    const bool hov_min = point_in_rect(hover_x_, hover_y_, cap_min_rect_);
+    const bool hov_max = point_in_rect(hover_x_, hover_y_, cap_max_rect_);
+    const bool hov_cls = point_in_rect(hover_x_, hover_y_, cap_close_rect_);
+    const bool prs_min = is_pressed(HitCapMin);
+    const bool prs_max = is_pressed(HitCapMax);
+    const bool prs_cls = is_pressed(HitCapClose);
+
+    if (prs_min) renderer_.fill_rect(cap_min_rect_, t.surface_selected);
+    else if (hov_min) renderer_.fill_rect(cap_min_rect_, t.surface_hover);
+    if (prs_max) renderer_.fill_rect(cap_max_rect_, t.surface_selected);
+    else if (hov_max) renderer_.fill_rect(cap_max_rect_, t.surface_hover);
+    if (prs_cls) renderer_.fill_rect(cap_close_rect_, theme::Color{0.62f, 0.12f, 0.08f, 1.0f});
+    else if (hov_cls) renderer_.fill_rect(cap_close_rect_, theme::Color{0.77f, 0.17f, 0.11f, 1.0f});
+
+    const float cy = kTitleBarHeight * 0.5f;
+    renderer_.draw_line(cap_min_rect_.left + 18.0f, cy, cap_min_rect_.right - 18.0f, cy, t.text_primary, 1.15f);
+    const float mx = cap_max_rect_.left + 18.0f;
+    if (IsZoomed(hwnd_)) {
+        renderer_.stroke_rounded_rect(make_rect(mx + 2.0f, cy - 6.0f, mx + 10.0f, cy + 2.0f), 1.0f, t.text_secondary, 1.0f);
+        renderer_.fill_rect(make_rect(mx, cy - 4.0f, mx + 8.0f, cy + 4.0f), hov_max ? t.surface_hover : t.rail_bg);
+        renderer_.stroke_rounded_rect(make_rect(mx, cy - 4.0f, mx + 8.0f, cy + 4.0f), 1.0f, t.text_primary, 1.0f);
+    } else {
+        renderer_.stroke_rounded_rect(make_rect(mx, cy - 5.0f, mx + 10.0f, cy + 5.0f), 1.0f, t.text_primary, 1.0f);
+    }
+    const float cx = cap_close_rect_.left + 18.0f;
+    const theme::Color x_col = hov_cls ? theme::Color{1.0f, 1.0f, 1.0f, 1.0f} : t.text_primary;
+    renderer_.draw_line(cx, cy - 5.0f, cx + 10.0f, cy + 5.0f, x_col, 1.25f);
+    renderer_.draw_line(cx + 10.0f, cy - 5.0f, cx, cy + 5.0f, x_col, 1.25f);
+
+    add_hit(cap_min_rect_, HitCapMin);
+    add_hit(cap_max_rect_, HitCapMax);
+    add_hit(cap_close_rect_, HitCapClose);
+
+    const float max_search_right = cap_min_rect_.left - 18.0f;
+    const float min_search_left = std::max(current_rail_width() + 12.0f, left_end_x + 12.0f);
+    const float avail_w = max_search_right - min_search_left;
+    if (avail_w >= 160.0f) {
+        const float search_w = std::clamp(w * 0.36f, 200.0f, std::min(440.0f, avail_w));
+        const float search_x = std::clamp((w - search_w) * 0.5f, min_search_left, max_search_right - search_w);
+        search_rect_ = make_rect(search_x, 6.0f, search_x + search_w, kTitleBarHeight - 7.0f);
+
+        renderer_.fill_rounded_rect(search_rect_, 6.0f, t.input_bg);
+        renderer_.stroke_rounded_rect(search_rect_, 6.0f, search_focused_ ? t.border_strong : t.border_subtle, search_focused_ ? 1.5f : 1.0f);
+        renderer_.draw_icon(theme::lucide::IconId::Search,
+                            make_rect(search_rect_.left + 9.0f, search_rect_.top + 8.0f, search_rect_.left + 21.0f, search_rect_.top + 20.0f),
+                            search_focused_ ? t.accent : t.text_muted, 1.65f);
+        if (query_.search_text.empty()) {
+            renderer_.draw_text(search_focused_ ? L(i18n::S::SearchHintActive) : L(i18n::S::SearchHint),
+                                make_rect(search_rect_.left + 28.0f, search_rect_.top, search_rect_.right - 10.0f, search_rect_.bottom),
+                                t.text_muted, FontStyle::Small);
+        } else {
+            std::string shown = query_.search_text + (search_focused_ ? "|" : "");
+            renderer_.draw_text_utf8(shown, make_rect(search_rect_.left + 28.0f, search_rect_.top, search_rect_.right - 26.0f, search_rect_.bottom),
+                                     t.text_primary, FontStyle::Body);
+            const RectF clr = make_rect(search_rect_.right - 22.0f, search_rect_.top + 6.0f, search_rect_.right - 6.0f, search_rect_.bottom - 6.0f);
+            const bool clr_hov = point_in_rect(hover_x_, hover_y_, clr);
+            const bool clr_prs = is_pressed(HitSearchClear);
+            if (clr_hov || clr_prs) {
+                renderer_.fill_rounded_rect(clr, 8.0f, clr_prs ? t.surface_selected : t.surface_hover);
+            }
+            renderer_.draw_icon(theme::lucide::IconId::CircleX, clr, (clr_hov || clr_prs) ? t.text_primary : t.text_muted, 1.6f);
+            add_hit(clr, HitSearchClear);
+        }
+        add_hit(search_rect_, HitSearchBox);
+    }
+}
+
+// =================================================================================================
+// COLLAPSIBLE LEFT NAVIGATION RAIL (Full Mode <-> Icon-Only 52 DIP Mode!)
+// =================================================================================================
+void AppWindow::draw_nav_rail(const theme::SemanticTheme& t, float w, float h) {
+    renderer_.fill_rect(make_rect(0, kTitleBarHeight, w, h), t.rail_bg);
+    renderer_.draw_line(w, kTitleBarHeight, w, h, t.border_subtle, 1.0f);
+    add_hit(make_rect(w - 4.0f, kTitleBarHeight, w + 4.0f, h), HitRailSplitter);
+
+    // Top Win11 Hamburger toggle button with soft hover + pressed visual feedback
+    const RectF ham = make_rect(8.0f, kTitleBarHeight + 6.0f, 44.0f, kTitleBarHeight + 36.0f);
+    const bool ham_hov = point_in_rect(hover_x_, hover_y_, ham);
+    const bool ham_prs = is_pressed(HitRailToggle);
+    if (ham_prs) {
+        renderer_.fill_rounded_rect(ham, 6.0f, theme::blend_over(theme::with_alpha(t.text_primary, 0.08f), t.rail_bg));
+        renderer_.stroke_rounded_rect(ham, 6.0f, theme::blend_over(theme::with_alpha(t.accent, 0.45f), t.border_subtle), 1.0f);
+    } else if (ham_hov) {
+        renderer_.fill_rounded_rect(ham, 6.0f, theme::blend_over(t.surface_hover, t.rail_bg));
+    }
+    const float hcx = (ham.left + ham.right) * 0.5f;
+    const float hcy = (ham.top + ham.bottom) * 0.5f;
+    renderer_.draw_icon(theme::lucide::IconId::Menu, make_rect(hcx - 8.0f, hcy - 8.0f, hcx + 8.0f, hcy + 8.0f),
+                        (ham_hov || ham_prs) ? t.text_primary : t.text_secondary, 1.75f);
+    add_hit(ham, HitRailToggle);
+
+    const bool show_labels = (w >= 76.0f);
+    const float label_alpha = std::clamp((w - 72.0f) / 48.0f, 0.0f, 1.0f);
+    const bool gliding_nav_pill = (anim_active_ && anim_kind_ == TransitionKind::NavPage && !rail_anim_active_);
+
+    struct NavDef {
+        NavPage page;
+        theme::lucide::IconId icon;
+        const wchar_t* label;
+    };
+    const NavDef items[] = {
+        {NavPage::Processes, theme::lucide::IconId::Layers, L(i18n::S::NavProcesses)},
+        {NavPage::Performance, theme::lucide::IconId::Activity, L(i18n::S::NavPerformance)},
+        {NavPage::AppHistory, theme::lucide::IconId::Clock, L(i18n::S::NavAppHistory)},
+        {NavPage::Startup, theme::lucide::IconId::Rocket, L(i18n::S::NavStartup)},
+        {NavPage::Users, theme::lucide::IconId::Users, L(i18n::S::NavUsers)},
+        {NavPage::Details, theme::lucide::IconId::List, L(i18n::S::NavDetails)},
+        {NavPage::Services, theme::lucide::IconId::Cog, L(i18n::S::NavServices)},
+    };
+
+    renderer_.push_clip(make_rect(0.0f, kTitleBarHeight + 38.0f, w - 2.0f, h));
+
+    float y = kTitleBarHeight + 42.0f;
+    for (const auto& item : items) {
+        const RectF r = make_rect(7.0f, y, w - 7.0f, y + 36.0f);
+        const bool active = (page_ == item.page);
+        const bool hov = point_in_rect(hover_x_, hover_y_, r);
+        const bool prs = is_pressed(HitNavPage, static_cast<int>(item.page));
+
+        const theme::Color nav_sel_bg = theme::blend_over(t.surface_selected, t.rail_bg);
+        const theme::Color nav_hov_bg = theme::blend_over(t.surface_hover, t.rail_bg);
+        const theme::Color nav_prs_bg = theme::blend_over(theme::with_alpha(t.text_primary, 0.06f), nav_sel_bg);
+
+        if (active) {
+            renderer_.fill_rounded_rect(r, 6.0f, prs ? nav_prs_bg : nav_sel_bg);
+            if (!gliding_nav_pill) {
+                renderer_.fill_rounded_rect(make_rect(r.left + 2.0f, r.top + 8.0f, r.left + 5.0f, r.bottom - 8.0f), 2.0f, t.accent);
+            }
+        } else if (prs) {
+            renderer_.fill_rounded_rect(r, 6.0f, nav_prs_bg);
+        } else if (hov) {
+            renderer_.fill_rounded_rect(r, 6.0f, nav_hov_bg);
+        }
+
+        // Icon stays anchored at x = 18 DIP across both compact (52 DIP) & expanded (184 DIP) modes -> zero jitter!
+        renderer_.draw_icon(item.icon, make_rect(r.left + 11.0f, r.top + 10.0f, r.left + 27.0f, r.top + 26.0f),
+                            active ? t.accent : (hov ? t.text_primary : t.text_secondary), 1.75f);
+
+        if (show_labels) {
+            const theme::Color lbl_c = theme::blend_over(
+                theme::with_alpha(active ? t.text_primary : t.text_secondary, label_alpha),
+                active ? t.surface_selected : (hov ? t.surface_hover : t.rail_bg));
+            char cbuf[16]{};
+            if (w >= 140.0f) {
+                if (item.page == NavPage::Processes) ht::win::fmt_a(cbuf, sizeof(cbuf), "%u", snapshot_.sys.process_count);
+                else if (item.page == NavPage::Performance) ht::win::fmt_a(cbuf, sizeof(cbuf), "%.0f%%", snapshot_.sys.total_cpu_percent);
+                else if (item.page == NavPage::Services && !services_.empty()) ht::win::fmt_a(cbuf, sizeof(cbuf), "%u", static_cast<unsigned>(services_.size()));
+                else if (item.page == NavPage::Startup && !startup_apps_.empty()) ht::win::fmt_a(cbuf, sizeof(cbuf), "%u", static_cast<unsigned>(startup_apps_.size()));
+            }
+            const float lbl_right = cbuf[0] ? std::max(r.left + 40.0f, r.right - 36.0f) : std::max(r.left + 40.0f, r.right - 8.0f);
+            renderer_.draw_text(item.label, make_rect(r.left + 36.0f, r.top, lbl_right, r.bottom),
+                                lbl_c, active ? FontStyle::BodyMedium : FontStyle::Body);
+            if (cbuf[0]) {
+                renderer_.draw_text_utf8(cbuf, make_rect(r.right - 38.0f, r.top, r.right - 7.0f, r.bottom),
+                                         active ? t.accent : t.text_muted, FontStyle::MonoSmall, TextAlign::Right);
+            }
+        }
+        add_hit(r, HitNavPage, static_cast<int>(item.page));
+        y += 40.0f;
+    }
+
+    // Bottom pinned Settings button
+    renderer_.draw_line(8.0f, h - 54.0f, w - 8.0f, h - 54.0f, t.border_subtle, 1.0f);
+    const RectF sr = make_rect(7.0f, h - 46.0f, w - 7.0f, h - 10.0f);
+    const bool s_act = (page_ == NavPage::Settings);
+    const bool s_hov = point_in_rect(hover_x_, hover_y_, sr);
+    const bool s_prs = is_pressed(HitNavPage, static_cast<int>(NavPage::Settings));
+    if (s_act) {
+        renderer_.fill_rounded_rect(sr, 6.0f, t.surface_selected);
+        if (!gliding_nav_pill) {
+            renderer_.fill_rounded_rect(make_rect(sr.left + 2.0f, sr.top + 8.0f, sr.left + 5.0f, sr.bottom - 8.0f), 2.0f, t.accent);
+        }
+    } else if (s_prs) {
+        renderer_.fill_rounded_rect(sr, 6.0f, t.surface_selected);
+    } else if (s_hov) {
+        renderer_.fill_rounded_rect(sr, 6.0f, t.surface_hover);
+    }
+    renderer_.draw_icon(theme::lucide::IconId::Settings, make_rect(sr.left + 11.0f, sr.top + 10.0f, sr.left + 27.0f, sr.top + 26.0f),
+                        s_act ? t.accent : (s_hov ? t.text_primary : t.text_secondary), 1.75f);
+    if (show_labels) {
+        const theme::Color lbl_c = theme::blend_over(
+            theme::with_alpha(s_act ? t.text_primary : t.text_secondary, label_alpha),
+            s_act ? t.surface_selected : (s_hov ? t.surface_hover : t.rail_bg));
+        renderer_.draw_text(L(i18n::S::NavSettings), make_rect(sr.left + 36.0f, sr.top, sr.right - 8.0f, sr.bottom),
+                            lbl_c, s_act ? FontStyle::BodyMedium : FontStyle::Body);
+    }
+    add_hit(sr, HitNavPage, static_cast<int>(NavPage::Settings));
+
+    renderer_.pop_clip();
+}
+
+// =================================================================================================
+// DUAL PERFORMANCE SUMMARY VIEW (Overview Cards OR Single-Hardware Live Graph!)
+// =================================================================================================
+void AppWindow::draw_summary_view(const theme::SemanticTheme& t, float w, float h) {
+    renderer_.fill_rect(make_rect(0, 0, w, kSummaryBarHeight), t.rail_bg);
+    renderer_.draw_line(0, kSummaryBarHeight - 1.0f, w, kSummaryBarHeight - 1.0f, t.border_subtle, 1.0f);
+
+    if (app_icon_small_) {
+        renderer_.draw_hicon(app_icon_small_, make_rect(8.0f, 6.0f, 24.0f, 22.0f));
+    } else {
+        renderer_.draw_icon(theme::lucide::IconId::Activity, make_rect(9.0f, 8.0f, 23.0f, 22.0f), t.accent, 1.75f);
+    }
+
+    const wchar_t* b1_lbl = summary_mode_ == SummaryMode::Overview ? L(i18n::S::PerfBtnGraph) : L(i18n::S::PerfBtnOverview);
+    const wchar_t* b2_lbl = L(i18n::S::PerfBtnFullView);
+    const float b2_w = std::ceil(renderer_.measure_text_width(b2_lbl, FontStyle::Small)) + 16.0f;
+    const float b1_w = std::ceil(renderer_.measure_text_width(b1_lbl, FontStyle::SmallBold)) + 16.0f;
+    cap_close_rect_ = make_rect(w - 34.0f, 0.0f, w, kSummaryBarHeight - 1.0f);
+    summary_btn2_rect_ = make_rect(cap_close_rect_.left - 4.0f - b2_w, 4.0f, cap_close_rect_.left - 4.0f, kSummaryBarHeight - 4.0f);
+    summary_btn1_rect_ = make_rect(summary_btn2_rect_.left - 4.0f - b1_w, 4.0f, summary_btn2_rect_.left - 4.0f, kSummaryBarHeight - 4.0f);
+
+    const wchar_t* mode_title = (summary_mode_ == SummaryMode::Overview) ? L(i18n::S::PerfSummaryOverview) : L(i18n::S::PerfSummaryGraph);
+    renderer_.draw_text(mode_title, make_rect(28.0f, 0.0f, summary_btn1_rect_.left - 6.0f, kSummaryBarHeight), t.text_primary, FontStyle::SmallBold);
+
+    cap_min_rect_ = make_rect(0, 0, 0, 0);
+    cap_max_rect_ = make_rect(0, 0, 0, 0);
+
+    const bool hov_b1 = point_in_rect(hover_x_, hover_y_, summary_btn1_rect_);
+    const bool hov_b2 = point_in_rect(hover_x_, hover_y_, summary_btn2_rect_);
+    const bool prs_b1 = is_pressed(HitSummarySwitchMode);
+    const bool prs_b2 = is_pressed(HitSummaryRestore);
+    const bool hov_cls = point_in_rect(hover_x_, hover_y_, cap_close_rect_);
+
+    renderer_.fill_rounded_rect(summary_btn1_rect_, 4.0f, prs_b1 ? t.surface_selected : (hov_b1 ? t.surface_hover : t.surface_card));
+    renderer_.stroke_rounded_rect(summary_btn1_rect_, 4.0f, (hov_b1 || prs_b1) ? t.accent : t.border_subtle, 1.0f);
+    renderer_.draw_text(summary_mode_ == SummaryMode::Overview ? L(i18n::S::PerfBtnGraph) : L(i18n::S::PerfBtnOverview),
+                        summary_btn1_rect_, t.accent, FontStyle::SmallBold, TextAlign::Center);
+    add_hit(summary_btn1_rect_, HitSummarySwitchMode);
+
+    renderer_.fill_rounded_rect(summary_btn2_rect_, 4.0f, prs_b2 ? t.surface_selected : (hov_b2 ? t.surface_hover : t.surface_card));
+    renderer_.stroke_rounded_rect(summary_btn2_rect_, 4.0f, (hov_b2 || prs_b2) ? t.accent : t.border_subtle, 1.0f);
+    renderer_.draw_text(L(i18n::S::PerfBtnFullView), summary_btn2_rect_, (hov_b2 || prs_b2) ? t.text_primary : t.text_secondary, FontStyle::Small, TextAlign::Center);
+    add_hit(summary_btn2_rect_, HitSummaryRestore);
+
+    if (hov_cls) renderer_.fill_rect(cap_close_rect_, theme::Color{0.77f, 0.17f, 0.11f, 1.0f});
+    const float cx = cap_close_rect_.left + 12.0f;
+    const float cy = kSummaryBarHeight * 0.5f;
+    const theme::Color xcol = hov_cls ? theme::Color{1, 1, 1, 1} : t.text_primary;
+    renderer_.draw_line(cx, cy - 4.5f, cx + 9.0f, cy + 4.5f, xcol, 1.25f);
+    renderer_.draw_line(cx + 9.0f, cy - 4.5f, cx, cy + 4.5f, xcol, 1.25f);
+    add_hit(cap_close_rect_, HitCapClose);
+
+    const RectF body = make_rect(8.0f, kSummaryBarHeight + 8.0f, w - 8.0f, h - 8.0f);
+    if (summary_mode_ == SummaryMode::Overview) {
+        draw_perf_left_cards(t, body);
+    } else {
+        renderer_.draw_card(body, t, 8.0f);
+        add_hit(body, HitPerfPaneArea);
+        const RectF inner = make_rect(body.left + 12.0f, body.top + 8.0f, body.right - 12.0f, body.bottom - 8.0f);
+        switch (perf_res_) {
+            case PerfResource::Cpu: draw_perf_cpu(t, inner, true); break;
+            case PerfResource::Memory: draw_perf_memory(t, inner, true); break;
+            case PerfResource::Disk: draw_perf_disk(t, inner, true); break;
+            case PerfResource::Network: draw_perf_network(t, inner, true); break;
+            case PerfResource::Gpu0: draw_perf_gpu(t, inner, true); break;
+            case PerfResource::Npu0: draw_perf_npu(t, inner, true); break;
+        }
+    }
+}
+
+// =================================================================================================
+// PAGE 1: PROCESSES (Win11 Merged Collapsible Groups + Per-PID GPU% + Independent Resize + Reorder)
+// =================================================================================================
+void AppWindow::draw_processes_page(const theme::SemanticTheme& t, RectF area) {
+    float y = area.top;
+    const wchar_t* proc_title = L(i18n::S::NavProcesses);
+    const float pt_w = std::ceil(renderer_.measure_text_width(proc_title, FontStyle::Title));
+    renderer_.draw_text(proc_title, make_rect(area.left, y, area.left + pt_w + 6.0f, y + 30.0f), t.text_primary, FontStyle::Title);
+
+    struct ModeDef { ProcessViewMode m; const wchar_t* lbl; };
+    const ModeDef modes[] = {
+        {ProcessViewMode::Grouped, L(i18n::S::ModeGrouped)},
+        {ProcessViewMode::Flat, L(i18n::S::ModeFlat)},
+    };
+    float mx = area.left + pt_w + 14.0f;
+    for (const auto& md : modes) {
+        const float mw = measure_button_w(theme::lucide::IconId::Count, md.lbl, 58.0f);
+        const RectF mr = make_rect(mx, y + 2.0f, mx + mw, y + 29.0f);
+        const bool act = (proc_view_mode_ == md.m);
+        draw_action_button(t, mr, theme::lucide::IconId::Count, md.lbl, t.accent, HitProcViewMode, true, static_cast<int>(md.m), act);
+        mx += mw + 6.0f;
+    }
+
+    const bool has_sel = (selected_pid_ > 0);
+    const bool sel_explorer = is_selected_explorer();
+    float rx_cur = area.right;
+    auto push_right_act = [&](theme::lucide::IconId ic, const wchar_t* lbl, theme::Color col, int kind, bool enabled) {
+        const float bw = measure_button_w(ic, lbl, 68.0f);
+        if (rx_cur - bw < mx + 6.0f) return;
+        draw_action_button(t, make_rect(rx_cur - bw, y + 1.0f, rx_cur, y + 30.0f), ic, lbl, col, kind, enabled, 0, false);
+        rx_cur -= bw + 6.0f;
+    };
+
+    push_right_act(theme::lucide::IconId::Plus, L(i18n::S::BtnRunNewTask), t.accent, HitRunNewTask, true);
+    if (sel_explorer) {
+        push_right_act(theme::lucide::IconId::RefreshCw, L(i18n::S::BtnRestart), t.warn, HitActionRestartExplorer, true);
+    } else {
+        push_right_act(theme::lucide::IconId::CircleX, L(i18n::S::BtnEndTask), t.danger, HitActionEndTask, has_sel);
+    }
+    push_right_act(theme::lucide::IconId::Leaf, L(i18n::S::BtnEcoMode), t.ok, HitActionEcoMode, has_sel);
+    push_right_act(theme::lucide::IconId::FolderOpen, L(i18n::S::BtnOpenPath), t.text_secondary, HitActionOpenFolder, has_sel);
+
+    y += 36.0f;
+
+    const float footer_h = has_sel ? 30.0f : 0.0f;
+    const RectF card = make_rect(area.left, y, area.right, area.bottom - (has_sel ? footer_h + 6.0f : 0.0f));
+    renderer_.draw_card(card, t, 8.0f);
+
+    // Compute total explicit column width for Win11 independent resizing & horizontal scrollbar
+    float total_cols_w = 0.0f;
+    for (int s = 0; s < kProcColCount; ++s) {
+        const int cid = proc_col_order_[s];
+        if (proc_col_vis_[cid]) total_cols_w += proc_col_px_[cid];
+    }
+    const float view_w = std::max(100.0f, card.width() - kScrollbarThickness - 2.0f);
+    const bool need_hscroll = (total_cols_w > view_w + 1.0f);
+    const float hscroll_h = need_hscroll ? kScrollbarThickness : 0.0f;
+    horiz_scroll_ = std::clamp(horiz_scroll_, 0.0f, std::max(0.0f, total_cols_w - view_w));
+
+    const float hdr_h = 46.0f;
+    const RectF hdr_clip = make_rect(card.left + 1.0f, card.top + 1.0f, card.right - kScrollbarThickness - 1.0f, card.top + hdr_h);
+    renderer_.fill_rect(make_rect(card.left + 1.0f, card.top + 1.0f, card.right - 1.0f, card.top + hdr_h), t.surface_subtle);
+    renderer_.draw_line(card.left, hdr_clip.bottom, card.right, hdr_clip.bottom, t.border_subtle, 1.0f);
+
+    char tot_cpu[24], tot_mem[24], tot_disk[24], tot_net[24], tot_gpu[24];
+    ht::win::fmt_a(tot_cpu, sizeof(tot_cpu), "%.1f%%", snapshot_.sys.total_cpu_percent);
+    ht::win::fmt_a(tot_mem, sizeof(tot_mem), "%.0f%%", snapshot_.sys.mem_load_percent);
+    core::ProcessModel::format_rate(snapshot_.sys.disk_read_bps + snapshot_.sys.disk_write_bps, tot_disk, sizeof(tot_disk));
+    format_mbps(snapshot_.sys.net_recv_bps + snapshot_.sys.net_send_bps, tot_net, sizeof(tot_net));
+    ht::win::fmt_a(tot_gpu, sizeof(tot_gpu), "%.0f%%", hw_specs_.gpu.util_overall);
+
+    struct ColSpec { const wchar_t* title; const char* top; core::SortColumn sc; TextAlign al; theme::Color col; };
+    const ColSpec cols[kProcColCount] = {
+        {L(i18n::S::ColName), nullptr, core::SortColumn::Name, TextAlign::Left, t.text_primary},
+        {L(i18n::S::ColStatus), nullptr, core::SortColumn::Status, TextAlign::Center, t.text_secondary},
+        {L(i18n::S::ColCpu), tot_cpu, core::SortColumn::Cpu, TextAlign::Right, t.cpu_color},
+        {L(i18n::S::ColMemory), tot_mem, core::SortColumn::Memory, TextAlign::Right, t.mem_color},
+        {L(i18n::S::ColDisk), tot_disk, core::SortColumn::DiskIo, TextAlign::Right, t.disk_color},
+        {L(i18n::S::ColNetwork), tot_net, core::SortColumn::Network, TextAlign::Right, t.net_color},
+        {L(i18n::S::ColGpu), tot_gpu, core::SortColumn::Gpu, TextAlign::Right, t.gpu_color},
+        {L(i18n::S::ColPid), nullptr, core::SortColumn::Pid, TextAlign::Right, t.text_secondary},
+        {L(i18n::S::ColThreads), nullptr, core::SortColumn::Threads, TextAlign::Right, t.text_secondary},
+    };
+
+    float col_left[kProcColCount]{};
+    float col_right[kProcColCount]{};
+    float cx = card.left + 1.0f - horiz_scroll_;
+    renderer_.push_clip(hdr_clip);
+    for (int s = 0; s < kProcColCount; ++s) {
+        const int cid = proc_col_order_[s];
+        if (!proc_col_vis_[cid]) continue;
+        const float cw = proc_col_px_[cid];
+        col_left[cid] = cx;
+        col_right[cid] = cx + cw;
+        const RectF cr = make_rect(cx, hdr_clip.top, cx + cw, hdr_clip.bottom);
+
+        if (drag_kind_ == DragKind::ProcColReorder && drag_moved_ && drag_order_slot_ == s) {
+            renderer_.fill_rect(cr, theme::blend_over(theme::with_alpha(t.accent, 0.22f), t.surface_subtle));
+        }
+        if (s > 0) renderer_.draw_line(cx, hdr_clip.top + 6.0f, cx, hdr_clip.bottom - 6.0f, t.border_subtle, 1.0f);
+
+        const bool sorted = (query_.sort_column == cols[cid].sc);
+        std::wstring lbl = cols[cid].title;
+        if (sorted) lbl += query_.sort_descending ? L" \u25BC" : L" \u25B2";
+        if (cols[cid].top) {
+            renderer_.draw_text_utf8(cols[cid].top, make_rect(cr.left + 5.0f, cr.top + 3.0f, cr.right - 8.0f, cr.top + 24.0f),
+                                     cols[cid].col, FontStyle::Heading, cols[cid].al);
+            renderer_.draw_text(lbl, make_rect(cr.left + 5.0f, cr.top + 24.0f, cr.right - 8.0f, cr.bottom - 3.0f),
+                                sorted ? t.accent : t.text_secondary, FontStyle::SmallBold, cols[cid].al);
+        } else {
+            renderer_.draw_text(lbl, make_rect(cr.left + 8.0f, cr.top + 10.0f, cr.right - 8.0f, cr.bottom - 4.0f),
+                                sorted ? t.accent : t.text_secondary, FontStyle::SmallBold, cols[cid].al);
+        }
+
+        const RectF vis_cr = make_rect(std::max(cr.left, hdr_clip.left), cr.top, std::min(cr.right, hdr_clip.right), cr.bottom);
+        if (vis_cr.width() > 6.0f) {
+            add_hit(vis_cr, HitColumnHeader, cid, static_cast<uint32_t>(s));
+        }
+        // Right edge of EVERY visible column independently resizes THAT column!
+        if (cr.right >= hdr_clip.left && cr.right <= hdr_clip.right + 4.0f) {
+            add_hit(make_rect(cr.right - 4.0f, hdr_clip.top, cr.right + 4.0f, hdr_clip.bottom), HitColDivider, cid, 0);
+        }
+        if (drag_kind_ == DragKind::ProcColReorder && drag_moved_ && drag_drop_slot_ == s) {
+            renderer_.fill_rect(make_rect(cx - 1.5f, hdr_clip.top + 2.0f, cx + 1.5f, hdr_clip.bottom - 2.0f), t.accent);
+        }
+        cx += cw;
+    }
+    renderer_.pop_clip();
+
+    list_viewport_ = make_rect(card.left + 1.0f, hdr_clip.bottom + 1.0f, card.right - kScrollbarThickness - 1.0f, card.bottom - hscroll_h - 1.0f);
+    const float view_h = std::max(1.0f, list_viewport_.height());
+    // Both Grouped and Flat modes use collapsible grouped_rows_ (Flat simply omits the 3 category headers!)
+    const size_t total_rows = grouped_rows_.size();
+    const uint64_t total_ram = std::max<uint64_t>(1, snapshot_.sys.mem_total_bytes);
+    const uint64_t total_disk = std::max<uint64_t>(1, snapshot_.sys.disk_read_bps + snapshot_.sys.disk_write_bps);
+    const uint64_t total_net = std::max<uint64_t>(1, snapshot_.sys.net_recv_bps + snapshot_.sys.net_send_bps);
+    const theme::Color zebra_bg = theme::blend_over(theme::with_alpha(t.surface_subtle, 0.30f), t.surface_card);
+
+    renderer_.push_clip(list_viewport_);
+    const size_t first_idx = static_cast<size_t>(std::max(0.0f, scroll_offset_ / kRowHeight));
+    const size_t end_idx = std::min(total_rows, first_idx + static_cast<size_t>(view_h / kRowHeight) + 2);
+    // Zero disk/MUI I/O on frame 1 so TTFP stays <35ms & UI thread never stalls >10ms; icons fill in smoothly at 4/frame (16ms ticks)!
+    int icon_probe_budget = first_paint_completed_ ? 4 : 0;
+    bool icon_more_pending = false;
+
+    for (size_t i = first_idx; i < end_idx; ++i) {
+        const float ry = list_viewport_.top + static_cast<float>(i) * kRowHeight - scroll_offset_;
+        const RectF row_r = make_rect(list_viewport_.left, ry, list_viewport_.right, ry + kRowHeight);
+        const auto& gr = grouped_rows_[i];
+
+        if (gr.kind == ProcRowKind::CategoryHeader) {
+            const int gidx = static_cast<int>(gr.category);
+            renderer_.fill_rect(row_r, t.surface_elevated);
+            renderer_.draw_line(row_r.left, row_r.bottom, row_r.right, row_r.bottom, t.border_subtle, 1.0f);
+            const RectF cat_chev = make_rect(row_r.left + 8.0f, ry + 4.0f, row_r.left + 30.0f, ry + kRowHeight - 4.0f);
+            renderer_.draw_chevron(cat_chev, !group_collapsed_[gidx], t.accent, 2.0f);
+            const wchar_t* gname = (gidx == 0) ? L(i18n::S::CatApps) : (gidx == 1 ? L(i18n::S::CatBackground) : L(i18n::S::CatWindows));
+            wchar_t hdr_txt[64];
+            ht::win::fmt_w(hdr_txt, 64, L"%ls (%u)", gname, gr.group_count);
+            renderer_.draw_text(hdr_txt, make_rect(row_r.left + 32.0f, ry, row_r.right - 12.0f, ry + kRowHeight),
+                                t.accent, FontStyle::BodyMedium);
+            add_hit(row_r, HitCategoryHeader, gidx);
+            continue;
+        }
+
+        const uint32_t rec_idx = gr.record_index;
+        const bool is_group_parent = (gr.kind == ProcRowKind::GroupParent);
+        const bool is_expanded = gr.expanded;
+        const uint32_t child_cnt = gr.group_count;
+        const uint16_t depth = gr.depth;
+        const float disp_cpu = gr.agg_cpu;
+        const float disp_gpu = gr.agg_gpu;
+        const uint64_t disp_mem = gr.agg_mem;
+        const uint64_t io_bps = gr.agg_disk_bps;
+        const uint64_t disp_net = gr.agg_net_bps;
+        const uint32_t disp_threads = gr.agg_threads;
+        const std::string& title_hint = gr.display_title;
+
+        if (rec_idx >= snapshot_.processes.size()) continue;
+        const auto& p = snapshot_.processes[rec_idx];
+
+        const bool is_sel = (p.pid == selected_pid_);
+        theme::Color row_bg = t.surface_card;
+        if (is_sel) {
+            row_bg = theme::blend_over(t.surface_selected, t.surface_card);
+            renderer_.fill_rect(row_r, row_bg);
+            renderer_.fill_rect(make_rect(row_r.left, row_r.top + 3.0f, row_r.left + 3.0f, row_r.bottom - 3.0f), t.accent);
+        } else if (static_cast<int>(i) == hovered_row_) {
+            row_bg = theme::blend_over(t.surface_hover, t.surface_card);
+            renderer_.fill_rect(row_r, row_bg);
+        } else if (i % 2 == 1) {
+            row_bg = zebra_bg;
+            renderer_.fill_rect(row_r, row_bg);
+        }
+
+        if (!is_sel) {
+            if (proc_col_vis_[2]) {
+                const theme::Color hcol = win11_cell_heat(disp_cpu / 25.0f, t);
+                if (hcol.a > 0.01f) renderer_.fill_rect(make_rect(col_left[2] + 1, ry + 1, col_right[2] - 1, ry + kRowHeight - 1), theme::blend_over(hcol, row_bg));
+            }
+            if (proc_col_vis_[3]) {
+                const theme::Color hcol = win11_cell_heat(static_cast<float>(disp_mem) / static_cast<float>(total_ram) * 6.0f, t);
+                if (hcol.a > 0.01f) renderer_.fill_rect(make_rect(col_left[3] + 1, ry + 1, col_right[3] - 1, ry + kRowHeight - 1), theme::blend_over(hcol, row_bg));
+            }
+            if (proc_col_vis_[4] && io_bps > 100ULL * 1024ULL) {
+                const theme::Color hcol = win11_cell_heat(static_cast<float>(io_bps) / (15.0f * 1024.0f * 1024.0f), t);
+                if (hcol.a > 0.01f) renderer_.fill_rect(make_rect(col_left[4] + 1, ry + 1, col_right[4] - 1, ry + kRowHeight - 1), theme::blend_over(hcol, row_bg));
+            }
+            if (proc_col_vis_[5] && disp_net >= 16ULL * 1024ULL) {
+                const theme::Color hcol = win11_cell_heat(static_cast<float>(disp_net) / (5.0f * 1024.0f * 1024.0f), t);
+                if (hcol.a > 0.01f) renderer_.fill_rect(make_rect(col_left[5] + 1, ry + 1, col_right[5] - 1, ry + kRowHeight - 1), theme::blend_over(hcol, row_bg));
+            }
+            if (proc_col_vis_[6] && disp_gpu >= 0.5f) {
+                const theme::Color hcol = win11_cell_heat(disp_gpu / 30.0f, t);
+                if (hcol.a > 0.01f) renderer_.fill_rect(make_rect(col_left[6] + 1, ry + 1, col_right[6] - 1, ry + kRowHeight - 1), theme::blend_over(hcol, row_bg));
+            }
+        }
+
+        add_hit(row_r, HitProcessRow, static_cast<int>(i), p.pid);
+
+        // Col 0: Enlarged Crisp Vector Chevron + Native 16x16 App Icon + Friendly Display Name FIRST!
+        float nx = col_left[0] + (depth > 0 ? 34.0f : 6.0f);
+        if (is_group_parent) {
+            const RectF chev = make_rect(nx, ry + 4.0f, nx + 22.0f, ry + kRowHeight - 4.0f);
+            const bool chev_hov = point_in_rect(hover_x_, hover_y_, chev);
+            if (chev_hov) {
+                renderer_.fill_rounded_rect(chev, 5.0f, theme::blend_over(t.surface_hover, row_bg));
+            }
+            renderer_.draw_chevron(chev, is_expanded, chev_hov ? t.accent : t.text_primary, 2.0f);
+            add_hit(chev, HitProcGroupChevron, static_cast<int>(i), p.pid);
+            nx += 24.0f;
+        } else if (depth == 0) {
+            nx += 24.0f;
+        }
+
+        std::string raw_exe(p.name, p.name_len);
+        std::string exe_key = to_lower_ascii(raw_exe);
+        std::string win_title = title_hint;
+        if (win_title.empty() && depth > 0) {
+            const auto& meta = meta_cache_.get_or_probe(p, false);
+            if (!meta.window_title.empty()) win_title = meta.window_title;
+        }
+
+        HICON row_icon = nullptr;
+        std::string friendly;
+        resolve_row_identity(exe_key, p.pid, raw_exe, win_title, (!is_group_parent && !win_title.empty()),
+                             icon_probe_budget, icon_more_pending, row_icon, friendly);
+
+        const float icy = ry + (kRowHeight - 16.0f) * 0.5f;
+        const RectF ic_r = make_rect(nx, icy, nx + 16.0f, icy + 16.0f);
+        if (row_icon) {
+            renderer_.draw_hicon(row_icon, ic_r);
+        } else {
+            const auto cat = gr.category;
+            const auto fb_ic = (cat == core::ProcessCategory::App)
+                                   ? theme::lucide::IconId::Layers
+                                   : (cat == core::ProcessCategory::Windows ? theme::lucide::IconId::Cpu : theme::lucide::IconId::Cog);
+            renderer_.draw_icon(fb_ic, make_rect(nx + 1.0f, icy + 1.0f, nx + 15.0f, icy + 15.0f),
+                                cat == core::ProcessCategory::App ? t.accent : t.text_muted, 1.55f);
+        }
+        nx += 22.0f;
+
+        if (is_group_parent) {
+            friendly += " (" + std::to_string(child_cnt) + ")";
+        }
+        renderer_.draw_text_utf8(friendly, make_rect(nx, ry, col_right[0] - 6.0f, ry + kRowHeight),
+                                 depth > 0 ? t.text_secondary : t.text_primary,
+                                 (is_sel || is_group_parent) ? FontStyle::BodyMedium : FontStyle::Body);
+
+        // Col 1: Status
+        if (proc_col_vis_[1]) {
+            if (p.status == core::ProcessStatus::Efficiency) {
+                const RectF pr = make_rect(col_left[1] + 5.0f, ry + 5.0f, col_right[1] - 5.0f, ry + kRowHeight - 5.0f);
+                renderer_.fill_rounded_rect(pr, 9.0f, theme::with_alpha(t.ok, 0.16f));
+                renderer_.draw_icon(theme::lucide::IconId::Leaf, make_rect(pr.left + 4.0f, pr.top + 4.0f, pr.left + 16.0f, pr.top + 16.0f), t.ok, 1.6f);
+                renderer_.draw_text(L(i18n::S::StatusEfficiency), make_rect(pr.left + 16.0f, pr.top, pr.right - 2.0f, pr.bottom), t.ok, FontStyle::SmallBold, TextAlign::Center);
+            } else if (p.status == core::ProcessStatus::Suspended) {
+                renderer_.draw_pill(make_rect(col_left[1] + 5.0f, ry + 5.0f, col_right[1] - 5.0f, ry + kRowHeight - 5.0f),
+                                    L(i18n::S::StatusSuspended), theme::with_alpha(t.suspended, 0.18f), t.suspended, FontStyle::SmallBold);
+            } else if (p.status == core::ProcessStatus::HighUsage) {
+                renderer_.draw_pill(make_rect(col_left[1] + 5.0f, ry + 5.0f, col_right[1] - 5.0f, ry + kRowHeight - 5.0f),
+                                    L(i18n::S::StatusHighUsage), theme::with_alpha(t.danger, 0.18f), t.danger, FontStyle::SmallBold);
+            } else if (p.status == core::ProcessStatus::System) {
+                renderer_.draw_pill(make_rect(col_left[1] + 5.0f, ry + 5.0f, col_right[1] - 5.0f, ry + kRowHeight - 5.0f),
+                                    L(i18n::S::StatusSystem), theme::with_alpha(t.text_muted, 0.16f), t.text_muted, FontStyle::SmallBold);
+            }
+        }
+
+        char cell[48];
+        if (proc_col_vis_[2]) {
+            ht::win::fmt_a(cell, sizeof(cell), "%.1f%%", disp_cpu);
+            renderer_.draw_text_utf8(cell, make_rect(col_left[2] + 4.0f, ry, col_right[2] - 8.0f, ry + kRowHeight),
+                                     disp_cpu >= 0.1f ? t.text_primary : t.text_muted, FontStyle::Mono, TextAlign::Right);
+        }
+        if (proc_col_vis_[3]) {
+            if (mem_as_percent_) {
+                ht::win::fmt_a(cell, sizeof(cell), "%.1f%%", static_cast<double>(disp_mem) * 100.0 / static_cast<double>(total_ram));
+            } else {
+                core::ProcessModel::format_bytes(disp_mem, cell, sizeof(cell));
+            }
+            renderer_.draw_text_utf8(cell, make_rect(col_left[3] + 4.0f, ry, col_right[3] - 8.0f, ry + kRowHeight),
+                                     t.text_primary, FontStyle::Mono, TextAlign::Right);
+        }
+        if (proc_col_vis_[4]) {
+            if (disk_as_percent_) {
+                const double dp = io_bps > 0 ? std::min(100.0, static_cast<double>(io_bps) * 100.0 / static_cast<double>(total_disk)) : 0.0;
+                ht::win::fmt_a(cell, sizeof(cell), "%.1f%%", dp);
+                renderer_.draw_text_utf8(cell, make_rect(col_left[4] + 4.0f, ry, col_right[4] - 8.0f, ry + kRowHeight),
+                                         io_bps > 0 ? t.text_primary : t.text_muted, FontStyle::MonoSmall, TextAlign::Right);
+            } else if (io_bps > 0) {
+                core::ProcessModel::format_rate(io_bps, cell, sizeof(cell));
+                renderer_.draw_text_utf8(cell, make_rect(col_left[4] + 4.0f, ry, col_right[4] - 8.0f, ry + kRowHeight),
+                                         t.text_primary, FontStyle::MonoSmall, TextAlign::Right);
+            } else {
+                renderer_.draw_text(L"0 MB/s", make_rect(col_left[4] + 4.0f, ry, col_right[4] - 8.0f, ry + kRowHeight),
+                                    t.text_muted, FontStyle::MonoSmall, TextAlign::Right);
+            }
+        }
+        if (proc_col_vis_[5]) {
+            if (net_as_percent_) {
+                const double np = disp_net > 0 ? std::min(100.0, static_cast<double>(disp_net) * 100.0 / static_cast<double>(total_net)) : 0.0;
+                ht::win::fmt_a(cell, sizeof(cell), "%.1f%%", np);
+                renderer_.draw_text_utf8(cell, make_rect(col_left[5] + 4.0f, ry, col_right[5] - 8.0f, ry + kRowHeight),
+                                         disp_net > 0 ? t.net_color : t.text_muted, FontStyle::MonoSmall, TextAlign::Right);
+            } else if (disp_net > 0) {
+                format_mbps(disp_net, cell, sizeof(cell));
+                renderer_.draw_text_utf8(cell, make_rect(col_left[5] + 4.0f, ry, col_right[5] - 8.0f, ry + kRowHeight),
+                                         t.net_color, FontStyle::MonoSmall, TextAlign::Right);
+            } else {
+                renderer_.draw_text(L"0 Mbps", make_rect(col_left[5] + 4.0f, ry, col_right[5] - 8.0f, ry + kRowHeight),
+                                    t.text_muted, FontStyle::MonoSmall, TextAlign::Right);
+            }
+        }
+        if (proc_col_vis_[6]) {
+            ht::win::fmt_a(cell, sizeof(cell), "%.1f%%", disp_gpu);
+            renderer_.draw_text_utf8(cell, make_rect(col_left[6] + 4.0f, ry, col_right[6] - 8.0f, ry + kRowHeight),
+                                     disp_gpu >= 0.1f ? t.gpu_color : t.text_muted, FontStyle::Mono, TextAlign::Right);
+        }
+        if (proc_col_vis_[7]) {
+            ht::win::fmt_a(cell, sizeof(cell), "%u", p.pid);
+            renderer_.draw_text_utf8(cell, make_rect(col_left[7] + 4.0f, ry, col_right[7] - 8.0f, ry + kRowHeight),
+                                     t.text_muted, FontStyle::MonoSmall, TextAlign::Right);
+        }
+        if (proc_col_vis_[8]) {
+            ht::win::fmt_a(cell, sizeof(cell), "%u", disp_threads);
+            renderer_.draw_text_utf8(cell, make_rect(col_left[8] + 4.0f, ry, col_right[8] - 8.0f, ry + kRowHeight),
+                                     t.text_secondary, FontStyle::MonoSmall, TextAlign::Right);
+        }
+    }
+    renderer_.pop_clip();
+    if (icon_more_pending) schedule_icon_probe_followup();
+
+    draw_vertical_scrollbar(t, make_rect(card.right - kScrollbarThickness, list_viewport_.top, card.right - 1.0f, list_viewport_.bottom),
+                            static_cast<float>(total_rows) * kRowHeight, view_h);
+    if (need_hscroll) {
+        draw_horizontal_scrollbar(t, make_rect(card.left + 1.0f, card.bottom - kScrollbarThickness, card.right - kScrollbarThickness, card.bottom - 1.0f),
+                                  total_cols_w, view_w);
+    }
+
+    if (has_sel) {
+        const RectF fb = make_rect(area.left, card.bottom + 6.0f, area.right, area.bottom);
+        renderer_.draw_card(fb, t, 6.0f, true);
+        char info[380];
+        ht::win::fmt_a(info, sizeof(info), "PID %u  |  发布者: %s  |  描述: %s  |  优先级: %s  |  路径: %s",
+                      selected_pid_,
+                      selected_details_.company_name.empty() ? "—" : selected_details_.company_name.c_str(),
+                      selected_details_.file_description.empty() ? "—" : selected_details_.file_description.c_str(),
+                      core::priority_to_string(selected_details_.priority),
+                      selected_details_.full_path.empty() ? "受保护系统进程" : selected_details_.full_path.c_str());
+        renderer_.draw_text_utf8(info, make_rect(fb.left + 12.0f, fb.top, fb.right - 12.0f, fb.bottom),
+                                 t.text_secondary, FontStyle::Small);
+    }
+}
+
+// =================================================================================================
+// PAGE 2: PERFORMANCE (3-Line Cards + Zero-Void Detail Pane + GPU Engine Dropdowns)
+// =================================================================================================
+void AppWindow::draw_perf_left_cards(const theme::SemanticTheme& t, RectF left_pane) {
+    const int card_count = 4 + (hw_specs_.gpu.available ? 1 : 0) + (hw_specs_.npu.available ? 1 : 0);
+    const float gap = std::clamp(left_pane.height() * 0.009f, 4.0f, 7.0f);
+    const float card_h = std::clamp((left_pane.height() - gap * static_cast<float>(std::max(1, card_count - 1))) /
+                                        static_cast<float>(std::max(1, card_count)),
+                                    56.0f, 72.0f);
+    const float mg_w = std::clamp(left_pane.width() * 0.21f, 38.0f, 54.0f);
+    const float mg_pad_y = std::clamp(card_h * 0.13f, 7.0f, 10.0f);
+    float y = left_pane.top;
+
+    auto draw_res_card = [&](PerfResource id, const wchar_t* line1_type, const char* line2_model, const char* line3_metric,
+                             const core::RingBuffer<float, core::kHistoryCapacity>& hist, float max_v, theme::Color col) {
+        if (y + card_h > left_pane.bottom + 4.0f) return;
+        const RectF r = make_rect(left_pane.left, y, left_pane.right, y + card_h);
+        const bool active = (perf_res_ == id);
+        const bool hov = point_in_rect(hover_x_, hover_y_, r);
+        const bool prs = is_pressed(HitPerfSelect, static_cast<int>(id));
+
+        const theme::Color sel_bg = theme::blend_over(t.surface_selected, t.surface_card);
+        const theme::Color hov_bg = theme::blend_over(t.surface_hover, t.surface_card);
+        const theme::Color prs_bg = theme::blend_over(theme::with_alpha(col, 0.12f), t.surface_card);
+        const theme::Color card_bg = prs ? prs_bg : (active ? sel_bg : (hov ? hov_bg : t.surface_card));
+
+        renderer_.fill_rounded_rect(r, 8.0f, card_bg);
+        renderer_.stroke_rounded_rect(r, 8.0f, (active || prs) ? col : (hov ? theme::blend_over(theme::with_alpha(col, 0.42f), t.border_subtle) : t.border_subtle), (active || prs) ? 1.35f : 1.0f);
+        if (active) {
+            renderer_.fill_rounded_rect(make_rect(r.left + 2.0f, r.top + 10.0f, r.left + 5.2f, r.bottom - 10.0f), 2.0f, col);
+        }
+
+        const RectF mg = make_rect(r.left + 9.0f, r.top + mg_pad_y, r.left + 9.0f + mg_w, r.bottom - mg_pad_y);
+        renderer_.draw_sparkline(mg, hist, max_v, col);
+
+        const float tx = mg.right + 7.0f;
+        const float tr = r.right - 6.0f;
+        const float l1_h = card_h * 0.31f;
+        const float l2_h = card_h * 0.28f;
+        renderer_.draw_text(line1_type, make_rect(tx, r.top + 4.0f, tr, r.top + 4.0f + l1_h), t.text_primary, FontStyle::BodyMedium);
+        renderer_.draw_text_utf8(line2_model, make_rect(tx, r.top + 4.0f + l1_h, tr, r.top + 4.0f + l1_h + l2_h), t.text_secondary, FontStyle::Small);
+        renderer_.draw_text_utf8(line3_metric, make_rect(tx, r.top + 4.0f + l1_h + l2_h, tr, r.bottom - 3.0f), t.text_muted, FontStyle::MonoSmall);
+
+        add_hit(r, HitPerfSelect, static_cast<int>(id));
+        y += card_h + gap;
+    };
+
+    char m2[96], m3[96];
+
+    ht::win::fmt_a(m3, sizeof(m3), "%.0f%%  %.2f GHz", snapshot_.sys.total_cpu_percent,
+                  static_cast<double>(hw_specs_.cpu.current_mhz) / 1000.0);
+    draw_res_card(PerfResource::Cpu, L"CPU",
+                  hw_specs_.cpu.short_name.empty() ? hw_specs_.cpu.brand_name.c_str() : hw_specs_.cpu.short_name.c_str(),
+                  m3, snapshot_.cpu_history, 100.0f, t.cpu_color);
+
+    const double u_gb = static_cast<double>(snapshot_.sys.mem_used_bytes) / (1024.0 * 1024.0 * 1024.0);
+    const double t_gb = std::max(0.1, static_cast<double>(snapshot_.sys.mem_total_bytes) / (1024.0 * 1024.0 * 1024.0));
+    if (hw_specs_.ram_hw.speed_mts > 0) {
+        ht::win::fmt_a(m2, sizeof(m2), "%s · %u MT/s",
+                      hw_specs_.ram_hw.mem_type.empty() ? "内存" : hw_specs_.ram_hw.mem_type.c_str(),
+                      hw_specs_.ram_hw.speed_mts);
+    } else {
+        ht::win::fmt_a(m2, sizeof(m2), "%s", hw_specs_.ram_hw.mem_type.empty() ? "物理内存" : hw_specs_.ram_hw.mem_type.c_str());
+    }
+    ht::win::fmt_a(m3, sizeof(m3), "%.1f/%.1f GB (%.0f%%)", u_gb, t_gb, snapshot_.sys.mem_load_percent);
+    draw_res_card(PerfResource::Memory, L(i18n::S::PerfMemory), m2, m3, snapshot_.mem_history, 100.0f, t.mem_color);
+
+    char rb[24], wb[24];
+    core::ProcessModel::format_rate(snapshot_.sys.disk_read_bps, rb, sizeof(rb));
+    core::ProcessModel::format_rate(snapshot_.sys.disk_write_bps, wb, sizeof(wb));
+    ht::win::fmt_a(m3, sizeof(m3), "%.0f%%  %s/%s", hw_specs_.disk_hw.active_percent, rb, wb);
+    draw_res_card(PerfResource::Disk, L(i18n::S::PerfDisk0),
+                  hw_specs_.disk_hw.media_type.empty() ? "SSD" : hw_specs_.disk_hw.media_type.c_str(),
+                  m3, hw_specs_.disk_active_history, 100.0f, t.disk_color);
+
+    const auto n_scale = auto_scale_net_bps(hw_specs_.net_rx_bps_history, hw_specs_.net_tx_bps_history);
+    char rx[24], tx[24];
+    format_mbps(snapshot_.sys.net_recv_bps, rx, sizeof(rx));
+    format_mbps(snapshot_.sys.net_send_bps, tx, sizeof(tx));
+    const char* net_line2 = (!hw_specs_.net.ssid.empty()) ? hw_specs_.net.ssid.c_str()
+                                                          : (hw_specs_.net.name.empty() ? "—" : hw_specs_.net.name.c_str());
+    ht::win::fmt_a(m3, sizeof(m3), "收 %s  发 %s", rx, tx);
+    draw_res_card(PerfResource::Network, hw_specs_.net.type_label == "Wi-Fi" ? L"WLAN" : L(i18n::S::PerfEthernet),
+                  net_line2, m3, hw_specs_.net_rx_bps_history, n_scale.ceiling, t.net_color);
+
+    if (hw_specs_.gpu.available) {
+        const auto& g = hw_specs_.gpu;
+        const double vram_gb = static_cast<double>(g.dedicated_used_bytes + g.shared_used_bytes) / (1024.0 * 1024.0 * 1024.0);
+        ht::win::fmt_a(m3, sizeof(m3), "%.0f%%  (显存 %.1f GB)", g.util_overall, vram_gb);
+        draw_res_card(PerfResource::Gpu0, L"GPU 0", g.name.c_str(), m3, g.util_history, 100.0f, t.gpu_color);
+    }
+
+    if (hw_specs_.npu.available) {
+        const auto& n = hw_specs_.npu;
+        const double sh_mb = static_cast<double>(n.shared_used_bytes) / (1024.0 * 1024.0);
+        if (sh_mb >= 1024.0) ht::win::fmt_a(m3, sizeof(m3), "%.0f%%  (%.1f GB)", n.util_percent, sh_mb / 1024.0);
+        else ht::win::fmt_a(m3, sizeof(m3), "%.0f%%  (%.0f MB)", n.util_percent, sh_mb);
+        draw_res_card(PerfResource::Npu0, L"NPU 0", n.name.c_str(), m3, n.util_history, 100.0f, t.npu_color);
+    }
+}
+
+void AppWindow::draw_performance_page(const theme::SemanticTheme& t, RectF area) {
+    const float lw = std::clamp(perf_left_width_, 182.0f, std::min(340.0f, area.width() * 0.37f));
+    const RectF left_pane = make_rect(area.left, area.top, area.left + lw, area.bottom);
+    const RectF right_pane = make_rect(left_pane.right + 10.0f, area.top, area.right, area.bottom);
+
+    draw_perf_left_cards(t, left_pane);
+    add_hit(make_rect(left_pane.right + 1.0f, area.top, right_pane.left - 1.0f, area.bottom), HitPerfSplitter);
+
+    renderer_.draw_card(right_pane, t, 10.0f);
+    add_hit(right_pane, HitPerfPaneArea);
+
+    const float pad_x = std::clamp(right_pane.width() * 0.024f, 10.0f, 18.0f);
+    const float pad_y = std::clamp(right_pane.height() * 0.018f, 8.0f, 12.0f);
+    const RectF inner = make_rect(right_pane.left + pad_x, right_pane.top + pad_y, right_pane.right - pad_x, right_pane.bottom - pad_y);
+    switch (perf_res_) {
+        case PerfResource::Cpu: draw_perf_cpu(t, inner, false); break;
+        case PerfResource::Memory: draw_perf_memory(t, inner, false); break;
+        case PerfResource::Disk: draw_perf_disk(t, inner, false); break;
+        case PerfResource::Network: draw_perf_network(t, inner, false); break;
+        case PerfResource::Gpu0: draw_perf_gpu(t, inner, false); break;
+        case PerfResource::Npu0: draw_perf_npu(t, inner, false); break;
+    }
+}
+
+void AppWindow::draw_perf_cpu(const theme::SemanticTheme& t, RectF pane, bool compact_graph_only) {
+    char sub[64];
+    ht::win::fmt_a(sub, sizeof(sub), "%.1f%%  %.2f GHz", snapshot_.sys.total_cpu_percent,
+                  static_cast<double>(hw_specs_.cpu.current_mhz) / 1000.0);
+    renderer_.draw_text(L"CPU", make_rect(pane.left, pane.top, pane.left + 64.0f, pane.top + 26.0f),
+                        t.text_primary, compact_graph_only ? FontStyle::Heading : FontStyle::Title);
+    if (compact_graph_only) {
+        renderer_.draw_text_utf8(sub, make_rect(pane.left + 64.0f, pane.top + 2.0f, pane.right, pane.top + 24.0f),
+                                 t.cpu_color, FontStyle::Heading, TextAlign::Right);
+    } else {
+        const wchar_t* tog_lbl = cpu_logical_grid_ ? L(i18n::S::PerfToggleOverall) : L(i18n::S::PerfToggleLogical);
+        const float tog_w = measure_button_w(theme::lucide::IconId::Count, tog_lbl, 110.0f);
+        renderer_.draw_text_utf8(hw_specs_.cpu.brand_name, make_rect(pane.left + 68.0f, pane.top + 4.0f, pane.right - tog_w - 10.0f, pane.top + 26.0f),
+                                 t.text_secondary, FontStyle::Heading, TextAlign::Right);
+        const RectF tog = make_rect(pane.right - tog_w, pane.top + 1.0f, pane.right, pane.top + 27.0f);
+        draw_action_button(t, tog, theme::lucide::IconId::Count, tog_lbl, t.accent, HitCpuGraphToggle, true, 0, cpu_logical_grid_);
+    }
+
+    const float bot_y = compact_graph_only ? pane.bottom : std::max(pane.top + 180.0f, pane.bottom - 166.0f);
+    const RectF chart_r = make_rect(pane.left, pane.top + 30.0f, pane.right, compact_graph_only ? pane.bottom : (bot_y - 10.0f));
+
+    const float tick_sec = std::max(0.25f, static_cast<float>(refresh_ms_.load(std::memory_order_relaxed)) / 1000.0f);
+    if (!cpu_logical_grid_) {
+        Renderer::ChartHoverSpec hv{hover_x_, hover_y_, tick_sec, Renderer::ChartValueUnit::Percent, 1.0f, L(i18n::S::PerfUtilization), L(i18n::S::PerfKernelTime)};
+        renderer_.draw_text(L"% 利用率 (实线: 总计 · 虚线: 内核时间)",
+                            make_rect(chart_r.left, chart_r.top, chart_r.right - 46.0f, chart_r.top + 16.0f), t.text_muted, FontStyle::Small);
+        renderer_.draw_area_chart(chart_r, snapshot_.cpu_history, &snapshot_.kernel_history, 100.0f,
+                                  t.cpu_color, t.cpu_kernel_color, t, true, L"100%", true, &hv);
+    } else {
+        const uint32_t cores = std::min<uint32_t>(snapshot_.sys.logical_cores, static_cast<uint32_t>(core::HardwareSpecs::kTrackedCores));
+        const uint32_t cols = (cores <= 4) ? 2 : ((cores <= 16) ? 4 : 8);
+        const uint32_t rows = (cores + cols - 1) / cols;
+        const float gap = 6.0f;
+        const float cw = (chart_r.width() - gap * static_cast<float>(cols - 1)) / static_cast<float>(cols);
+        const float ch = (chart_r.height() - gap * static_cast<float>(rows - 1)) / static_cast<float>(rows);
+        Renderer::ChartHoverSpec hv{hover_x_, hover_y_, tick_sec, Renderer::ChartValueUnit::Percent, 1.0f, nullptr, nullptr};
+        for (uint32_t c = 0; c < cores; ++c) {
+            const float x0 = chart_r.left + static_cast<float>(c % cols) * (cw + gap);
+            const float y0 = chart_r.top + static_cast<float>(c / cols) * (ch + gap);
+            const RectF cell = make_rect(x0, y0, x0 + cw, y0 + ch);
+            renderer_.draw_mini_core_graph(cell, hw_specs_.core_histories[c], t.cpu_color, t, &hv);
+            char lbl[24];
+            ht::win::fmt_a(lbl, sizeof(lbl), "CPU %u  %.0f%%", c, snapshot_.sys.core_cpu_percent[c]);
+            renderer_.draw_text_utf8(lbl, make_rect(cell.left + 6.0f, cell.top + 3.0f, cell.right - 6.0f, cell.top + 17.0f),
+                                     t.text_secondary, FontStyle::MonoSmall);
+        }
+    }
+
+    if (compact_graph_only) return;
+
+    const float split_x = pane.left + pane.width() * 0.56f;
+    const float col_step = (split_x - pane.left - 10.0f) / 3.0f;
+    const float row_step = std::clamp((pane.bottom - bot_y) / 3.0f, 44.0f, 54.0f);
+    const FontStyle mfont = (col_step < 110.0f) ? FontStyle::HeroCompact : FontStyle::HeroMetric;
+    auto draw_metric = [&](float mx, float my, const wchar_t* label, const char* val, theme::Color col) {
+        renderer_.draw_text(label, make_rect(mx, my, mx + col_step - 4.0f, my + 15.0f), t.text_muted, FontStyle::Small);
+        renderer_.draw_text_utf8(val, make_rect(mx, my + 15.0f, mx + col_step - 4.0f, my + 40.0f), col, mfont);
+    };
+
+    char b[48];
+    ht::win::fmt_a(b, sizeof(b), "%.1f%%", snapshot_.sys.total_cpu_percent); draw_metric(pane.left, bot_y, L(i18n::S::PerfUtilization), b, t.cpu_color);
+    ht::win::fmt_a(b, sizeof(b), "%.2f GHz", static_cast<double>(hw_specs_.cpu.current_mhz) / 1000.0); draw_metric(pane.left + col_step, bot_y, L(i18n::S::PerfSpeed), b, t.text_primary);
+    ht::win::fmt_a(b, sizeof(b), "%.1f%%", snapshot_.sys.kernel_cpu_percent); draw_metric(pane.left + col_step * 2.0f, bot_y, L(i18n::S::PerfKernelTime), b, t.cpu_kernel_color);
+    ht::win::fmt_a(b, sizeof(b), "%u", snapshot_.sys.process_count); draw_metric(pane.left, bot_y + row_step, L(i18n::S::PerfProcesses), b, t.text_primary);
+    ht::win::fmt_a(b, sizeof(b), "%u", snapshot_.sys.thread_count); draw_metric(pane.left + col_step, bot_y + row_step, L(i18n::S::PerfThreads), b, t.text_primary);
+    ht::win::fmt_a(b, sizeof(b), "%u", snapshot_.sys.handle_count); draw_metric(pane.left + col_step * 2.0f, bot_y + row_step, L(i18n::S::PerfHandles), b, t.text_primary);
+    core::ProcessModel::format_uptime(snapshot_.sys.uptime_seconds, b, sizeof(b));
+    renderer_.draw_text(L(i18n::S::PerfUptime), make_rect(pane.left, bot_y + row_step * 2.0f, pane.left + 160.0f, bot_y + row_step * 2.0f + 15.0f), t.text_muted, FontStyle::Small);
+    renderer_.draw_text_utf8(b, make_rect(pane.left, bot_y + row_step * 2.0f + 15.0f, split_x - 12.0f, bot_y + row_step * 2.0f + 40.0f), t.text_primary, mfont);
+
+    renderer_.draw_line(split_x - 8.0f, bot_y, split_x - 8.0f, pane.bottom, t.border_subtle, 1.0f);
+    const float spec_x = split_x + 4.0f;
+    const float spec_w = std::max(100.0f, pane.right - spec_x);
+    const float spec_step = std::clamp((pane.bottom - bot_y) / 8.0f, 17.5f, 20.5f);
+    float sy = bot_y;
+    auto draw_spec = [&](const wchar_t* k, const char* v) {
+        if (sy + 17.0f > pane.bottom + 2.0f) return;
+        renderer_.draw_text(k, make_rect(spec_x, sy, spec_x + spec_w * 0.56f, sy + 17.0f), t.text_muted, FontStyle::Small);
+        renderer_.draw_text_utf8(v, make_rect(spec_x + spec_w * 0.36f, sy, pane.right, sy + 17.0f), t.text_primary, FontStyle::MonoSmall, TextAlign::Right);
+        sy += spec_step;
+    };
+    ht::win::fmt_a(b, sizeof(b), "%.2f GHz", static_cast<double>(hw_specs_.cpu.base_mhz) / 1000.0); draw_spec(L(i18n::S::PerfBaseSpeed), b);
+    ht::win::fmt_a(b, sizeof(b), "%u", hw_specs_.cpu.sockets); draw_spec(L(i18n::S::PerfSockets), b);
+    ht::win::fmt_a(b, sizeof(b), "%u", hw_specs_.cpu.physical_cores); draw_spec(L(i18n::S::PerfCores), b);
+    ht::win::fmt_a(b, sizeof(b), "%u", hw_specs_.cpu.logical_cores); draw_spec(L(i18n::S::PerfLogicalProcs), b);
+    draw_spec(L(i18n::S::PerfVirtualization), hw_specs_.cpu.virtualization_enabled ? "Enabled" : "Disabled");
+    format_cache_kb(hw_specs_.cpu.l1_cache_bytes, b, sizeof(b)); draw_spec(L"L1 缓存:", b);
+    format_cache_kb(hw_specs_.cpu.l2_cache_bytes, b, sizeof(b)); draw_spec(L"L2 缓存:", b);
+    format_cache_kb(hw_specs_.cpu.l3_cache_bytes, b, sizeof(b)); draw_spec(L"L3 缓存:", b);
+}
+
+void AppWindow::draw_perf_memory(const theme::SemanticTheme& t, RectF pane, bool compact_graph_only) {
+    renderer_.draw_text(L(i18n::S::PerfMemory), make_rect(pane.left, pane.top, pane.left + 110.0f, pane.top + 26.0f),
+                        t.text_primary, compact_graph_only ? FontStyle::Heading : FontStyle::Title);
+    char hdr_r[96];
+    if (compact_graph_only) {
+        ht::win::fmt_a(hdr_r, sizeof(hdr_r), "%.1f / %.1f GB (%.0f%%)",
+                      static_cast<double>(snapshot_.sys.mem_used_bytes) / (1024.0 * 1024.0 * 1024.0),
+                      static_cast<double>(snapshot_.sys.mem_total_bytes) / (1024.0 * 1024.0 * 1024.0),
+                      snapshot_.sys.mem_load_percent);
+    } else {
+        ht::win::fmt_a(hdr_r, sizeof(hdr_r), "%.1f GB %s",
+                      static_cast<double>(hw_specs_.installed_ram_bytes) / (1024.0 * 1024.0 * 1024.0),
+                      hw_specs_.ram_hw.mem_type.empty() ? "物理内存" : hw_specs_.ram_hw.mem_type.c_str());
+    }
+    renderer_.draw_text_utf8(hdr_r, make_rect(pane.left + 84.0f, pane.top + 2.0f, pane.right, pane.top + 26.0f),
+                             compact_graph_only ? t.mem_color : t.text_secondary, FontStyle::Heading, TextAlign::Right);
+
+    const float bot_y = compact_graph_only ? pane.bottom : std::max(pane.top + 220.0f, pane.bottom - 162.0f);
+    const float comp_top = bot_y - 46.0f;
+    const RectF chart_r = make_rect(pane.left, pane.top + 30.0f, pane.right, compact_graph_only ? pane.bottom : (comp_top - 8.0f));
+
+    const float tick_sec = std::max(0.25f, static_cast<float>(refresh_ms_.load(std::memory_order_relaxed)) / 1000.0f);
+    const float tot_gb = static_cast<float>(static_cast<double>(snapshot_.sys.mem_total_bytes) / (1024.0 * 1024.0 * 1024.0));
+    Renderer::ChartHoverSpec mem_hv{hover_x_, hover_y_, tick_sec, Renderer::ChartValueUnit::MemoryGb, tot_gb, L(i18n::S::PerfMemInUse), nullptr};
+    wchar_t max_ram_lbl[32];
+    ht::win::fmt_w(max_ram_lbl, 32, L"%.1f GB", static_cast<double>(tot_gb));
+    renderer_.draw_text(L"内存使用量", make_rect(chart_r.left, chart_r.top, chart_r.left + 160.0f, chart_r.top + 16.0f), t.text_muted, FontStyle::Small);
+    renderer_.draw_area_chart(chart_r, snapshot_.mem_history, nullptr, 100.0f, t.mem_color, t.mem_color, t, true, max_ram_lbl, true, &mem_hv);
+
+    if (compact_graph_only) return;
+
+    renderer_.draw_text(L"内存组合 (使用中 · 系统缓存 · 可用)",
+                        make_rect(pane.left, comp_top, pane.right, comp_top + 16.0f), t.text_muted, FontStyle::Small);
+    const RectF bar = make_rect(pane.left, comp_top + 18.0f, pane.right, comp_top + 36.0f);
+    const float bw = bar.width();
+    const double tot = std::max<double>(1.0, static_cast<double>(snapshot_.sys.mem_total_bytes));
+    const float r_used = static_cast<float>(std::clamp(snapshot_.sys.mem_used_bytes / tot, 0.0, 1.0));
+    const float r_cache = static_cast<float>(std::clamp(snapshot_.sys.mem_cached_bytes / tot, 0.0, 1.0 - r_used));
+    renderer_.fill_rounded_rect(bar, 4.0f, t.surface_subtle);
+    if (r_used > 0.005f) renderer_.fill_rounded_rect(make_rect(bar.left, bar.top, bar.left + bw * r_used, bar.bottom), 4.0f, t.mem_color);
+    if (r_cache > 0.005f) renderer_.fill_rect(make_rect(bar.left + bw * r_used, bar.top, bar.left + bw * (r_used + r_cache), bar.bottom), theme::with_alpha(t.accent, 0.65f));
+    renderer_.stroke_rounded_rect(bar, 4.0f, t.border_subtle, 1.0f);
+
+    const float split_x = pane.left + pane.width() * 0.57f;
+    const float left_area_w = split_x - pane.left - 8.0f;
+    const float col0_w = left_area_w * 0.56f;
+    const float col1_w = left_area_w - col0_w;
+    const float row_step = std::clamp((pane.bottom - bot_y) / 3.0f, 44.0f, 54.0f);
+    auto draw_m = [&](float mx, float my, float mw, const wchar_t* lbl, const char* v, theme::Color col, bool wide_val = false) {
+        FontStyle vf = FontStyle::HeroMetric;
+        if (wide_val && mw < 120.0f) vf = FontStyle::BodyMedium;
+        else if (mw < 125.0f || (wide_val && mw < 165.0f)) vf = FontStyle::HeroCompact;
+        renderer_.draw_text(lbl, make_rect(mx, my, mx + mw - 4.0f, my + 15.0f), t.text_muted, FontStyle::Small);
+        renderer_.draw_text_utf8(v, make_rect(mx, my + 15.0f, mx + mw - 2.0f, my + 40.0f), col, vf);
+    };
+
+    char b1[48], b2[48], b3[64];
+    core::ProcessModel::format_bytes(snapshot_.sys.mem_used_bytes, b1, sizeof(b1)); draw_m(pane.left, bot_y, col0_w, L(i18n::S::PerfMemInUse), b1, t.mem_color);
+    core::ProcessModel::format_bytes(snapshot_.sys.mem_available_bytes, b1, sizeof(b1)); draw_m(pane.left + col0_w, bot_y, col1_w, L(i18n::S::PerfMemAvailable), b1, t.text_primary);
+    if (snapshot_.sys.mem_commit_limit_bytes >= (1ULL << 30)) {
+        const double cu = static_cast<double>(snapshot_.sys.mem_commit_used_bytes) / (1024.0 * 1024.0 * 1024.0);
+        const double cl = static_cast<double>(snapshot_.sys.mem_commit_limit_bytes) / (1024.0 * 1024.0 * 1024.0);
+        ht::win::fmt_a(b3, sizeof(b3), "%.1f/%.1f GB", cu, cl);
+    } else {
+        core::ProcessModel::format_bytes(snapshot_.sys.mem_commit_used_bytes, b1, sizeof(b1));
+        core::ProcessModel::format_bytes(snapshot_.sys.mem_commit_limit_bytes, b2, sizeof(b2));
+        ht::win::fmt_a(b3, sizeof(b3), "%s/%s", b1, b2);
+    }
+    draw_m(pane.left, bot_y + row_step, col0_w, L(i18n::S::PerfMemCommitted), b3, t.text_primary, true);
+    core::ProcessModel::format_bytes(snapshot_.sys.mem_cached_bytes, b1, sizeof(b1)); draw_m(pane.left + col0_w, bot_y + row_step, col1_w, L(i18n::S::PerfMemCached), b1, t.accent);
+    core::ProcessModel::format_bytes(snapshot_.sys.mem_paged_pool_bytes, b1, sizeof(b1)); draw_m(pane.left, bot_y + row_step * 2.0f, col0_w, L(i18n::S::PerfMemPagedPool), b1, t.text_secondary);
+    core::ProcessModel::format_bytes(snapshot_.sys.mem_nonpaged_pool_bytes, b1, sizeof(b1)); draw_m(pane.left + col0_w, bot_y + row_step * 2.0f, col1_w, L(i18n::S::PerfMemNonPagedPool), b1, t.text_secondary);
+
+    renderer_.draw_line(split_x - 8.0f, bot_y, split_x - 8.0f, pane.bottom, t.border_subtle, 1.0f);
+    const float spec_x = split_x + 4.0f;
+    const float spec_w = std::max(100.0f, pane.right - spec_x);
+    const float spec_step = std::clamp((pane.bottom - bot_y) / 6.0f, 19.0f, 23.0f);
+    float sy = bot_y;
+    auto spec = [&](const wchar_t* k, const char* v) {
+        if (sy + 18.0f > pane.bottom + 2.0f) return;
+        renderer_.draw_text(k, make_rect(spec_x, sy, spec_x + spec_w * 0.62f, sy + 18.0f), t.text_muted, FontStyle::Small);
+        renderer_.draw_text_utf8(v, make_rect(spec_x + spec_w * 0.34f, sy, pane.right, sy + 18.0f), t.text_primary, FontStyle::MonoSmall, TextAlign::Right);
+        sy += spec_step;
+    };
+    if (hw_specs_.ram_hw.speed_mts > 0) {
+        ht::win::fmt_a(b1, sizeof(b1), "%u MT/s", hw_specs_.ram_hw.speed_mts);
+        spec(L(i18n::S::PerfMemSpeed), b1);
+    }
+    if (hw_specs_.ram_hw.slots_total > 0) {
+        ht::win::fmt_a(b1, sizeof(b1), "%u / %u", hw_specs_.ram_hw.slots_used, hw_specs_.ram_hw.slots_total);
+        spec(L(i18n::S::PerfMemSlots), b1);
+    }
+    if (!hw_specs_.ram_hw.form_factor.empty()) spec(L(i18n::S::PerfMemFormFactor), hw_specs_.ram_hw.form_factor.c_str());
+    core::ProcessModel::format_bytes(hw_specs_.hardware_reserved_bytes, b1, sizeof(b1)); spec(L(i18n::S::PerfMemHwReserved), b1);
+    core::ProcessModel::format_bytes(hw_specs_.installed_ram_bytes, b1, sizeof(b1)); spec(L(i18n::S::PerfMemInstalled), b1);
+    ht::win::fmt_a(b1, sizeof(b1), "%u KB", hw_specs_.page_size_bytes / 1024u); spec(L(i18n::S::PerfMemPageSize), b1);
+}
+
+void AppWindow::draw_perf_disk(const theme::SemanticTheme& t, RectF pane, bool compact_graph_only) {
+    renderer_.draw_text(L(i18n::S::PerfDisk0), make_rect(pane.left, pane.top, pane.left + 132.0f, pane.top + 26.0f),
+                        t.text_primary, compact_graph_only ? FontStyle::Heading : FontStyle::Title);
+    char rb[32], wb[32], actb[32], respb[32];
+    core::ProcessModel::format_rate(snapshot_.sys.disk_read_bps, rb, sizeof(rb));
+    core::ProcessModel::format_rate(snapshot_.sys.disk_write_bps, wb, sizeof(wb));
+    ht::win::fmt_a(actb, sizeof(actb), "%.0f%%", hw_specs_.disk_hw.active_percent);
+    ht::win::fmt_a(respb, sizeof(respb), "%.1f ms", hw_specs_.disk_hw.avg_response_ms);
+
+    if (compact_graph_only) {
+        char sub[80];
+        ht::win::fmt_a(sub, sizeof(sub), "%.0f%%  ·  %s / %s", hw_specs_.disk_hw.active_percent, rb, wb);
+        renderer_.draw_text_utf8(sub, make_rect(pane.left + 124.0f, pane.top + 2.0f, pane.right, pane.top + 26.0f),
+                                 t.disk_color, FontStyle::Mono, TextAlign::Right);
+    } else {
+        const std::string right_hdr = hw_specs_.disk_hw.model.empty()
+                                          ? (hw_specs_.disk_hw.media_type + " · " + std::to_string(hw_specs_.volumes.size()) + " 个卷")
+                                          : hw_specs_.disk_hw.model;
+        renderer_.draw_text_utf8(right_hdr, make_rect(pane.left + 135.0f, pane.top + 4.0f, pane.right, pane.top + 26.0f),
+                                 t.text_secondary, FontStyle::Heading, TextAlign::Right);
+    }
+
+    const float tick_sec = std::max(0.25f, static_cast<float>(refresh_ms_.load(std::memory_order_relaxed)) / 1000.0f);
+    const float bot_y = compact_graph_only ? pane.bottom : std::max(pane.top + 220.0f, pane.bottom - 148.0f);
+    const float charts_top = pane.top + 30.0f;
+    const float charts_h = std::max(120.0f, (compact_graph_only ? pane.bottom : (bot_y - 10.0f)) - charts_top);
+
+    // Primary chart (top ~56%): Disk Active Time % (0..100%)
+    const float main_h = compact_graph_only ? (charts_h * 0.56f) : (charts_h * 0.56f);
+    const RectF main_r = make_rect(pane.left, charts_top, pane.right, charts_top + main_h);
+    Renderer::ChartHoverSpec act_hv{hover_x_, hover_y_, tick_sec, Renderer::ChartValueUnit::Percent, 1.0f, L(i18n::S::PerfDiskActiveTime), nullptr};
+    renderer_.draw_text(L(i18n::S::PerfDiskActiveTime),
+                        make_rect(main_r.left, main_r.top, main_r.right - 56.0f, main_r.top + 16.0f), t.text_muted, FontStyle::Small);
+    renderer_.draw_area_chart(main_r, hw_specs_.disk_active_history, nullptr, 100.0f,
+                              t.disk_color, t.disk_color, t, true, L"100%", true, &act_hv);
+
+    // Secondary chart (bottom ~44%): Read (solid) & Write (dashed) transfer rate with dynamic scaling
+    const float sub_top = charts_top + main_h + 6.0f;
+    const RectF sub_r = make_rect(pane.left, sub_top, pane.right, charts_top + charts_h);
+    const auto scale = auto_scale_disk_bps(hw_specs_.disk_read_bps_history, hw_specs_.disk_write_bps_history);
+    Renderer::ChartHoverSpec rate_hv{hover_x_, hover_y_, tick_sec, Renderer::ChartValueUnit::DiskBytesPerSec, 1.0f, L(i18n::S::PerfDiskRead), L(i18n::S::PerfDiskWrite)};
+    renderer_.draw_text(L(i18n::S::PerfDiskTransferRate),
+                        make_rect(sub_r.left, sub_r.top, sub_r.right - 74.0f, sub_r.top + 16.0f), t.text_muted, FontStyle::Small);
+    renderer_.draw_area_chart(sub_r, hw_specs_.disk_read_bps_history, &hw_specs_.disk_write_bps_history,
+                              scale.ceiling, t.disk_color, t.warn, t, true, scale.label, true, &rate_hv);
+
+    if (compact_graph_only) return;
+
+    const float split_x = pane.left + pane.width() * 0.50f;
+    const float col_w = (split_x - pane.left - 10.0f) * 0.5f;
+    const float row_step = std::clamp((pane.bottom - bot_y) * 0.5f, 52.0f, 68.0f);
+    const FontStyle mfont = (col_w < 130.0f) ? FontStyle::HeroCompact : FontStyle::HeroMetric;
+    auto draw_dm = [&](float mx, float my, const wchar_t* lbl, const char* v, theme::Color col) {
+        renderer_.draw_text(lbl, make_rect(mx, my, mx + col_w - 4.0f, my + 16.0f), t.text_muted, FontStyle::Small);
+        renderer_.draw_text_utf8(v, make_rect(mx, my + 16.0f, mx + col_w - 4.0f, my + 44.0f), col, mfont);
+    };
+    draw_dm(pane.left, bot_y, L(i18n::S::PerfDiskActiveTime), actb, t.disk_color);
+    draw_dm(pane.left + col_w, bot_y, L(i18n::S::PerfDiskAvgResp), respb, t.text_primary);
+    draw_dm(pane.left, bot_y + row_step, L(i18n::S::PerfDiskRead), rb, t.disk_color);
+    draw_dm(pane.left + col_w, bot_y + row_step, L(i18n::S::PerfDiskWrite), wb, t.warn);
+
+    renderer_.draw_line(split_x - 8.0f, bot_y, split_x - 8.0f, pane.bottom, t.border_subtle, 1.0f);
+    char hdr_vol[64];
+    ht::win::fmt_a(hdr_vol, sizeof(hdr_vol), "%s  ·  Volumes", hw_specs_.disk_hw.media_type.c_str());
+    renderer_.draw_text_utf8(hdr_vol, make_rect(split_x + 6.0f, bot_y, pane.right, bot_y + 19.0f), t.text_secondary, FontStyle::BodyMedium);
+    float vy = bot_y + 24.0f;
+    for (const auto& v : hw_specs_.volumes) {
+        if (vy + 34.0f > pane.bottom + 2.0f) break;
+        const float ratio = v.total_bytes > 0 ? static_cast<float>(v.used_bytes) / static_cast<float>(v.total_bytes) : 0.0f;
+        char u[24], tot[24], fr[24], line[128];
+        core::ProcessModel::format_bytes(v.used_bytes, u, sizeof(u));
+        core::ProcessModel::format_bytes(v.total_bytes, tot, sizeof(tot));
+        core::ProcessModel::format_bytes(v.free_bytes, fr, sizeof(fr));
+        ht::win::fmt_a(line, sizeof(line), "%s %s (%s)  ·  %s / %s",
+                      v.root.c_str(), v.label.empty() ? "Local" : v.label.c_str(), v.fs_name.c_str(), u, tot);
+        renderer_.draw_text_utf8(line, make_rect(split_x + 6.0f, vy, pane.right, vy + 17.0f), t.text_primary, FontStyle::MonoSmall);
+        renderer_.draw_bar(make_rect(split_x + 6.0f, vy + 20.0f, pane.right, vy + 28.0f),
+                           ratio, t.surface_subtle, ratio > 0.88f ? t.danger : t.disk_color, 4.0f);
+        vy += 36.0f;
+    }
+}
+
+void AppWindow::draw_perf_network(const theme::SemanticTheme& t, RectF pane, bool compact_graph_only) {
+    renderer_.draw_text(hw_specs_.net.type_label == "Wi-Fi" ? L"WLAN" : L(i18n::S::PerfEthernet),
+                        make_rect(pane.left, pane.top, pane.left + 110.0f, pane.top + 26.0f),
+                        t.text_primary, compact_graph_only ? FontStyle::Heading : FontStyle::Title);
+    char rx[32], tx[32];
+    format_mbps(snapshot_.sys.net_recv_bps, rx, sizeof(rx));
+    format_mbps(snapshot_.sys.net_send_bps, tx, sizeof(tx));
+
+    if (compact_graph_only) {
+        char sub[64];
+        ht::win::fmt_a(sub, sizeof(sub), "收 %s · 发 %s", rx, tx);
+        renderer_.draw_text_utf8(sub, make_rect(pane.left + 100.0f, pane.top + 2.0f, pane.right, pane.top + 26.0f),
+                                 t.net_color, FontStyle::Mono, TextAlign::Right);
+    } else {
+        renderer_.draw_text_utf8(hw_specs_.net.name, make_rect(pane.left + 110.0f, pane.top + 4.0f, pane.right, pane.top + 26.0f),
+                                 t.text_secondary, FontStyle::Heading, TextAlign::Right);
+    }
+
+    const float bot_y = compact_graph_only ? pane.bottom : std::max(pane.top + 180.0f, pane.bottom - 152.0f);
+    const RectF chart_r = make_rect(pane.left, pane.top + 30.0f, pane.right, compact_graph_only ? pane.bottom : (bot_y - 10.0f));
+
+    const float tick_sec = std::max(0.25f, static_cast<float>(refresh_ms_.load(std::memory_order_relaxed)) / 1000.0f);
+    const auto scale = auto_scale_net_bps(hw_specs_.net_rx_bps_history, hw_specs_.net_tx_bps_history);
+    Renderer::ChartHoverSpec net_hv{hover_x_, hover_y_, tick_sec, Renderer::ChartValueUnit::NetBitsPerSec, 1.0f, L(i18n::S::PerfNetRecv), L(i18n::S::PerfNetSend)};
+    renderer_.draw_text(L"吞吐量 (实线: 接收 · 虚线: 发送)",
+                        make_rect(chart_r.left, chart_r.top, chart_r.right - 74.0f, chart_r.top + 16.0f), t.text_muted, FontStyle::Small);
+    renderer_.draw_area_chart(chart_r, hw_specs_.net_rx_bps_history, &hw_specs_.net_tx_bps_history,
+                              scale.ceiling, t.net_color, t.accent, t, true, scale.label, true, &net_hv);
+
+    if (compact_graph_only) return;
+
+    const float split_x = pane.left + pane.width() * 0.44f;
+    char trx[32], ttx[32];
+    core::ProcessModel::format_bytes(hw_specs_.net.total_rx_bytes, trx, sizeof(trx));
+    core::ProcessModel::format_bytes(hw_specs_.net.total_tx_bytes, ttx, sizeof(ttx));
+
+    renderer_.draw_text(L(i18n::S::PerfNetRecv), make_rect(pane.left, bot_y, split_x, bot_y + 16.0f), t.text_muted, FontStyle::Small);
+    renderer_.draw_text_utf8(rx, make_rect(pane.left, bot_y + 16.0f, split_x, bot_y + 43.0f), t.net_color, FontStyle::HeroMetric);
+    renderer_.draw_text(L(i18n::S::PerfNetSend), make_rect(pane.left, bot_y + 62.0f, split_x, bot_y + 78.0f), t.text_muted, FontStyle::Small);
+    renderer_.draw_text_utf8(tx, make_rect(pane.left, bot_y + 78.0f, split_x, bot_y + 105.0f), t.accent, FontStyle::HeroMetric);
+
+    renderer_.draw_line(split_x - 8.0f, bot_y, split_x - 8.0f, pane.bottom, t.border_subtle, 1.0f);
+    const float spec_x = split_x + 4.0f;
+    const float spec_w = std::max(100.0f, pane.right - spec_x);
+    const float spec_step = std::clamp((pane.bottom - bot_y) / 6.0f, 18.5f, 21.5f);
+    float sy = bot_y;
+    auto spec = [&](const wchar_t* k, const char* v) {
+        if (sy + 18.0f > pane.bottom + 2.0f) return;
+        renderer_.draw_text(k, make_rect(spec_x, sy, spec_x + spec_w * 0.44f, sy + 18.0f), t.text_muted, FontStyle::Small);
+        renderer_.draw_text_utf8(v, make_rect(spec_x + spec_w * 0.34f, sy, pane.right, sy + 18.0f), t.text_primary, FontStyle::MonoSmall, TextAlign::Right);
+        sy += spec_step;
+    };
+    if (!hw_specs_.net.ssid.empty()) spec(L"SSID:", hw_specs_.net.ssid.c_str());
+    spec(L"适配器名称:", hw_specs_.net.name.c_str());
+    spec(L"连接类型:", hw_specs_.net.type_label.c_str());
+    char spd[32];
+    if (hw_specs_.net.link_speed_bps >= 1'000'000'000ULL) ht::win::fmt_a(spd, sizeof(spd), "%.1f Gbps", static_cast<double>(hw_specs_.net.link_speed_bps) / 1e9);
+    else if (hw_specs_.net.link_speed_bps > 0) ht::win::fmt_a(spd, sizeof(spd), "%.0f Mbps", static_cast<double>(hw_specs_.net.link_speed_bps) / 1e6);
+    else ht::win::fmt_a(spd, sizeof(spd), "—");
+    spec(L"链路速度:", spd);
+    spec(L"IPv4 地址:", hw_specs_.net.ipv4.c_str());
+    spec(L"累计接收 / 发送:", (std::string(trx) + " / " + ttx).c_str());
+}
+
+void AppWindow::draw_perf_gpu(const theme::SemanticTheme& t, RectF pane, bool compact_graph_only) {
+    if (!hw_specs_.gpu.available) {
+        renderer_.draw_text(L"未检测到硬件 GPU", pane, t.text_muted, FontStyle::Heading, TextAlign::Center);
+        return;
+    }
+    const auto& g = hw_specs_.gpu;
+    renderer_.draw_text(L"GPU 0", make_rect(pane.left, pane.top, pane.left + 84.0f, pane.top + 26.0f),
+                        t.text_primary, compact_graph_only ? FontStyle::Heading : FontStyle::Title);
+    if (compact_graph_only) {
+        char sub[48];
+        ht::win::fmt_a(sub, sizeof(sub), "%.0f%%  (显存 %.1f GB)", g.util_overall,
+                      static_cast<double>(g.dedicated_used_bytes + g.shared_used_bytes) / (1024.0 * 1024.0 * 1024.0));
+        renderer_.draw_text_utf8(sub, make_rect(pane.left + 84.0f, pane.top + 2.0f, pane.right, pane.top + 26.0f),
+                                 t.gpu_color, FontStyle::Mono, TextAlign::Right);
+    } else {
+        renderer_.draw_text_utf8(g.name, make_rect(pane.left + 90.0f, pane.top + 4.0f, pane.right, pane.top + 26.0f),
+                                 t.text_secondary, FontStyle::Heading, TextAlign::Right);
+    }
+
+    const float bot_y = compact_graph_only ? pane.bottom : std::max(pane.top + 260.0f, pane.bottom - 128.0f);
+    const float charts_top = pane.top + 30.0f;
+    const float charts_h = std::max(140.0f, (compact_graph_only ? pane.bottom : (bot_y - 10.0f)) - charts_top);
+    const float quad_h = compact_graph_only ? charts_h : (charts_h * 0.58f);
+
+    const float qgap_x = 12.0f;
+    const float qgap_y = 8.0f;
+    const float qw = (pane.width() - qgap_x) * 0.5f;
+    const float qh = (quad_h - qgap_y) * 0.5f;
+
+    // Dynamically selectable 2x2 Engine Quad Charts (click any title dropdown to switch to Compute, GSC, etc.!)
+    for (int i = 0; i < 4; ++i) {
+        const float x0 = pane.left + (i % 2) * (qw + qgap_x);
+        const float y0 = charts_top + (i / 2) * (qh + qgap_y);
+
+        const core::RingBuffer<float, core::kHistoryCapacity>* hist_ptr = &g.eng_3d_history;
+        std::string label = (i == 0) ? "3D" : (i == 1 ? "Copy" : (i == 2 ? "Video Decode" : "Video Processing"));
+        float val = (i == 0) ? g.util_3d : (i == 1 ? g.util_copy : (i == 2 ? g.util_video_decode : g.util_video_proc));
+
+        if (!g.engines.empty()) {
+            const int slot_idx = std::clamp(gpu_quad_slots_[i], 0, static_cast<int>(g.engines.size()) - 1);
+            const auto& eng = g.engines[static_cast<size_t>(slot_idx)];
+            label = eng.label;
+            val = eng.util_percent;
+            hist_ptr = &eng.history;
+        }
+
+        const RectF dd_rect = make_rect(x0, y0, std::min(x0 + qw - 44.0f, x0 + 185.0f), y0 + 18.0f);
+        const bool dd_hov = point_in_rect(hover_x_, hover_y_, dd_rect);
+        if (dd_hov) {
+            renderer_.fill_rounded_rect(dd_rect, 4.0f, t.surface_hover);
+        }
+        char lbl[80];
+        ht::win::fmt_a(lbl, sizeof(lbl), "%s \xE2\x96\xBE  (%.0f%%)", label.c_str(), val);
+        renderer_.draw_text_utf8(lbl, make_rect(dd_rect.left + 2.0f, dd_rect.top, dd_rect.right, dd_rect.bottom),
+                                 dd_hov ? t.accent : t.text_secondary, FontStyle::SmallBold);
+        add_hit(dd_rect, HitGpuEngineDropdown, i);
+
+        const float tick_sec = std::max(0.25f, static_cast<float>(refresh_ms_.load(std::memory_order_relaxed)) / 1000.0f);
+        wchar_t weng[48]{};
+        MultiByteToWideChar(CP_UTF8, 0, label.c_str(), -1, weng, 48);
+        Renderer::ChartHoverSpec ghv{hover_x_, hover_y_, tick_sec, Renderer::ChartValueUnit::Percent, 1.0f, weng, nullptr};
+        renderer_.draw_text(L"100%", make_rect(x0 + qw - 42.0f, y0, x0 + qw, y0 + 18.0f), t.text_muted, FontStyle::MonoSmall, TextAlign::Right);
+        renderer_.draw_area_chart(make_rect(x0, y0 + 19.0f, x0 + qw, y0 + qh),
+                                  *hist_ptr, nullptr, 100.0f, t.gpu_color, t.gpu_color, t, true, L"", false, &ghv);
+    }
+
+    if (compact_graph_only) return;
+
+    const float mem_top = charts_top + quad_h + 10.0f;
+    const float mem_bot = bot_y - 10.0f;
+
+    const bool use_dedicated = (g.dedicated_total_bytes >= 512ULL * 1024ULL * 1024ULL) &&
+                               (g.dedicated_used_bytes > 32ULL * 1024ULL * 1024ULL || g.shared_used_bytes == 0);
+    const uint64_t mem_ceil = use_dedicated ? g.dedicated_total_bytes : g.shared_total_bytes;
+    char mem_ceil_utf8[32];
+    core::ProcessModel::format_bytes(mem_ceil, mem_ceil_utf8, sizeof(mem_ceil_utf8));
+    wchar_t mem_ceil_w[32];
+    MultiByteToWideChar(CP_UTF8, 0, mem_ceil_utf8, -1, mem_ceil_w, 32);
+
+    const float gmem_gb = static_cast<float>(static_cast<double>(mem_ceil) / (1024.0 * 1024.0 * 1024.0));
+    const float g_tick_sec = std::max(0.25f, static_cast<float>(refresh_ms_.load(std::memory_order_relaxed)) / 1000.0f);
+    Renderer::ChartHoverSpec gmem_hv{hover_x_, hover_y_, g_tick_sec, Renderer::ChartValueUnit::MemoryGb, gmem_gb, L"VRAM", nullptr};
+    renderer_.draw_text(use_dedicated ? L"专用 GPU 内存使用情况" : L"共享 GPU 内存使用情况",
+                        make_rect(pane.left, mem_top, pane.left + 260.0f, mem_top + 16.0f), t.text_secondary, FontStyle::SmallBold);
+    renderer_.draw_area_chart(make_rect(pane.left, mem_top, pane.right, mem_bot),
+                              g.mem_history, nullptr, 100.0f, t.gpu_color, t.gpu_color, t, true, mem_ceil_w, true, &gmem_hv);
+
+    const float split_x = pane.left + pane.width() * 0.54f;
+    const float cs = (split_x - pane.left) * 0.5f;
+    char b1[32], b2[32], line[64];
+
+    ht::win::fmt_a(b1, sizeof(b1), "%.0f%%", g.util_overall);
+    renderer_.draw_text(L(i18n::S::PerfUtilization), make_rect(pane.left, bot_y, pane.left + cs, bot_y + 16.0f), t.text_muted, FontStyle::Small);
+    renderer_.draw_text_utf8(b1, make_rect(pane.left, bot_y + 16.0f, pane.left + cs, bot_y + 43.0f), t.gpu_color, FontStyle::HeroMetric);
+
+    core::ProcessModel::format_bytes(g.dedicated_used_bytes, b1, sizeof(b1));
+    core::ProcessModel::format_bytes(g.dedicated_total_bytes, b2, sizeof(b2));
+    ht::win::fmt_a(line, sizeof(line), "%s / %s", b1, b2);
+    renderer_.draw_text(L(i18n::S::PerfGpuDedicated), make_rect(pane.left + cs, bot_y, split_x - 10.0f, bot_y + 16.0f), t.text_muted, FontStyle::Small);
+    renderer_.draw_text_utf8(line, make_rect(pane.left + cs, bot_y + 16.0f, split_x - 10.0f, bot_y + 43.0f), t.text_primary, FontStyle::Heading);
+
+    core::ProcessModel::format_bytes(g.shared_used_bytes, b1, sizeof(b1));
+    core::ProcessModel::format_bytes(g.shared_total_bytes, b2, sizeof(b2));
+    ht::win::fmt_a(line, sizeof(line), "%s / %s", b1, b2);
+    renderer_.draw_text(L(i18n::S::PerfGpuShared), make_rect(pane.left, bot_y + 62.0f, split_x - 10.0f, bot_y + 78.0f), t.text_muted, FontStyle::Small);
+    renderer_.draw_text_utf8(line, make_rect(pane.left, bot_y + 78.0f, split_x - 10.0f, bot_y + 106.0f), t.accent, FontStyle::HeroMetric);
+
+    renderer_.draw_line(split_x - 8.0f, bot_y, split_x - 8.0f, pane.bottom, t.border_subtle, 1.0f);
+    const float spec_x = split_x + 4.0f;
+    const float spec_w = std::max(100.0f, pane.right - spec_x);
+    const float spec_step = std::clamp((pane.bottom - bot_y) / 5.0f, 19.0f, 23.0f);
+    float sy = bot_y;
+    auto spec = [&](const wchar_t* k, const char* v) {
+        if (sy + 18.0f > pane.bottom + 2.0f) return;
+        renderer_.draw_text(k, make_rect(spec_x, sy, spec_x + spec_w * 0.48f, sy + 18.0f), t.text_muted, FontStyle::Small);
+        renderer_.draw_text_utf8(v, make_rect(spec_x + spec_w * 0.36f, sy, pane.right, sy + 18.0f), t.text_primary, FontStyle::MonoSmall, TextAlign::Right);
+        sy += spec_step;
+    };
+    spec(L(i18n::S::PerfGpuDriverVer), g.driver_version.empty() ? "—" : g.driver_version.c_str());
+    spec(L(i18n::S::PerfGpuDriverDate), g.driver_date.empty() ? "—" : g.driver_date.c_str());
+    spec(L(i18n::S::PerfGpuDxVer), g.directx_version.c_str());
+    spec(L(i18n::S::PerfGpuLocation), g.pcie_location.c_str());
+    spec(L(i18n::S::PerfGpuArch), use_dedicated ? "Dedicated VRAM" : "Unified Shared (UMA)");
+}
+
+void AppWindow::draw_perf_npu(const theme::SemanticTheme& t, RectF pane, bool compact_graph_only) {
+    if (!hw_specs_.npu.available) {
+        renderer_.draw_text(L"未检测到硬件 NPU", pane, t.text_muted, FontStyle::Heading, TextAlign::Center);
+        return;
+    }
+    const auto& n = hw_specs_.npu;
+    renderer_.draw_text(L"NPU 0", make_rect(pane.left, pane.top, pane.left + 84.0f, pane.top + 26.0f),
+                        t.text_primary, compact_graph_only ? FontStyle::Heading : FontStyle::Title);
+    renderer_.draw_text_utf8(n.name, make_rect(pane.left + 86.0f, pane.top + 2.0f, pane.right, pane.top + 26.0f),
+                             compact_graph_only ? t.npu_color : t.text_secondary, FontStyle::Heading, TextAlign::Right);
+
+    const float bot_y = compact_graph_only ? pane.bottom : std::max(pane.top + 220.0f, pane.bottom - 114.0f);
+    const float charts_top = pane.top + 30.0f;
+    const float charts_h = std::max(120.0f, (compact_graph_only ? pane.bottom : (bot_y - 10.0f)) - charts_top);
+    const float u_h = compact_graph_only ? charts_h : (charts_h * 0.56f);
+
+    const float n_tick_sec = std::max(0.25f, static_cast<float>(refresh_ms_.load(std::memory_order_relaxed)) / 1000.0f);
+    Renderer::ChartHoverSpec nu_hv{hover_x_, hover_y_, n_tick_sec, Renderer::ChartValueUnit::Percent, 1.0f, L"NPU", nullptr};
+    renderer_.draw_text(L"Compute / AI 推理利用率", make_rect(pane.left, charts_top, pane.left + 220.0f, charts_top + 16.0f), t.text_muted, FontStyle::Small);
+    renderer_.draw_area_chart(make_rect(pane.left, charts_top, pane.right, charts_top + u_h),
+                              n.util_history, nullptr, 100.0f, t.npu_color, t.npu_color, t, true, L"100%", true, &nu_hv);
+
+    if (compact_graph_only) return;
+
+    const float mem_top = charts_top + u_h + 10.0f;
+    char mem_ceil_utf8[32];
+    core::ProcessModel::format_bytes(n.shared_total_bytes, mem_ceil_utf8, sizeof(mem_ceil_utf8));
+    wchar_t mem_ceil_w[32];
+    MultiByteToWideChar(CP_UTF8, 0, mem_ceil_utf8, -1, mem_ceil_w, 32);
+
+    const float nmem_gb = static_cast<float>(static_cast<double>(n.shared_total_bytes) / (1024.0 * 1024.0 * 1024.0));
+    Renderer::ChartHoverSpec nm_hv{hover_x_, hover_y_, n_tick_sec, Renderer::ChartValueUnit::MemoryGb, nmem_gb, L"NPU Mem", nullptr};
+    renderer_.draw_text(L"共享 NPU 内存使用情况", make_rect(pane.left, mem_top, pane.left + 220.0f, mem_top + 16.0f), t.text_muted, FontStyle::Small);
+    renderer_.draw_area_chart(make_rect(pane.left, mem_top, pane.right, bot_y - 10.0f),
+                              n.mem_history, nullptr, 100.0f, t.npu_color, t.npu_color, t, true, mem_ceil_w, true, &nm_hv);
+
+    const float split_x = pane.left + pane.width() * 0.48f;
+    char b1[32], b2[32], line[64];
+    ht::win::fmt_a(b1, sizeof(b1), "%.0f%%", n.util_percent);
+    renderer_.draw_text(L(i18n::S::PerfUtilization), make_rect(pane.left, bot_y, split_x, bot_y + 16.0f), t.text_muted, FontStyle::Small);
+    renderer_.draw_text_utf8(b1, make_rect(pane.left, bot_y + 16.0f, split_x, bot_y + 43.0f), t.npu_color, FontStyle::HeroMetric);
+
+    core::ProcessModel::format_bytes(n.shared_used_bytes, b1, sizeof(b1));
+    core::ProcessModel::format_bytes(n.shared_total_bytes, b2, sizeof(b2));
+    ht::win::fmt_a(line, sizeof(line), "%s / %s", b1, b2);
+    renderer_.draw_text(L(i18n::S::PerfGpuShared), make_rect(pane.left, bot_y + 56.0f, split_x, bot_y + 72.0f), t.text_muted, FontStyle::Small);
+    renderer_.draw_text_utf8(line, make_rect(pane.left, bot_y + 72.0f, split_x, bot_y + 100.0f), t.accent, FontStyle::HeroMetric);
+
+    renderer_.draw_line(split_x - 8.0f, bot_y, split_x - 8.0f, pane.bottom, t.border_subtle, 1.0f);
+    const float spec_x = split_x + 4.0f;
+    const float spec_w = std::max(100.0f, pane.right - spec_x);
+    const float spec_step = std::clamp((pane.bottom - bot_y) / 4.0f, 19.0f, 24.0f);
+    float sy = bot_y;
+    auto spec = [&](const wchar_t* k, const char* v) {
+        if (sy + 18.0f > pane.bottom + 2.0f) return;
+        renderer_.draw_text(k, make_rect(spec_x, sy, spec_x + spec_w * 0.48f, sy + 18.0f), t.text_muted, FontStyle::Small);
+        renderer_.draw_text_utf8(v, make_rect(spec_x + spec_w * 0.36f, sy, pane.right, sy + 18.0f), t.text_primary, FontStyle::MonoSmall, TextAlign::Right);
+        sy += spec_step;
+    };
+    spec(L"NPU:", n.name.c_str());
+    spec(L(i18n::S::PerfGpuDriverVer), n.driver_version.empty() ? "—" : n.driver_version.c_str());
+    spec(L(i18n::S::PerfGpuDriverDate), n.driver_date.empty() ? "—" : n.driver_date.c_str());
+    spec(L"Arch:", "Compute Accelerator (MCDM)");
+}
+
+// =================================================================================================
+// PAGE 3: APP HISTORY (With Scrollbar!)
+// =================================================================================================
+void AppWindow::draw_app_history_page(const theme::SemanticTheme& t, RectF area) {
+    float y = area.top;
+    const wchar_t* rst_lbl = L(i18n::S::BtnDeleteHistory);
+    const float rst_w = measure_button_w(theme::lucide::IconId::Count, rst_lbl, 110.0f);
+    renderer_.draw_text(L(i18n::S::NavAppHistory), make_rect(area.left, y, area.right - rst_w - 12.0f, y + 30.0f), t.text_primary, FontStyle::Title);
+
+    const RectF rst = make_rect(area.right - rst_w, y + 1.0f, area.right, y + 30.0f);
+    draw_action_button(t, rst, theme::lucide::IconId::Count, rst_lbl, t.accent, HitHistoryReset, true, 0, false);
+
+    y += 36.0f;
+    const RectF card = make_rect(area.left, y, area.right, area.bottom);
+    renderer_.draw_card(card, t, 8.0f);
+
+    const float tw = card.width() - kScrollbarThickness - 2.0f;
+    const float cw[6] = {tw * 0.34f, tw * 0.14f, tw * 0.14f, tw * 0.14f, tw * 0.14f, tw * 0.10f};
+    float cx[7]; cx[0] = card.left + 1.0f;
+    for (int i = 0; i < 6; ++i) cx[i + 1] = cx[i] + cw[i];
+
+    const RectF hdr = make_rect(card.left + 1, card.top + 1, card.right - 1, card.top + 32.0f);
+    renderer_.fill_rect(hdr, t.surface_subtle);
+    renderer_.draw_line(card.left, hdr.bottom, card.right, hdr.bottom, t.border_subtle, 1.0f);
+    const wchar_t* lbls[6] = {L(i18n::S::ColAppName), L(i18n::S::ColCpuTime), L(i18n::S::ColDiskReadTotal),
+                              L(i18n::S::ColDiskWriteTotal), L(i18n::S::ColPeakMem), L(i18n::S::ColInstances)};
+    for (int c = 0; c < 6; ++c) {
+        const RectF cr = make_rect(cx[c], hdr.top, cx[c + 1], hdr.bottom);
+        if (c > 0) renderer_.draw_line(cx[c], hdr.top + 5.0f, cx[c], hdr.bottom - 5.0f, t.border_subtle, 1.0f);
+        const bool sorted = (history_sort_col_ == c);
+        std::wstring txt = lbls[c];
+        if (sorted) txt += history_sort_desc_ ? L" \u25BC" : L" \u25B2";
+        renderer_.draw_text(txt, make_rect(cx[c] + 10.0f, hdr.top, cx[c + 1] - 10.0f, hdr.bottom),
+                            sorted ? t.accent : t.text_secondary, FontStyle::SmallBold, c == 0 ? TextAlign::Left : TextAlign::Right);
+        add_hit(cr, HitTabColHeader, c);
+    }
+
+    list_viewport_ = make_rect(card.left + 1, hdr.bottom + 1, card.right - kScrollbarThickness - 1, card.bottom - 2);
+    const float vh = std::max(1.0f, list_viewport_.height());
+    const auto& ents = app_history_.entries();
+    const theme::Color zebra_bg = theme::blend_over(theme::with_alpha(t.surface_subtle, 0.30f), t.surface_card);
+    renderer_.push_clip(list_viewport_);
+    const size_t first = static_cast<size_t>(std::max(0.0f, scroll_offset_ / kRowHeight));
+    const size_t end = std::min(filtered_history_idx_.size(), first + static_cast<size_t>(vh / kRowHeight) + 2);
+    int probe_budget = 6;
+    bool more_pending = false;
+    for (size_t i = first; i < end; ++i) {
+        const auto& e = ents[filtered_history_idx_[i]];
+        const float ry = list_viewport_.top + static_cast<float>(i) * kRowHeight - scroll_offset_;
+        const RectF rr = make_rect(list_viewport_.left, ry, list_viewport_.right, ry + kRowHeight);
+        if (static_cast<int>(i) == hovered_row_) renderer_.fill_rect(rr, theme::blend_over(t.surface_hover, t.surface_card));
+        else if (i % 2 == 1) renderer_.fill_rect(rr, zebra_bg);
+
+        // Friendly name FIRST + real 16x16 app icon!
+        const std::string key = to_lower_ascii(e.app_name);
+        uint32_t sample_pid = 0;
+        if (!id_cache_.find(key)) {
+            for (const auto& sp : snapshot_.processes) {
+                if (_stricmp(sp.name, e.app_name.c_str()) == 0) { sample_pid = sp.pid; break; }
+            }
+        }
+        HICON ic = nullptr;
+        std::string friendly;
+        resolve_row_identity(key, sample_pid, e.app_name, {}, false, probe_budget, more_pending, ic, friendly);
+        const float icy = ry + (kRowHeight - 16.0f) * 0.5f;
+        if (ic) renderer_.draw_hicon(ic, make_rect(cx[0] + 10.0f, icy, cx[0] + 26.0f, icy + 16.0f));
+        else renderer_.draw_icon(theme::lucide::IconId::Clock, make_rect(cx[0] + 11.0f, icy + 1.0f, cx[0] + 25.0f, icy + 15.0f), t.text_muted, 1.55f);
+
+        renderer_.draw_text_utf8(friendly, make_rect(cx[0] + 32.0f, ry, cx[1] - 6.0f, ry + kRowHeight), t.text_primary, FontStyle::BodyMedium);
+        char b[32];
+        core::format_cpu_time_100ns(e.cpu_time_100ns, b, sizeof(b));
+        renderer_.draw_text_utf8(b, make_rect(cx[1] + 4.0f, ry, cx[2] - 10.0f, ry + kRowHeight), t.cpu_color, FontStyle::Mono, TextAlign::Right);
+        core::ProcessModel::format_bytes(e.disk_read_bytes, b, sizeof(b));
+        renderer_.draw_text_utf8(b, make_rect(cx[2] + 4.0f, ry, cx[3] - 10.0f, ry + kRowHeight), t.text_primary, FontStyle::MonoSmall, TextAlign::Right);
+        core::ProcessModel::format_bytes(e.disk_write_bytes, b, sizeof(b));
+        renderer_.draw_text_utf8(b, make_rect(cx[3] + 4.0f, ry, cx[4] - 10.0f, ry + kRowHeight), t.text_primary, FontStyle::MonoSmall, TextAlign::Right);
+        core::ProcessModel::format_bytes(e.peak_mem_bytes, b, sizeof(b));
+        renderer_.draw_text_utf8(b, make_rect(cx[4] + 4.0f, ry, cx[5] - 10.0f, ry + kRowHeight), t.mem_color, FontStyle::MonoSmall, TextAlign::Right);
+        ht::win::fmt_a(b, sizeof(b), "%u", e.instances);
+        renderer_.draw_text_utf8(b, make_rect(cx[5] + 4.0f, ry, cx[6] - 10.0f, ry + kRowHeight), t.text_muted, FontStyle::MonoSmall, TextAlign::Right);
+    }
+    renderer_.pop_clip();
+    if (more_pending) schedule_icon_probe_followup();
+
+    draw_vertical_scrollbar(t, make_rect(card.right - kScrollbarThickness, list_viewport_.top, card.right - 1.0f, list_viewport_.bottom),
+                            static_cast<float>(filtered_history_idx_.size()) * kRowHeight, vh);
+}
+
+// =================================================================================================
+// PAGE 4: STARTUP APPS (Native 16x16 App Icons + Friendly Names + Scrollbar!)
+// =================================================================================================
+void AppWindow::draw_startup_page(const theme::SemanticTheme& t, RectF area) {
+    float y = area.top;
+    const bool has_sel = (selected_startup_idx_ >= 0 && static_cast<size_t>(selected_startup_idx_) < startup_apps_.size());
+    const wchar_t* tlbl = L(i18n::S::BtnEnableDisable);
+    if (has_sel) tlbl = startup_apps_[static_cast<size_t>(selected_startup_idx_)].enabled ? L(i18n::S::BtnDisableSel) : L(i18n::S::BtnEnableSel);
+    const wchar_t* rlbl = L(i18n::S::BtnRescan);
+    const float rw_btn = measure_button_w(theme::lucide::IconId::Count, rlbl, 68.0f);
+    const float tw_btn = measure_button_w(theme::lucide::IconId::Count, tlbl, 88.0f);
+
+    renderer_.draw_text(L(i18n::S::NavStartup), make_rect(area.left, y, area.right - rw_btn - tw_btn - 18.0f, y + 30.0f), t.text_primary, FontStyle::Title);
+    const RectF ref = make_rect(area.right - rw_btn, y + 1.0f, area.right, y + 30.0f);
+    draw_action_button(t, ref, theme::lucide::IconId::Count, rlbl, t.text_primary, HitRefreshTab, true, 0, false);
+    const RectF tog = make_rect(ref.left - 8.0f - tw_btn, y + 1.0f, ref.left - 8.0f, y + 30.0f);
+    draw_action_button(t, tog, theme::lucide::IconId::Count, tlbl, t.accent, HitStartupToggle, has_sel, 0, has_sel);
+
+    y += 36.0f;
+    const RectF card = make_rect(area.left, y, area.right, area.bottom);
+    renderer_.draw_card(card, t, 8.0f);
+
+    const float tw = card.width() - kScrollbarThickness - 2.0f;
+    const float cw[5] = {tw * 0.25f, tw * 0.16f, tw * 0.11f, tw * 0.10f, tw * 0.38f};
+    float cx[6]; cx[0] = card.left + 1.0f;
+    for (int i = 0; i < 5; ++i) cx[i + 1] = cx[i] + cw[i];
+
+    const RectF hdr = make_rect(card.left + 1, card.top + 1, card.right - 1, card.top + 32.0f);
+    renderer_.fill_rect(hdr, t.surface_subtle);
+    renderer_.draw_line(card.left, hdr.bottom, card.right, hdr.bottom, t.border_subtle, 1.0f);
+    const wchar_t* lbls[5] = {L(i18n::S::ColName), L(i18n::S::ColExecutable), L(i18n::S::ColScope), L(i18n::S::ColStatus), L(i18n::S::ColCommandLine)};
+    for (int c = 0; c < 5; ++c) {
+        const RectF cr = make_rect(cx[c], hdr.top, cx[c + 1], hdr.bottom);
+        if (c > 0) renderer_.draw_line(cx[c], hdr.top + 5.0f, cx[c], hdr.bottom - 5.0f, t.border_subtle, 1.0f);
+        const bool sorted = (startup_sort_col_ == c);
+        std::wstring txt = lbls[c];
+        if (sorted) txt += startup_sort_desc_ ? L" \u25BC" : L" \u25B2";
+        renderer_.draw_text(txt, make_rect(cx[c] + 10.0f, hdr.top, cx[c + 1] - 8.0f, hdr.bottom),
+                            sorted ? t.accent : t.text_secondary, FontStyle::SmallBold, c == 3 ? TextAlign::Center : TextAlign::Left);
+        add_hit(cr, HitTabColHeader, c);
+    }
+
+    list_viewport_ = make_rect(card.left + 1, hdr.bottom + 1, card.right - kScrollbarThickness - 1, card.bottom - 2);
+    const float vh = std::max(1.0f, list_viewport_.height());
+    const theme::Color zebra_bg = theme::blend_over(theme::with_alpha(t.surface_subtle, 0.30f), t.surface_card);
+    renderer_.push_clip(list_viewport_);
+    const size_t first = static_cast<size_t>(std::max(0.0f, scroll_offset_ / kRowHeight));
+    const size_t end = std::min(filtered_startup_idx_.size(), first + static_cast<size_t>(vh / kRowHeight) + 2);
+    int probe_budget = 6;
+    bool more_pending = false;
+    const int icon_px = std::max(16, static_cast<int>(std::lround(16.0f * renderer_.dpi_scale())));
+    for (size_t i = first; i < end; ++i) {
+        const size_t real_idx = filtered_startup_idx_[i];
+        const auto& e = startup_apps_[real_idx];
+        const float ry = list_viewport_.top + static_cast<float>(i) * kRowHeight - scroll_offset_;
+        const RectF rr = make_rect(list_viewport_.left, ry, list_viewport_.right, ry + kRowHeight);
+        if (static_cast<int>(real_idx) == selected_startup_idx_) renderer_.fill_rect(rr, theme::blend_over(t.surface_selected, t.surface_card));
+        else if (static_cast<int>(i) == hovered_row_) renderer_.fill_rect(rr, theme::blend_over(t.surface_hover, t.surface_card));
+        else if (i % 2 == 1) renderer_.fill_rect(rr, zebra_bg);
+        add_hit(rr, HitStartupRow, static_cast<int>(real_idx));
+
+        // Lazy native 16x16 icon + FileDescription friendly name FIRST!
+        const std::string skey = "startup:" + to_lower_ascii(e.name);
+        const core::AppIdentity* sid = id_cache_.find(skey);
+        if (!sid) {
+            if (probe_budget > 0) {
+                --probe_budget;
+                sid = &id_cache_.probe_command(skey, e.command, icon_px);
+            } else {
+                more_pending = true;
+            }
+        }
+        const float icy = ry + (kRowHeight - 16.0f) * 0.5f;
+        if (sid && sid->icon) {
+            renderer_.draw_hicon(sid->icon, make_rect(cx[0] + 10.0f, icy, cx[0] + 26.0f, icy + 16.0f));
+        } else {
+            renderer_.draw_icon(theme::lucide::IconId::Rocket, make_rect(cx[0] + 11.0f, icy + 1.0f, cx[0] + 25.0f, icy + 15.0f), t.text_muted, 1.55f);
+        }
+        const std::string& disp_name = (sid && !sid->friendly_name.empty()) ? sid->friendly_name : e.name;
+
+        renderer_.draw_text_utf8(disp_name, make_rect(cx[0] + 32.0f, ry, cx[1] - 6.0f, ry + kRowHeight), t.text_primary, FontStyle::BodyMedium);
+        renderer_.draw_text_utf8(e.publisher_or_dir, make_rect(cx[1] + 10.0f, ry, cx[2] - 6.0f, ry + kRowHeight), t.text_secondary, FontStyle::MonoSmall);
+        renderer_.draw_text_utf8(e.scope, make_rect(cx[2] + 10.0f, ry, cx[3] - 6.0f, ry + kRowHeight), t.text_muted, FontStyle::Small);
+        renderer_.draw_pill(make_rect(cx[3] + 10.0f, ry + 6.0f, cx[4] - 10.0f, ry + kRowHeight - 6.0f),
+                            e.enabled ? L(i18n::S::StateEnabled) : L(i18n::S::StateDisabled),
+                            theme::with_alpha(e.enabled ? t.ok : t.text_muted, 0.18f),
+                            e.enabled ? t.ok : t.text_muted, FontStyle::SmallBold);
+        renderer_.draw_text_utf8(e.command, make_rect(cx[4] + 10.0f, ry, cx[5] - 10.0f, ry + kRowHeight), t.text_muted, FontStyle::MonoSmall);
+    }
+    renderer_.pop_clip();
+    if (more_pending) schedule_icon_probe_followup();
+
+    draw_vertical_scrollbar(t, make_rect(card.right - kScrollbarThickness, list_viewport_.top, card.right - 1.0f, list_viewport_.bottom),
+                            static_cast<float>(filtered_startup_idx_.size()) * kRowHeight, vh);
+}
+
+// =================================================================================================
+// PAGE 5: USERS (Win11 Processes-Style Expandable User Tree with Sortable Columns & Heat Cells!)
+// =================================================================================================
+void AppWindow::draw_users_page(const theme::SemanticTheme& t, RectF area) {
+    float y = area.top;
+    const bool has_sel = (selected_pid_ > 0);
+    const bool sel_explorer = is_selected_explorer();
+    const wchar_t* act_lbl = sel_explorer ? L(i18n::S::BtnRestart) : L(i18n::S::BtnEndTask);
+    const float act_w = measure_button_w(sel_explorer ? theme::lucide::IconId::RefreshCw : theme::lucide::IconId::CircleX, act_lbl, 82.0f);
+
+    renderer_.draw_text(L(i18n::S::NavUsers), make_rect(area.left, y, area.right - act_w - 14.0f, y + 30.0f), t.text_primary, FontStyle::Title);
+    draw_action_button(t, make_rect(area.right - act_w, y + 1.0f, area.right, y + 30.0f),
+                       sel_explorer ? theme::lucide::IconId::RefreshCw : theme::lucide::IconId::CircleX,
+                       act_lbl, sel_explorer ? t.warn : t.danger,
+                       sel_explorer ? HitActionRestartExplorer : HitActionEndTask, has_sel, 0, false);
+    y += 36.0f;
+
+    const RectF card = make_rect(area.left, y, area.right, area.bottom);
+    renderer_.draw_card(card, t, 8.0f);
+
+    // Exact Processes-style 7-column table: User/Process | Status | CPU | Memory | Disk | Network | GPU
+    const float tw = card.width() - kScrollbarThickness - 2.0f;
+    const float cw[7] = {tw * 0.34f, tw * 0.11f, tw * 0.11f, tw * 0.12f, tw * 0.11f, tw * 0.11f, tw * 0.10f};
+    float cx[8]; cx[0] = card.left + 1.0f;
+    for (int i = 0; i < 7; ++i) cx[i + 1] = cx[i] + cw[i];
+
+    const float hdr_h = 46.0f;
+    const RectF hdr = make_rect(card.left + 1, card.top + 1, card.right - 1, card.top + hdr_h);
+    renderer_.fill_rect(hdr, t.surface_subtle);
+    renderer_.draw_line(card.left, hdr.bottom, card.right, hdr.bottom, t.border_subtle, 1.0f);
+
+    char tot_cpu[24], tot_mem[24], tot_disk[24], tot_net[24], tot_gpu[24];
+    ht::win::fmt_a(tot_cpu, sizeof(tot_cpu), "%.1f%%", snapshot_.sys.total_cpu_percent);
+    ht::win::fmt_a(tot_mem, sizeof(tot_mem), "%.0f%%", snapshot_.sys.mem_load_percent);
+    core::ProcessModel::format_rate(snapshot_.sys.disk_read_bps + snapshot_.sys.disk_write_bps, tot_disk, sizeof(tot_disk));
+    format_mbps(snapshot_.sys.net_recv_bps + snapshot_.sys.net_send_bps, tot_net, sizeof(tot_net));
+    ht::win::fmt_a(tot_gpu, sizeof(tot_gpu), "%.0f%%", hw_specs_.gpu.util_overall);
+
+    struct UCol { const wchar_t* lbl; const char* top; TextAlign al; theme::Color col; };
+    const UCol ucols[7] = {
+        {L(i18n::S::ColUser), nullptr, TextAlign::Left, t.text_primary},
+        {L(i18n::S::ColStatus), nullptr, TextAlign::Center, t.text_secondary},
+        {L(i18n::S::ColCpu), tot_cpu, TextAlign::Right, t.cpu_color},
+        {L(i18n::S::ColMemory), tot_mem, TextAlign::Right, t.mem_color},
+        {L(i18n::S::ColDisk), tot_disk, TextAlign::Right, t.disk_color},
+        {L(i18n::S::ColNetwork), tot_net, TextAlign::Right, t.net_color},
+        {L(i18n::S::ColGpu), tot_gpu, TextAlign::Right, t.gpu_color},
+    };
+    for (int c = 0; c < 7; ++c) {
+        const RectF cr = make_rect(cx[c], hdr.top, cx[c + 1], hdr.bottom);
+        if (c > 0) renderer_.draw_line(cx[c], hdr.top + 6.0f, cx[c], hdr.bottom - 6.0f, t.border_subtle, 1.0f);
+        const bool sorted = (users_sort_col_ == c);
+        std::wstring txt = ucols[c].lbl;
+        if (sorted) txt += users_sort_desc_ ? L" \u25BC" : L" \u25B2";
+        if (ucols[c].top) {
+            renderer_.draw_text_utf8(ucols[c].top, make_rect(cr.left + 4.0f, cr.top + 3.0f, cr.right - 8.0f, cr.top + 24.0f),
+                                     ucols[c].col, FontStyle::Heading, ucols[c].al);
+            renderer_.draw_text(txt, make_rect(cr.left + 4.0f, cr.top + 24.0f, cr.right - 8.0f, cr.bottom - 3.0f),
+                                sorted ? t.accent : t.text_secondary, FontStyle::SmallBold, ucols[c].al);
+        } else {
+            renderer_.draw_text(txt, make_rect(cr.left + 10.0f, cr.top + 10.0f, cr.right - 8.0f, cr.bottom - 4.0f),
+                                sorted ? t.accent : t.text_secondary, FontStyle::SmallBold, ucols[c].al);
+        }
+        add_hit(cr, HitTabColHeader, c);
+    }
+
+    list_viewport_ = make_rect(card.left + 1, hdr.bottom + 1, card.right - kScrollbarThickness - 1, card.bottom - 2);
+    const float vh = std::max(1.0f, list_viewport_.height());
+    const uint64_t total_ram = std::max<uint64_t>(1, snapshot_.sys.mem_total_bytes);
+    const theme::Color zebra_bg = theme::blend_over(theme::with_alpha(t.surface_subtle, 0.30f), t.surface_card);
+
+    float content_y = 0.0f;
+    int probe_budget = 6;
+    bool more_pending = false;
+    renderer_.push_clip(list_viewport_);
+
+    for (const auto& u : user_sessions_) {
+        // Compute live user-level Net & GPU sums and gather all processes belonging to this user's session
+        uint64_t u_net = 0;
+        float u_gpu = 0.0f;
+        std::vector<const core::ProcessRecord*> owned;
+        owned.reserve(u.process_count + 8);
+        for (const auto& p : snapshot_.processes) {
+            if (p.session_id == u.session_id) {
+                u_net += p.net_bps;
+                u_gpu += p.gpu_percent;
+                if (query_.search_text.empty() || icontains(std::string(p.name, p.name_len), query_.search_text)) {
+                    owned.push_back(&p);
+                }
+            }
+        }
+        u_gpu = std::min(100.0f, u_gpu);
+
+        const bool expanded = (expanded_user_sids_.find(u.session_id) != expanded_user_sids_.end());
+        const float ry = list_viewport_.top + content_y - scroll_offset_;
+        if (ry + 34.0f >= list_viewport_.top && ry <= list_viewport_.bottom) {
+            const RectF rr = make_rect(list_viewport_.left, ry, list_viewport_.right, ry + 34.0f);
+            const theme::Color row_bg = theme::blend_over(theme::with_alpha(t.surface_elevated, 0.82f), t.surface_card);
+            renderer_.fill_rect(rr, row_bg);
+            renderer_.draw_line(rr.left, rr.bottom, rr.right, rr.bottom, t.border_subtle, 1.0f);
+
+            const RectF chev = make_rect(cx[0] + 6.0f, ry + 5.0f, cx[0] + 28.0f, ry + 29.0f);
+            const bool chev_hov = point_in_rect(hover_x_, hover_y_, chev);
+            if (chev_hov) renderer_.fill_rounded_rect(chev, 5.0f, theme::blend_over(t.surface_hover, row_bg));
+            renderer_.draw_chevron(chev, expanded, chev_hov ? t.accent : t.text_primary, 2.0f);
+            add_hit(rr, HitUserRow, static_cast<int>(u.session_id));
+            add_hit(chev, HitUserChevron, static_cast<int>(u.session_id));
+
+            renderer_.draw_icon(theme::lucide::IconId::Users, make_rect(cx[0] + 30.0f, ry + 9.0f, cx[0] + 46.0f, ry + 25.0f), t.accent, 1.65f);
+            char uname_buf[128];
+            ht::win::fmt_a(uname_buf, sizeof(uname_buf), "%s (%u)", u.user_name.c_str(), u.process_count);
+            renderer_.draw_text_utf8(uname_buf, make_rect(cx[0] + 52.0f, ry, cx[1] - 6.0f, ry + 34.0f), t.text_primary, FontStyle::BodyMedium);
+
+            renderer_.draw_pill(make_rect(cx[1] + 6.0f, ry + 7.0f, cx[2] - 6.0f, ry + 27.0f),
+                                u.status == "Active" ? L(i18n::S::StateActive) : L(i18n::S::StateDisconnected),
+                                theme::with_alpha(t.ok, 0.18f), t.ok, FontStyle::SmallBold);
+
+            char b[32];
+            ht::win::fmt_a(b, sizeof(b), "%.1f%%", u.cpu_percent);
+            renderer_.draw_text_utf8(b, make_rect(cx[2] + 4.0f, ry, cx[3] - 8.0f, ry + 34.0f), t.cpu_color, FontStyle::Mono, TextAlign::Right);
+            core::ProcessModel::format_bytes(u.memory_bytes, b, sizeof(b));
+            renderer_.draw_text_utf8(b, make_rect(cx[3] + 4.0f, ry, cx[4] - 8.0f, ry + 34.0f), t.mem_color, FontStyle::Mono, TextAlign::Right);
+            core::ProcessModel::format_rate(u.disk_bps, b, sizeof(b));
+            renderer_.draw_text_utf8(b, make_rect(cx[4] + 4.0f, ry, cx[5] - 8.0f, ry + 34.0f), t.disk_color, FontStyle::MonoSmall, TextAlign::Right);
+            format_mbps(u_net, b, sizeof(b));
+            renderer_.draw_text_utf8(b, make_rect(cx[5] + 4.0f, ry, cx[6] - 8.0f, ry + 34.0f), u_net > 0 ? t.net_color : t.text_muted, FontStyle::MonoSmall, TextAlign::Right);
+            ht::win::fmt_a(b, sizeof(b), "%.1f%%", u_gpu);
+            renderer_.draw_text_utf8(b, make_rect(cx[6] + 4.0f, ry, cx[7] - 8.0f, ry + 34.0f), u_gpu >= 0.1f ? t.gpu_color : t.text_muted, FontStyle::MonoSmall, TextAlign::Right);
+        }
+        content_y += 34.0f;
+
+        if (expanded) {
+            // Sort user's owned processes by the active Users table sort column!
+            const int ucol = users_sort_col_;
+            const bool udesc = users_sort_desc_;
+            std::sort(owned.begin(), owned.end(), [&](const core::ProcessRecord* a, const core::ProcessRecord* b) {
+                int c = 0;
+                switch (ucol) {
+                    case 0: c = _stricmp(a->name, b->name); break;
+                    case 1: c = static_cast<int>(a->status) - static_cast<int>(b->status); break;
+                    case 2: c = (a->cpu_percent > b->cpu_percent) - (a->cpu_percent < b->cpu_percent); break;
+                    case 3: c = (a->private_bytes > b->private_bytes) - (a->private_bytes < b->private_bytes); break;
+                    case 4: {
+                        const uint64_t da = a->io_read_bps + a->io_write_bps;
+                        const uint64_t db = b->io_read_bps + b->io_write_bps;
+                        c = (da > db) - (da < db);
+                        break;
+                    }
+                    case 5: c = (a->net_bps > b->net_bps) - (a->net_bps < b->net_bps); break;
+                    case 6: c = (a->gpu_percent > b->gpu_percent) - (a->gpu_percent < b->gpu_percent); break;
+                    default: break;
+                }
+                if (c != 0) return udesc ? (c > 0) : (c < 0);
+                return a->private_bytes > b->private_bytes;
+            });
+
+            char b[32];
+            for (size_t k = 0; k < owned.size(); ++k) {
+                const float py = list_viewport_.top + content_y - scroll_offset_;
+                if (py + kRowHeight >= list_viewport_.top && py <= list_viewport_.bottom) {
+                    const auto* p = owned[k];
+                    const RectF pr = make_rect(list_viewport_.left, py, list_viewport_.right, py + kRowHeight);
+                    const bool is_sel = (p->pid == selected_pid_);
+                    theme::Color row_bg = (k % 2 == 1) ? zebra_bg : t.surface_card;
+                    if (is_sel) {
+                        row_bg = theme::blend_over(t.surface_selected, t.surface_card);
+                        renderer_.fill_rect(pr, row_bg);
+                        renderer_.fill_rect(make_rect(pr.left, pr.top + 3.0f, pr.left + 3.0f, pr.bottom - 3.0f), t.accent);
+                    } else if (k % 2 == 1) {
+                        renderer_.fill_rect(pr, row_bg);
+                    }
+
+                    if (!is_sel) {
+                        const theme::Color hc = win11_cell_heat(p->cpu_percent / 25.0f, t);
+                        if (hc.a > 0.01f) renderer_.fill_rect(make_rect(cx[2] + 1, py + 1, cx[3] - 1, py + kRowHeight - 1), theme::blend_over(hc, row_bg));
+                        const theme::Color hm = win11_cell_heat(static_cast<float>(p->private_bytes) / static_cast<float>(total_ram) * 6.0f, t);
+                        if (hm.a > 0.01f) renderer_.fill_rect(make_rect(cx[3] + 1, py + 1, cx[4] - 1, py + kRowHeight - 1), theme::blend_over(hm, row_bg));
+                    }
+                    add_hit(pr, HitProcessRow, static_cast<int>(k), p->pid);
+
+                    std::string raw(p->name, p->name_len);
+                    HICON ic = nullptr;
+                    std::string friendly;
+                    resolve_row_identity(to_lower_ascii(raw), p->pid, raw, {}, false, probe_budget, more_pending, ic, friendly);
+                    const float icy = py + (kRowHeight - 16.0f) * 0.5f;
+                    if (ic) renderer_.draw_hicon(ic, make_rect(cx[0] + 30.0f, icy, cx[0] + 46.0f, icy + 16.0f));
+                    else renderer_.draw_icon(theme::lucide::IconId::Layers, make_rect(cx[0] + 31.0f, icy + 1.0f, cx[0] + 45.0f, icy + 15.0f), t.text_muted, 1.45f);
+                    renderer_.draw_text_utf8(friendly, make_rect(cx[0] + 52.0f, py, cx[1] - 6.0f, py + kRowHeight),
+                                             t.text_primary, is_sel ? FontStyle::BodyMedium : FontStyle::Body);
+
+                    if (p->status == core::ProcessStatus::Efficiency) {
+                        renderer_.draw_pill(make_rect(cx[1] + 6.0f, py + 5.0f, cx[2] - 6.0f, py + kRowHeight - 5.0f),
+                                            L(i18n::S::StatusEfficiency), theme::with_alpha(t.ok, 0.16f), t.ok, FontStyle::SmallBold);
+                    } else if (p->status == core::ProcessStatus::Suspended) {
+                        renderer_.draw_pill(make_rect(cx[1] + 6.0f, py + 5.0f, cx[2] - 6.0f, py + kRowHeight - 5.0f),
+                                            L(i18n::S::StatusSuspended), theme::with_alpha(t.suspended, 0.18f), t.suspended, FontStyle::SmallBold);
+                    }
+
+                    ht::win::fmt_a(b, sizeof(b), "%.1f%%", p->cpu_percent);
+                    renderer_.draw_text_utf8(b, make_rect(cx[2] + 4.0f, py, cx[3] - 8.0f, py + kRowHeight),
+                                             p->cpu_percent >= 0.1f ? t.text_primary : t.text_muted, FontStyle::Mono, TextAlign::Right);
+                    core::ProcessModel::format_bytes(p->private_bytes, b, sizeof(b));
+                    renderer_.draw_text_utf8(b, make_rect(cx[3] + 4.0f, py, cx[4] - 8.0f, py + kRowHeight), t.text_primary, FontStyle::Mono, TextAlign::Right);
+                    const uint64_t dio = p->io_read_bps + p->io_write_bps;
+                    if (dio > 0) core::ProcessModel::format_rate(dio, b, sizeof(b));
+                    else ht::win::fmt_a(b, sizeof(b), "0 MB/s");
+                    renderer_.draw_text_utf8(b, make_rect(cx[4] + 4.0f, py, cx[5] - 8.0f, py + kRowHeight),
+                                             dio > 0 ? t.text_primary : t.text_muted, FontStyle::MonoSmall, TextAlign::Right);
+                    format_mbps(p->net_bps, b, sizeof(b));
+                    renderer_.draw_text_utf8(b, make_rect(cx[5] + 4.0f, py, cx[6] - 8.0f, py + kRowHeight),
+                                             p->net_bps > 0 ? t.net_color : t.text_muted, FontStyle::MonoSmall, TextAlign::Right);
+                    ht::win::fmt_a(b, sizeof(b), "%.1f%%", p->gpu_percent);
+                    renderer_.draw_text_utf8(b, make_rect(cx[6] + 4.0f, py, cx[7] - 8.0f, py + kRowHeight),
+                                             p->gpu_percent >= 0.1f ? t.gpu_color : t.text_muted, FontStyle::MonoSmall, TextAlign::Right);
+                }
+                content_y += kRowHeight;
+            }
+        }
+    }
+    renderer_.pop_clip();
+    if (more_pending) schedule_icon_probe_followup();
+
+    draw_vertical_scrollbar(t, make_rect(card.right - kScrollbarThickness, list_viewport_.top, card.right - 1.0f, list_viewport_.bottom),
+                            content_y, vh);
+}
+
+// =================================================================================================
+// PAGE 6: DETAILS (All 10 Columns Sortable + Independent Resize + Reorder + V & H Scrollbars!)
+// =================================================================================================
+void AppWindow::draw_details_page(const theme::SemanticTheme& t, RectF area) {
+    float y = area.top;
+    const wchar_t* d_title = L(i18n::S::NavDetails);
+    const float dt_w = std::ceil(renderer_.measure_text_width(d_title, FontStyle::Title));
+    renderer_.draw_text(d_title, make_rect(area.left, y, area.left + dt_w + 8.0f, y + 30.0f), t.text_primary, FontStyle::Title);
+
+    const bool has_sel = (selected_pid_ > 0);
+    const bool sel_explorer = is_selected_explorer();
+    float rx_cur = area.right;
+    auto push_btn = [&](const wchar_t* lbl, theme::Color col, int kind, bool en) {
+        const float bw = measure_button_w(theme::lucide::IconId::Count, lbl, 64.0f);
+        if (rx_cur - bw < area.left + dt_w + 12.0f) return;
+        draw_action_button(t, make_rect(rx_cur - bw, y + 1.0f, rx_cur, y + 30.0f), theme::lucide::IconId::Count, lbl, col, kind, en, 0, false);
+        rx_cur -= bw + 6.0f;
+    };
+    if (sel_explorer) {
+        push_btn(L(i18n::S::BtnRestart), t.warn, HitActionRestartExplorer, true);
+    } else {
+        push_btn(L(i18n::S::BtnEndTask), t.danger, HitActionEndTask, has_sel);
+    }
+    push_btn(L(i18n::S::BtnEndTree), t.warn, HitActionEndTree, has_sel && !sel_explorer);
+    push_btn(L(i18n::S::BtnAffinity), t.accent, HitActionAffinity, has_sel);
+    push_btn(L(i18n::S::BtnEcoMode), t.ok, HitActionEcoMode, has_sel);
+    push_btn(L(i18n::S::BtnOpenPath), t.text_secondary, HitActionOpenFolder, has_sel);
+
+    y += 36.0f;
+    const RectF card = make_rect(area.left, y, area.right, area.bottom);
+    renderer_.draw_card(card, t, 8.0f);
+
+    float total_cols_w = 0.0f;
+    for (int s = 0; s < kDetColCount; ++s) {
+        const int cid = det_col_order_[s];
+        if (det_col_vis_[cid]) total_cols_w += det_col_px_[cid];
+    }
+    const float view_w = std::max(100.0f, card.width() - kScrollbarThickness - 2.0f);
+    const bool need_hscroll = (total_cols_w > view_w + 1.0f);
+    const float hscroll_h = need_hscroll ? kScrollbarThickness : 0.0f;
+    horiz_scroll_ = std::clamp(horiz_scroll_, 0.0f, std::max(0.0f, total_cols_w - view_w));
+
+    const RectF hdr_clip = make_rect(card.left + 1, card.top + 1, card.right - kScrollbarThickness - 1, card.top + 32.0f);
+    renderer_.fill_rect(make_rect(card.left + 1, card.top + 1, card.right - 1, card.top + 32.0f), t.surface_subtle);
+    renderer_.draw_line(card.left, hdr_clip.bottom, card.right, hdr_clip.bottom, t.border_subtle, 1.0f);
+
+    const wchar_t* lbls[kDetColCount] = {L(i18n::S::ColImageName), L(i18n::S::ColPid), L(i18n::S::ColStatus),
+                                         L(i18n::S::ColUserName), L(i18n::S::ColCpu), L(i18n::S::ColPrivateWs),
+                                         L(i18n::S::ColCommitSize), L"GDI/USER", L(i18n::S::ColPriority), L(i18n::S::ColDescription)};
+    float col_left[kDetColCount]{}, col_right[kDetColCount]{};
+    float cx = card.left + 1.0f - horiz_scroll_;
+    renderer_.push_clip(hdr_clip);
+    for (int s = 0; s < kDetColCount; ++s) {
+        const int cid = det_col_order_[s];
+        if (!det_col_vis_[cid]) continue;
+        const float cw = det_col_px_[cid];
+        col_left[cid] = cx;
+        col_right[cid] = cx + cw;
+        const RectF cr = make_rect(cx, hdr_clip.top, cx + cw, hdr_clip.bottom);
+        if (drag_kind_ == DragKind::DetColReorder && drag_moved_ && drag_order_slot_ == s) {
+            renderer_.fill_rect(cr, theme::blend_over(theme::with_alpha(t.accent, 0.22f), t.surface_subtle));
+        }
+        if (s > 0) renderer_.draw_line(cx, hdr_clip.top + 5.0f, cx, hdr_clip.bottom - 5.0f, t.border_subtle, 1.0f);
+        const TextAlign al = (cid == 1 || cid == 4 || cid == 5 || cid == 6 || cid == 7) ? TextAlign::Right : TextAlign::Left;
+        const bool sorted = (details_sort_col_ == cid);
+        std::wstring htxt = lbls[cid];
+        if (sorted) htxt += details_sort_desc_ ? L" \u25BC" : L" \u25B2";
+        renderer_.draw_text(htxt, make_rect(cr.left + 6.0f, cr.top, cr.right - 6.0f, cr.bottom),
+                            sorted ? t.accent : t.text_secondary, FontStyle::SmallBold, al);
+        const RectF vis_cr = make_rect(std::max(cr.left, hdr_clip.left), cr.top, std::min(cr.right, hdr_clip.right), cr.bottom);
+        if (vis_cr.width() > 6.0f) add_hit(vis_cr, HitColumnHeader, cid, static_cast<uint32_t>(s));
+        if (cr.right >= hdr_clip.left && cr.right <= hdr_clip.right + 4.0f) {
+            add_hit(make_rect(cr.right - 4.0f, hdr_clip.top, cr.right + 4.0f, hdr_clip.bottom), HitColDivider, cid, 1);
+        }
+        if (drag_kind_ == DragKind::DetColReorder && drag_moved_ && drag_drop_slot_ == s) {
+            renderer_.fill_rect(make_rect(cx - 1.5f, hdr_clip.top + 2.0f, cx + 1.5f, hdr_clip.bottom - 2.0f), t.accent);
+        }
+        cx += cw;
+    }
+    renderer_.pop_clip();
+
+    list_viewport_ = make_rect(card.left + 1, hdr_clip.bottom + 1, card.right - kScrollbarThickness - 1, card.bottom - hscroll_h - 1);
+    const float vh = std::max(1.0f, list_viewport_.height());
+    const theme::Color zebra_bg = theme::blend_over(theme::with_alpha(t.surface_subtle, 0.30f), t.surface_card);
+    renderer_.push_clip(list_viewport_);
+    const size_t total_det = details_sorted_rec_idx_.size();
+    const size_t first = static_cast<size_t>(std::max(0.0f, scroll_offset_ / kRowHeight));
+    const size_t end = std::min(total_det, first + static_cast<size_t>(vh / kRowHeight) + 2);
+
+    int probes_budget = 28;
+    int icon_budget = 6;
+    bool icon_more = false;
+    for (size_t i = first; i < end; ++i) {
+        const uint32_t ridx = details_sorted_rec_idx_[i];
+        if (ridx >= snapshot_.processes.size()) continue;
+        const auto& p = snapshot_.processes[ridx];
+        const auto& meta = meta_cache_.get_or_probe(p, probes_budget > 0, true);
+        if (meta.probed_details && probes_budget > 0) --probes_budget;
+
+        const float ry = list_viewport_.top + static_cast<float>(i) * kRowHeight - scroll_offset_;
+        const RectF rr = make_rect(list_viewport_.left, ry, list_viewport_.right, ry + kRowHeight);
+        if (p.pid == selected_pid_) renderer_.fill_rect(rr, theme::blend_over(t.surface_selected, t.surface_card));
+        else if (static_cast<int>(i) == hovered_row_) renderer_.fill_rect(rr, theme::blend_over(t.surface_hover, t.surface_card));
+        else if (i % 2 == 1) renderer_.fill_rect(rr, zebra_bg);
+        add_hit(rr, HitProcessRow, static_cast<int>(i), p.pid);
+
+        char cell[32];
+        std::string raw_exe(p.name, p.name_len);
+        HICON ic = nullptr;
+        std::string friendly_desc;
+        resolve_row_identity(to_lower_ascii(raw_exe), p.pid, raw_exe, {}, false, icon_budget, icon_more, ic, friendly_desc);
+        const float icy = ry + (kRowHeight - 16.0f) * 0.5f;
+        if (ic) renderer_.draw_hicon(ic, make_rect(col_left[0] + 6.0f, icy, col_left[0] + 22.0f, icy + 16.0f));
+        else renderer_.draw_icon(theme::lucide::IconId::List, make_rect(col_left[0] + 7.0f, icy + 1.0f, col_left[0] + 21.0f, icy + 15.0f), t.text_muted, 1.5f);
+        renderer_.draw_text_utf8(raw_exe, make_rect(col_left[0] + 28.0f, ry, col_right[0] - 4, ry + kRowHeight), t.text_primary, FontStyle::Body);
+        if (det_col_vis_[1]) {
+            ht::win::fmt_a(cell, sizeof(cell), "%u", p.pid);
+            renderer_.draw_text_utf8(cell, make_rect(col_left[1] + 2, ry, col_right[1] - 6, ry + kRowHeight), t.text_muted, FontStyle::MonoSmall, TextAlign::Right);
+        }
+        if (det_col_vis_[2]) {
+            renderer_.draw_text_utf8(core::status_to_string(p.status), make_rect(col_left[2] + 4, ry, col_right[2] - 2, ry + kRowHeight),
+                                     p.status == core::ProcessStatus::Efficiency ? t.ok : (p.status == core::ProcessStatus::Suspended ? t.suspended : t.text_secondary), FontStyle::Small);
+        }
+        if (det_col_vis_[3]) {
+            renderer_.draw_text_utf8(meta.user_name.empty() ? "—" : meta.user_name, make_rect(col_left[3] + 4, ry, col_right[3] - 2, ry + kRowHeight), t.text_secondary, FontStyle::Small);
+        }
+        if (det_col_vis_[4]) {
+            ht::win::fmt_a(cell, sizeof(cell), "%.1f%%", p.cpu_percent);
+            renderer_.draw_text_utf8(cell, make_rect(col_left[4] + 2, ry, col_right[4] - 6, ry + kRowHeight), t.text_primary, FontStyle::MonoSmall, TextAlign::Right);
+        }
+        if (det_col_vis_[5]) {
+            core::ProcessModel::format_bytes(p.private_bytes > 0 ? p.private_bytes : p.working_set_bytes, cell, sizeof(cell));
+            renderer_.draw_text_utf8(cell, make_rect(col_left[5] + 2, ry, col_right[5] - 6, ry + kRowHeight), t.text_primary, FontStyle::MonoSmall, TextAlign::Right);
+        }
+        if (det_col_vis_[6]) {
+            core::ProcessModel::format_bytes(p.commit_bytes, cell, sizeof(cell));
+            renderer_.draw_text_utf8(cell, make_rect(col_left[6] + 2, ry, col_right[6] - 6, ry + kRowHeight), t.text_secondary, FontStyle::MonoSmall, TextAlign::Right);
+        }
+        if (det_col_vis_[7]) {
+            ht::win::fmt_a(cell, sizeof(cell), "%u/%u", meta.gdi_objects, meta.user_objects);
+            renderer_.draw_text_utf8(cell, make_rect(col_left[7] + 2, ry, col_right[7] - 6, ry + kRowHeight), t.text_muted, FontStyle::MonoSmall, TextAlign::Right);
+        }
+        if (det_col_vis_[8]) {
+            renderer_.draw_text_utf8(core::priority_to_string(meta.priority), make_rect(col_left[8] + 4, ry, col_right[8] - 2, ry + kRowHeight), t.text_secondary, FontStyle::Small);
+        }
+        if (det_col_vis_[9]) {
+            const std::string& desc_or_path = !meta.file_description.empty()
+                                                  ? meta.file_description
+                                                  : (!friendly_desc.empty() && friendly_desc != raw_exe ? friendly_desc : meta.full_path);
+            renderer_.draw_text_utf8(desc_or_path.empty() ? "—" : desc_or_path, make_rect(col_left[9] + 4, ry, col_right[9] - 6, ry + kRowHeight), t.text_muted, FontStyle::Small);
+        }
+    }
+    renderer_.pop_clip();
+    if (icon_more) schedule_icon_probe_followup();
+
+    draw_vertical_scrollbar(t, make_rect(card.right - kScrollbarThickness, list_viewport_.top, card.right - 1.0f, list_viewport_.bottom),
+                            static_cast<float>(total_det) * kRowHeight, vh);
+    if (need_hscroll) {
+        draw_horizontal_scrollbar(t, make_rect(card.left + 1.0f, card.bottom - kScrollbarThickness, card.right - kScrollbarThickness, card.bottom - 1.0f),
+                                  total_cols_w, view_w);
+    }
+}
+
+// =================================================================================================
+// PAGE 7: SERVICES (Sortable Columns + Friendly Display Names + Scrollbar!)
+// =================================================================================================
+void AppWindow::draw_services_page(const theme::SemanticTheme& t, RectF area) {
+    float y = area.top;
+    uint32_t running_cnt = 0;
+    for (const auto& s : services_) if (s.state == core::ServiceState::Running) ++running_cnt;
+    wchar_t title[96];
+    ht::win::fmt_w(title, 96, L"%ls (%u / %u)", L(i18n::S::NavServices), running_cnt, static_cast<unsigned>(services_.size()));
+    const float st_w = std::ceil(renderer_.measure_text_width(title, FontStyle::Title));
+    renderer_.draw_text(title, make_rect(area.left, y, area.left + st_w + 8.0f, y + 30.0f), t.text_primary, FontStyle::Title);
+
+    const bool has_sel = (selected_service_idx_ >= 0 && static_cast<size_t>(selected_service_idx_) < services_.size());
+    float rx_cur = area.right;
+    auto push_btn = [&](const wchar_t* lbl, theme::Color col, int kind, bool en) {
+        const float bw = measure_button_w(theme::lucide::IconId::Count, lbl, 56.0f);
+        if (rx_cur - bw < area.left + st_w + 12.0f) return;
+        draw_action_button(t, make_rect(rx_cur - bw, y + 1.0f, rx_cur, y + 30.0f), theme::lucide::IconId::Count, lbl, col, kind, en, 0, false);
+        rx_cur -= bw + 6.0f;
+    };
+    push_btn(L(i18n::S::BtnOpenServicesMmc), t.accent, HitOpenServicesMmc, true);
+    push_btn(L(i18n::S::BtnRefresh), t.text_primary, HitRefreshTab, true);
+    push_btn(L(i18n::S::BtnRestart), t.warn, HitServiceRestart, has_sel);
+    push_btn(L(i18n::S::BtnStop), t.danger, HitServiceStop, has_sel);
+    push_btn(L(i18n::S::BtnStart), t.ok, HitServiceStart, has_sel);
+
+    y += 36.0f;
+    const RectF card = make_rect(area.left, y, area.right, area.bottom);
+    renderer_.draw_card(card, t, 8.0f);
+
+    const float tw = card.width() - kScrollbarThickness - 2.0f;
+    const float cw[5] = {tw * 0.42f, tw * 0.22f, tw * 0.09f, tw * 0.14f, tw * 0.13f};
+    float cx[6]; cx[0] = card.left + 1.0f;
+    for (int i = 0; i < 5; ++i) cx[i + 1] = cx[i] + cw[i];
+
+    const RectF hdr = make_rect(card.left + 1, card.top + 1, card.right - 1, card.top + 32.0f);
+    renderer_.fill_rect(hdr, t.surface_subtle);
+    renderer_.draw_line(card.left, hdr.bottom, card.right, hdr.bottom, t.border_subtle, 1.0f);
+    const wchar_t* lbls[5] = {L(i18n::S::ColName), L(i18n::S::ColServiceName), L(i18n::S::ColPid), L(i18n::S::ColStatus), L(i18n::S::ColServiceType)};
+    for (int c = 0; c < 5; ++c) {
+        const RectF cr = make_rect(cx[c], hdr.top, cx[c + 1], hdr.bottom);
+        if (c > 0) renderer_.draw_line(cx[c], hdr.top + 5.0f, cx[c], hdr.bottom - 5.0f, t.border_subtle, 1.0f);
+        const bool sorted = (services_sort_col_ == c);
+        std::wstring txt = lbls[c];
+        if (sorted) txt += services_sort_desc_ ? L" \u25BC" : L" \u25B2";
+        renderer_.draw_text(txt, make_rect(cx[c] + 10.0f, hdr.top, cx[c + 1] - 8.0f, hdr.bottom),
+                            sorted ? t.accent : t.text_secondary, FontStyle::SmallBold, c == 2 ? TextAlign::Right : (c == 3 ? TextAlign::Center : TextAlign::Left));
+        add_hit(cr, HitTabColHeader, c);
+    }
+
+    list_viewport_ = make_rect(card.left + 1, hdr.bottom + 1, card.right - kScrollbarThickness - 1, card.bottom - 2);
+    const float vh = std::max(1.0f, list_viewport_.height());
+    const theme::Color zebra_bg = theme::blend_over(theme::with_alpha(t.surface_subtle, 0.30f), t.surface_card);
+    renderer_.push_clip(list_viewport_);
+    const size_t first = static_cast<size_t>(std::max(0.0f, scroll_offset_ / kRowHeight));
+    const size_t end = std::min(filtered_service_idx_.size(), first + static_cast<size_t>(vh / kRowHeight) + 2);
+    for (size_t i = first; i < end; ++i) {
+        const size_t real_idx = filtered_service_idx_[i];
+        const auto& s = services_[real_idx];
+        const float ry = list_viewport_.top + static_cast<float>(i) * kRowHeight - scroll_offset_;
+        const RectF rr = make_rect(list_viewport_.left, ry, list_viewport_.right, ry + kRowHeight);
+        if (static_cast<int>(real_idx) == selected_service_idx_) renderer_.fill_rect(rr, theme::blend_over(t.surface_selected, t.surface_card));
+        else if (static_cast<int>(i) == hovered_row_) renderer_.fill_rect(rr, theme::blend_over(t.surface_hover, t.surface_card));
+        else if (i % 2 == 1) renderer_.fill_rect(rr, zebra_bg);
+        add_hit(rr, HitServiceRow, static_cast<int>(real_idx));
+
+        const bool run = (s.state == core::ServiceState::Running);
+        const float icy = ry + (kRowHeight - 15.0f) * 0.5f;
+        renderer_.draw_icon(theme::lucide::IconId::Cog, make_rect(cx[0] + 10.0f, icy, cx[0] + 25.0f, icy + 15.0f),
+                            run ? t.accent : t.text_muted, 1.55f);
+        const std::string& friendly = !s.display_name.empty() ? s.display_name : s.name;
+        renderer_.draw_text_utf8(friendly, make_rect(cx[0] + 31.0f, ry, cx[1] - 6.0f, ry + kRowHeight), t.text_primary, FontStyle::BodyMedium);
+        renderer_.draw_text_utf8(s.name, make_rect(cx[1] + 10.0f, ry, cx[2] - 6.0f, ry + kRowHeight), t.text_muted, FontStyle::MonoSmall);
+        if (s.pid > 0) {
+            char pbuf[16]; ht::win::fmt_a(pbuf, sizeof(pbuf), "%u", s.pid);
+            renderer_.draw_text_utf8(pbuf, make_rect(cx[2] + 4.0f, ry, cx[3] - 8.0f, ry + kRowHeight), t.text_muted, FontStyle::MonoSmall, TextAlign::Right);
+        } else {
+            renderer_.draw_text(L"—", make_rect(cx[2] + 4.0f, ry, cx[3] - 8.0f, ry + kRowHeight), t.text_muted, FontStyle::MonoSmall, TextAlign::Right);
+        }
+        renderer_.draw_pill(make_rect(cx[3] + 10.0f, ry + 6.0f, cx[4] - 10.0f, ry + kRowHeight - 6.0f),
+                            run ? L(i18n::S::StateRunning) : L(i18n::S::StateStopped),
+                            theme::with_alpha(run ? t.ok : t.text_muted, 0.16f), run ? t.ok : t.text_muted, FontStyle::SmallBold);
+        renderer_.draw_text_utf8(s.group_hint, make_rect(cx[4] + 10.0f, ry, cx[5] - 8.0f, ry + kRowHeight), t.text_muted, FontStyle::Small);
+    }
+    renderer_.pop_clip();
+
+    draw_vertical_scrollbar(t, make_rect(card.right - kScrollbarThickness, list_viewport_.top, card.right - 1.0f, list_viewport_.bottom),
+                            static_cast<float>(filtered_service_idx_.size()) * kRowHeight, vh);
+}
+
+// =================================================================================================
+// PAGE 8: SETTINGS (Redesigned 6-Section Fluent 2 + Toggle Switches + Custom Hotkeys + Adaptive!)
+// =================================================================================================
+void AppWindow::draw_settings_page(const theme::SemanticTheme& t, RectF area) {
+    renderer_.draw_text(L(i18n::S::NavSettings), make_rect(area.left, area.top, area.right, area.top + 30.0f), t.text_primary, FontStyle::Title);
+
+    list_viewport_ = make_rect(area.left, area.top + 36.0f, area.right - kScrollbarThickness - 2.0f, area.bottom);
+    const float vh = std::max(1.0f, list_viewport_.height());
+    const float max_w = std::min(820.0f, list_viewport_.width());
+    const float x0 = list_viewport_.left;
+
+    renderer_.push_clip(list_viewport_);
+    float y = list_viewport_.top - scroll_offset_;
+    const float start_y = y;
+
+    auto draw_section_hdr = [&](const wchar_t* sec_title, bool first_sec = false) {
+        if (!first_sec) y += 10.0f;
+        const RectF r = make_rect(x0 + 2.0f, y, x0 + max_w, y + 24.0f);
+        if (r.bottom >= list_viewport_.top && r.top <= list_viewport_.bottom) {
+            renderer_.draw_text(sec_title, r, t.text_primary, FontStyle::Heading);
+        }
+        y += 28.0f;
+    };
+
+    auto draw_toggle_row = [&](const wchar_t* title, const wchar_t* desc, bool on, int hit_kind) {
+        const RectF r = make_rect(x0, y, x0 + max_w, y + 58.0f);
+        if (r.bottom >= list_viewport_.top && r.top <= list_viewport_.bottom) {
+            const bool hov = point_in_rect(hover_x_, hover_y_, r);
+            const bool prs = is_pressed(hit_kind);
+            const theme::Color card_bg = prs ? theme::blend_over(theme::with_alpha(t.accent, 0.08f), t.surface_card)
+                                             : (hov ? theme::blend_over(t.surface_hover, t.surface_card) : t.surface_card);
+            renderer_.fill_rounded_rect(r, 8.0f, card_bg);
+            renderer_.stroke_rounded_rect(r, 8.0f, (hov || prs) ? theme::blend_over(theme::with_alpha(t.accent, 0.45f), t.border_subtle) : t.border_subtle, 1.0f);
+
+            const wchar_t* state_txt = on ? L(i18n::S::ToggleOn) : L(i18n::S::ToggleOff);
+            const float st_w = std::ceil(renderer_.measure_text_width(state_txt, FontStyle::SmallBold));
+            const float sw_w = 42.0f;
+            const float sw_h = 20.0f;
+            const float right_reserve = sw_w + st_w + 34.0f;
+
+            renderer_.draw_text(title, make_rect(r.left + 16.0f, r.top + 9.0f, r.right - right_reserve, r.top + 29.0f), t.text_primary, FontStyle::BodyMedium);
+            renderer_.draw_text(desc, make_rect(r.left + 16.0f, r.top + 31.0f, r.right - right_reserve, r.bottom - 7.0f), t.text_muted, FontStyle::Small);
+
+            const RectF sw_r = make_rect(r.right - 16.0f - sw_w, r.top + (58.0f - sw_h) * 0.5f, r.right - 16.0f, r.top + (58.0f + sw_h) * 0.5f);
+            renderer_.draw_text(state_txt, make_rect(sw_r.left - st_w - 10.0f, r.top, sw_r.left - 8.0f, r.bottom),
+                                on ? t.accent : t.text_muted, FontStyle::SmallBold, TextAlign::Right);
+            renderer_.draw_toggle_switch(sw_r, on, hov, prs, t);
+            add_hit(r, hit_kind);
+        }
+        y += 64.0f;
+    };
+
+    struct ChipItem { const wchar_t* lbl; int param; bool active; };
+    auto draw_chip_card = [&](const wchar_t* title, const wchar_t* desc, const ChipItem* items, size_t count, int hit_kind) {
+        // Pre-measure multi-line flow layout so chips NEVER clip in any language or narrow window!
+        const float inner_w = std::max(120.0f, max_w - 32.0f);
+        float cur_x = 0.0f;
+        int rows = 1;
+        std::vector<float> widths(count);
+        for (size_t i = 0; i < count; ++i) {
+            widths[i] = measure_button_w(theme::lucide::IconId::Count, items[i].lbl, 58.0f);
+            if (cur_x > 0.0f && cur_x + widths[i] > inner_w) {
+                ++rows;
+                cur_x = 0.0f;
+            }
+            cur_x += widths[i] + 8.0f;
+        }
+        const float card_h = 56.0f + static_cast<float>(rows) * 32.0f;
+        const RectF r = make_rect(x0, y, x0 + max_w, y + card_h);
+        if (r.bottom >= list_viewport_.top && r.top <= list_viewport_.bottom) {
+            renderer_.draw_card(r, t, 8.0f);
+            renderer_.draw_text(title, make_rect(r.left + 16.0f, r.top + 9.0f, r.right - 16.0f, r.top + 28.0f), t.text_primary, FontStyle::BodyMedium);
+            renderer_.draw_text(desc, make_rect(r.left + 16.0f, r.top + 29.0f, r.right - 16.0f, r.top + 46.0f), t.text_muted, FontStyle::Small);
+
+            float bx = r.left + 16.0f;
+            float by = r.top + 52.0f;
+            for (size_t i = 0; i < count; ++i) {
+                if (bx > r.left + 16.5f && bx + widths[i] > r.right - 16.0f) {
+                    bx = r.left + 16.0f;
+                    by += 32.0f;
+                }
+                const RectF br = make_rect(bx, by, bx + widths[i], by + 26.0f);
+                draw_action_button(t, br, theme::lucide::IconId::Count, items[i].lbl, t.accent, hit_kind, true, items[i].param, items[i].active);
+                bx += widths[i] + 8.0f;
+            }
+        }
+        y += card_h + 6.0f;
+    };
+
+    // ── Section 1: 常规 (General) ──
+    draw_section_hdr(L(i18n::S::SetSecGeneral), true);
+    draw_toggle_row(L(i18n::S::SetReplaceTitle), L(i18n::S::SetReplaceDesc), taskmgr_replaced_, HitToggleReplaceTaskMgr);
+    {
+        const ChipItem lang_items[] = {
+            {L(i18n::S::SetLangAuto), static_cast<int>(i18n::LangChoice::Auto), lang_choice_ == i18n::LangChoice::Auto},
+            {L"简体中文", static_cast<int>(i18n::LangChoice::ZhCN), lang_choice_ == i18n::LangChoice::ZhCN},
+            {L"繁體中文", static_cast<int>(i18n::LangChoice::ZhTW), lang_choice_ == i18n::LangChoice::ZhTW},
+            {L"English", static_cast<int>(i18n::LangChoice::EnUS), lang_choice_ == i18n::LangChoice::EnUS},
+            {L"日本語", static_cast<int>(i18n::LangChoice::JaJP), lang_choice_ == i18n::LangChoice::JaJP},
+        };
+        draw_chip_card(L(i18n::S::SetLangTitle), L(i18n::S::SetLangDesc), lang_items, std::size(lang_items), HitSetLang);
+    }
+    draw_toggle_row(L(i18n::S::SetExpandGroupsTitle), L(i18n::S::SetExpandGroupsDesc), expand_groups_by_default_, HitToggleExpandGroups);
+
+    // ── Section 2: 外观与窗口 (Appearance & Window) ──
+    draw_section_hdr(L(i18n::S::SetSecAppearance));
+    {
+        const ChipItem theme_items[] = {
+            {theme::get_theme(theme::ThemeId::FluentDarkMica).display_name, static_cast<int>(theme::ThemeId::FluentDarkMica), theme_id_ == theme::ThemeId::FluentDarkMica},
+            {theme::get_theme(theme::ThemeId::FluentLightMica).display_name, static_cast<int>(theme::ThemeId::FluentLightMica), theme_id_ == theme::ThemeId::FluentLightMica},
+            {theme::get_theme(theme::ThemeId::CatppuccinMocha).display_name, static_cast<int>(theme::ThemeId::CatppuccinMocha), theme_id_ == theme::ThemeId::CatppuccinMocha},
+            {theme::get_theme(theme::ThemeId::CatppuccinMacchiato).display_name, static_cast<int>(theme::ThemeId::CatppuccinMacchiato), theme_id_ == theme::ThemeId::CatppuccinMacchiato},
+            {theme::get_theme(theme::ThemeId::CatppuccinLatte).display_name, static_cast<int>(theme::ThemeId::CatppuccinLatte), theme_id_ == theme::ThemeId::CatppuccinLatte},
+        };
+        draw_chip_card(L(i18n::S::SetThemeTitle), L(i18n::S::SetThemeDesc), theme_items, std::size(theme_items), HitSetThemeId);
+    }
+    {
+        const ChipItem start_items[] = {
+            {L(i18n::S::NavProcesses), static_cast<int>(NavPage::Processes), default_start_page_ == NavPage::Processes},
+            {L(i18n::S::NavPerformance), static_cast<int>(NavPage::Performance), default_start_page_ == NavPage::Performance},
+            {L(i18n::S::NavAppHistory), static_cast<int>(NavPage::AppHistory), default_start_page_ == NavPage::AppHistory},
+            {L(i18n::S::NavStartup), static_cast<int>(NavPage::Startup), default_start_page_ == NavPage::Startup},
+            {L(i18n::S::NavUsers), static_cast<int>(NavPage::Users), default_start_page_ == NavPage::Users},
+            {L(i18n::S::NavDetails), static_cast<int>(NavPage::Details), default_start_page_ == NavPage::Details},
+            {L(i18n::S::NavServices), static_cast<int>(NavPage::Services), default_start_page_ == NavPage::Services},
+        };
+        draw_chip_card(L(i18n::S::SetStartPageTitle), L(i18n::S::SetStartPageDesc), start_items, std::size(start_items), HitSetStartPage);
+    }
+    draw_toggle_row(L(i18n::S::SetAnimTitle), L(i18n::S::SetAnimDesc), animations_enabled_, HitToggleAnimations);
+    draw_toggle_row(L(i18n::S::SetAlwaysOnTopTitle), L(i18n::S::SetAlwaysOnTopDesc), always_on_top_, HitToggleAlwaysOnTop);
+    draw_toggle_row(L(i18n::S::SetMinTrayTitle), L(i18n::S::SetMinTrayDesc), minimize_to_tray_, HitToggleMinToTray);
+
+    // ── Section 3: 性能与监控 (Performance & Monitoring) ──
+    draw_section_hdr(L(i18n::S::SetSecPerformance));
+    {
+        const bool is_p = paused_.load();
+        const uint32_t cur_ms = refresh_ms_.load();
+        const ChipItem spd_items[] = {
+            {L(i18n::S::SpeedHigh), 500, !is_p && cur_ms == 500},
+            {L(i18n::S::SpeedNormal), 1000, !is_p && cur_ms == 1000},
+            {L(i18n::S::SpeedLow), 2000, !is_p && cur_ms == 2000},
+            {L(i18n::S::SpeedPaused), 0, is_p},
+        };
+        draw_chip_card(L(i18n::S::SetSpeedTitle), L(i18n::S::SetSpeedDesc), spd_items, std::size(spd_items), HitSetSpeedMs);
+    }
+
+    // ── Section 4: 键盘快捷键 (Customizable Keyboard Shortcuts) ──
+    {
+        y += 10.0f;
+        const wchar_t* rst_hk = L(i18n::S::HkResetDefaults);
+        const float rst_w = measure_button_w(theme::lucide::IconId::Count, rst_hk, 72.0f);
+        const RectF sec_r = make_rect(x0 + 2.0f, y, x0 + max_w, y + 26.0f);
+        if (sec_r.bottom >= list_viewport_.top && sec_r.top <= list_viewport_.bottom) {
+            renderer_.draw_text(L(i18n::S::SetSecShortcuts), make_rect(sec_r.left, sec_r.top, sec_r.right - rst_w - 8.0f, sec_r.bottom), t.text_primary, FontStyle::Heading);
+            draw_action_button(t, make_rect(sec_r.right - rst_w, sec_r.top, sec_r.right, sec_r.bottom),
+                               theme::lucide::IconId::Count, rst_hk, t.text_secondary, HitHotkeyReset, true, 0, false);
+        }
+        y += 32.0f;
+
+        static constexpr i18n::S kHkLabels[static_cast<size_t>(HotkeyAction::Count)] = {
+            i18n::S::HkPauseResume, i18n::S::HkRefreshNow, i18n::S::HkToggleRail,
+            i18n::S::HkToggleOverview, i18n::S::HkToggleGraph, i18n::S::HkToggleAnim,
+        };
+        const float row_h = 38.0f;
+        const float card_h = row_h * static_cast<float>(HotkeyAction::Count) + 8.0f;
+        const RectF cr = make_rect(x0, y, x0 + max_w, y + card_h);
+        if (cr.bottom >= list_viewport_.top && cr.top <= list_viewport_.bottom) {
+            renderer_.draw_card(cr, t, 8.0f);
+            for (size_t i = 0; i < static_cast<size_t>(HotkeyAction::Count); ++i) {
+                const float ry = cr.top + 4.0f + static_cast<float>(i) * row_h;
+                if (i > 0) {
+                    renderer_.draw_line(cr.left + 16.0f, ry, cr.right - 16.0f, ry, t.border_subtle, 1.0f);
+                }
+                const bool cap = (capturing_hotkey_idx_ == static_cast<int>(i));
+                const std::wstring key_txt = cap ? std::wstring(L(i18n::S::HkPressKey)) : format_hotkey(hotkeys_[i]);
+                const float kw = std::max(64.0f, std::ceil(renderer_.measure_text_width(key_txt, FontStyle::SmallBold)) + 24.0f);
+                renderer_.draw_text(L(kHkLabels[i]), make_rect(cr.left + 16.0f, ry, cr.right - kw - 28.0f, ry + row_h),
+                                    t.text_primary, FontStyle::Body);
+                const RectF kbtn = make_rect(cr.right - 16.0f - kw, ry + 6.0f, cr.right - 16.0f, ry + row_h - 6.0f);
+                draw_action_button(t, kbtn, theme::lucide::IconId::Count, key_txt.c_str(), t.accent, HitHotkeyBind, true, static_cast<int>(i), cap);
+            }
+        }
+        y += card_h + 6.0f;
+    }
+
+    // ── Section 5: 系统工具 (System Tools) ──
+    draw_section_hdr(L(i18n::S::SetSecTools));
+    {
+        const wchar_t* b1 = L(i18n::S::BtnOpenResMon);
+        const wchar_t* b2 = L(i18n::S::BtnOpenServices);
+        const wchar_t* b3 = L(i18n::S::BtnTrimMem);
+        const float w1 = measure_button_w(theme::lucide::IconId::Count, b1, 96.0f);
+        const float w2 = measure_button_w(theme::lucide::IconId::Count, b2, 88.0f);
+        const float w3 = measure_button_w(theme::lucide::IconId::Count, b3, 96.0f);
+        const RectF r = make_rect(x0, y, x0 + max_w, y + 86.0f);
+        if (r.bottom >= list_viewport_.top && r.top <= list_viewport_.bottom) {
+            renderer_.draw_card(r, t, 8.0f);
+            renderer_.draw_text(L(i18n::S::SetToolsDesc), make_rect(r.left + 16.0f, r.top + 10.0f, r.right - 16.0f, r.top + 30.0f), t.text_muted, FontStyle::Small);
+            float bx = r.left + 16.0f;
+            draw_action_button(t, make_rect(bx, r.top + 42.0f, bx + w1, r.top + 70.0f), theme::lucide::IconId::Count, b1, t.accent, HitOpenResMon);
+            bx += w1 + 8.0f;
+            draw_action_button(t, make_rect(bx, r.top + 42.0f, bx + w2, r.top + 70.0f), theme::lucide::IconId::Count, b2, t.accent, HitOpenServicesMmc);
+            bx += w2 + 8.0f;
+            draw_action_button(t, make_rect(bx, r.top + 42.0f, bx + w3, r.top + 70.0f), theme::lucide::IconId::Count, b3, t.accent, HitTrimMemory);
+        }
+        y += 92.0f;
+    }
+
+    // ── Section 6: 管理员权限 (Administrator Privileges) ──
+    draw_section_hdr(L(i18n::S::SetSecAdmin));
+    {
+        const RectF r = make_rect(x0, y, x0 + max_w, y + 80.0f);
+        if (r.bottom >= list_viewport_.top && r.top <= list_viewport_.bottom) {
+            renderer_.draw_card(r, t, 8.0f);
+            renderer_.draw_text(L(i18n::S::SetAdminDesc), make_rect(r.left + 16.0f, r.top + 10.0f, r.right - 16.0f, r.top + 30.0f), t.text_muted, FontStyle::Small);
+            const std::wstring status_line = std::wstring(L(i18n::S::AdminStatusLabel)) +
+                                             (is_admin_ ? L(i18n::S::AdminStatusElevated) : L(i18n::S::AdminStatusStandard));
+            const float btn_w = is_admin_ ? 0.0f : measure_button_w(theme::lucide::IconId::Count, L(i18n::S::BtnRelaunchAdmin), 120.0f);
+            renderer_.draw_text(status_line, make_rect(r.left + 16.0f, r.top + 38.0f, r.right - btn_w - 28.0f, r.top + 66.0f),
+                                is_admin_ ? t.ok : t.text_primary, FontStyle::BodyMedium);
+            if (!is_admin_) {
+                draw_action_button(t, make_rect(r.right - 16.0f - btn_w, r.top + 38.0f, r.right - 16.0f, r.top + 66.0f),
+                                   theme::lucide::IconId::Count, L(i18n::S::BtnRelaunchAdmin), t.accent, HitRelaunchAdmin, true, 0, true);
+            }
+        }
+        y += 88.0f;
+    }
+
+    renderer_.pop_clip();
+    const float total_h = y - start_y;
+    draw_vertical_scrollbar(t, make_rect(area.right - kScrollbarThickness, list_viewport_.top, area.right - 1.0f, list_viewport_.bottom),
+                            total_h, vh);
+}
+
+} // namespace ht::ui

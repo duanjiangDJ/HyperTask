@@ -1,0 +1,12 @@
+name: Feature Request
+description: Suggest a feature or optimization for HyperTask
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Feature Description
+      description: Explain what you would like to add and why it helps.
+    validations:
+      required: true

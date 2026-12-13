@@ -1,0 +1,873 @@
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <windows.h>
+#include <iphlpapi.h>
+#include <psapi.h>
+
+#include "nt_engine.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <unordered_set>
+#include <vector>
+
+namespace ht::core {
+namespace {
+
+using NTSTATUS = LONG;
+constexpr NTSTATUS kStatusSuccess = 0x00000000L;
+constexpr NTSTATUS kStatusInfoLengthMismatch = static_cast<NTSTATUS>(0xC0000004L);
+
+constexpr ULONG kSystemPerformanceInformation = 2;
+constexpr ULONG kSystemProcessInformation = 5;
+constexpr ULONG kSystemProcessorPerformanceInformation = 8;
+constexpr ULONG kSystemBasicProcessInformation = 252;
+
+using FnNtQuerySystemInformation = NTSTATUS(NTAPI*)(
+    ULONG SystemInformationClass,
+    PVOID SystemInformation,
+    ULONG SystemInformationLength,
+    PULONG ReturnLength);
+
+struct HT_UNICODE_STRING {
+    USHORT Length;
+    USHORT MaximumLength;
+    uint32_t Pad;
+    PWSTR Buffer;
+};
+static_assert(sizeof(HT_UNICODE_STRING) == 16);
+
+struct HT_CLIENT_ID {
+    uintptr_t UniqueProcess;
+    uintptr_t UniqueThread;
+};
+static_assert(sizeof(HT_CLIENT_ID) == 16);
+
+struct HT_SYSTEM_THREAD_INFORMATION {
+    LARGE_INTEGER KernelTime;
+    LARGE_INTEGER UserTime;
+    LARGE_INTEGER CreateTime;
+    ULONG WaitTime;
+    ULONG Pad0;
+    PVOID StartAddress;
+    HT_CLIENT_ID ClientId;
+    LONG Priority;
+    LONG BasePriority;
+    ULONG ContextSwitches;
+    ULONG ThreadState;
+    ULONG WaitReason;
+    ULONG Pad1;
+};
+static_assert(sizeof(HT_SYSTEM_THREAD_INFORMATION) == 80);
+
+struct HT_SYSTEM_PROCESS_INFORMATION {
+    ULONG NextEntryOffset;
+    ULONG NumberOfThreads;
+    LARGE_INTEGER WorkingSetPrivateSize;
+    ULONG HardFaultCount;
+    ULONG NumberOfThreadsHighWatermark;
+    ULONGLONG CycleTime;
+    LARGE_INTEGER CreateTime;
+    LARGE_INTEGER UserTime;
+    LARGE_INTEGER KernelTime;
+    HT_UNICODE_STRING ImageName;
+    LONG BasePriority;
+    ULONG Pad0;
+    uintptr_t UniqueProcessId;
+    uintptr_t InheritedFromUniqueProcessId;
+    ULONG HandleCount;
+    ULONG SessionId;
+    uintptr_t UniqueProcessKey;
+    SIZE_T PeakVirtualSize;
+    SIZE_T VirtualSize;
+    ULONG PageFaultCount;
+    ULONG Pad1;
+    SIZE_T PeakWorkingSetSize;
+    SIZE_T WorkingSetSize;
+    SIZE_T QuotaPeakPagedPoolUsage;
+    SIZE_T QuotaPagedPoolUsage;
+    SIZE_T QuotaPeakNonPagedPoolUsage;
+    SIZE_T QuotaNonPagedPoolUsage;
+    SIZE_T PagefileUsage;
+    SIZE_T PeakPagefileUsage;
+    SIZE_T PrivatePageCount;
+    LARGE_INTEGER ReadOperationCount;
+    LARGE_INTEGER WriteOperationCount;
+    LARGE_INTEGER OtherOperationCount;
+    LARGE_INTEGER ReadTransferCount;
+    LARGE_INTEGER WriteTransferCount;
+    LARGE_INTEGER OtherTransferCount;
+};
+static_assert(sizeof(HT_SYSTEM_PROCESS_INFORMATION) == 256);
+
+struct HT_SYSTEM_BASIC_PROCESS_INFORMATION {
+    ULONG NextEntryOffset;
+    ULONG Pad0;
+    uintptr_t UniqueProcessId;
+    uintptr_t InheritedFromUniqueProcessId;
+    uint64_t SequenceNumber;
+    HT_UNICODE_STRING ImageName;
+};
+static_assert(sizeof(HT_SYSTEM_BASIC_PROCESS_INFORMATION) == 48);
+
+struct HT_SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION {
+    LARGE_INTEGER IdleTime;
+    LARGE_INTEGER KernelTime;
+    LARGE_INTEGER UserTime;
+    LARGE_INTEGER DpcTime;
+    LARGE_INTEGER InterruptTime;
+    ULONG InterruptCount;
+    ULONG Pad;
+};
+static_assert(sizeof(HT_SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION) == 48);
+
+struct PidPrevEntry {
+    uint32_t pid = 0;
+    uint32_t gen = 0;
+    uint64_t create_time_100ns = 0;
+    uint64_t cpu_time_100ns = 0;
+    uint64_t read_bytes = 0;
+    uint64_t write_bytes = 0;
+};
+
+// Compact 2048-slot open-addressing map (80 KB each -> half the RAM of 4096 slots, still O(1) for <1400 procs)
+class FlatPidMap {
+public:
+    static constexpr size_t kSlots = 2048;
+    static constexpr size_t kMask = kSlots - 1;
+
+    FlatPidMap() : slots_(kSlots) {}
+
+    [[nodiscard]] const PidPrevEntry* find(uint32_t pid, uint64_t create_time, uint32_t expected_gen) const noexcept {
+        size_t idx = hash_pid(pid) & kMask;
+        for (size_t probe = 0; probe < 64; ++probe) {
+            const auto& e = slots_[idx];
+            if (e.gen != expected_gen) return nullptr;
+            if (e.pid == pid && e.create_time_100ns == create_time) return &e;
+            idx = (idx + 1) & kMask;
+        }
+        return nullptr;
+    }
+
+    void insert(const PidPrevEntry& entry) noexcept {
+        size_t idx = hash_pid(entry.pid) & kMask;
+        for (size_t probe = 0; probe < 64; ++probe) {
+            auto& e = slots_[idx];
+            if (e.gen != entry.gen || (e.pid == entry.pid && e.create_time_100ns == entry.create_time_100ns)) {
+                e = entry;
+                return;
+            }
+            idx = (idx + 1) & kMask;
+        }
+    }
+
+private:
+    static constexpr size_t hash_pid(uint32_t x) noexcept {
+        x ^= x >> 16;
+        x *= 0x7feb352du;
+        x ^= x >> 15;
+        x *= 0x846ca68bu;
+        x ^= x >> 16;
+        return static_cast<size_t>(x);
+    }
+
+    std::vector<PidPrevEntry> slots_;
+};
+
+uint8_t utf16_to_utf8_inline(const wchar_t* src, size_t wchar_len, char* dst, size_t dst_cap) noexcept {
+    if (!src || wchar_len == 0 || dst_cap <= 1) {
+        if (dst && dst_cap > 0) dst[0] = '\0';
+        return 0;
+    }
+    size_t out = 0;
+    const size_t limit = dst_cap - 1;
+    for (size_t i = 0; i < wchar_len && out < limit; ++i) {
+        const uint32_t ch = static_cast<uint16_t>(src[i]);
+        if (ch < 0x80u) {
+            dst[out++] = static_cast<char>(ch);
+        } else if (ch < 0x800u) {
+            if (out + 2 > limit) break;
+            dst[out++] = static_cast<char>(0xC0u | (ch >> 6));
+            dst[out++] = static_cast<char>(0x80u | (ch & 0x3Fu));
+        } else {
+            if (out + 3 > limit) break;
+            dst[out++] = static_cast<char>(0xE0u | (ch >> 12));
+            dst[out++] = static_cast<char>(0x80u | ((ch >> 6) & 0x3Fu));
+            dst[out++] = static_cast<char>(0x80u | (ch & 0x3Fu));
+        }
+    }
+    dst[out] = '\0';
+    return static_cast<uint8_t>(out);
+}
+
+uint8_t copy_ascii_inline(const char* src, char* dst, size_t dst_cap) noexcept {
+    size_t i = 0;
+    while (src[i] && i + 1 < dst_cap) {
+        dst[i] = src[i];
+        ++i;
+    }
+    dst[i] = '\0';
+    return static_cast<uint8_t>(i);
+}
+
+} // namespace
+
+struct NtEngine::Impl {
+    FnNtQuerySystemInformation nt_query_sys_info = nullptr;
+    uint32_t logical_cores = 1;
+    uint32_t self_pid = 0;
+    double qpc_freq_us = 1.0;
+
+    // Lean pre-allocated buffers (minimized RAM while avoiding steady-state reallocs)
+    std::vector<std::byte> proc_buf;
+    std::vector<std::byte> basic_buf;
+    bool supports_basic_252 = false;
+    uint64_t hybrid_tick_counter = 0;
+    std::vector<HT_SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION> cpu_cur;
+    // 24-slot zero-alloc rolling baseline ring (>=350ms integration window) eliminates 15.6ms kernel-tick
+    // quantization (0%/50%/100% stepping) when holding F5 at ~30Hz repeat rate!
+    static constexpr size_t kCpuRingCap = 24;
+    struct CpuRawSnap {
+        uint64_t qpc_us = 0;
+        std::vector<HT_SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION> cores;
+    };
+    std::array<CpuRawSnap, kCpuRingCap> cpu_ring_{};
+    size_t cpu_ring_head_ = 0;
+    size_t cpu_ring_count_ = 0;
+
+    // Reused scratch for sample_fast_tick (member-owned, no thread_local bloat)
+    std::vector<ProcessRecord> fast_prev_cache;
+    std::array<int32_t, 2048> fast_hash{};
+
+    FlatPidMap pid_maps[2];
+    uint32_t map_idx = 0;
+    uint32_t map_gen = 1;
+
+    uint64_t last_sys_qpc_us = 0;
+    uint64_t last_proc_qpc_us = 0;
+    uint64_t prev_net_rx = 0;
+    uint64_t prev_net_tx = 0;
+    bool has_net_prev = false;
+    uint64_t prev_sys_io_read = 0;
+    uint64_t prev_sys_io_write = 0;
+    bool has_sys_io_prev = false;
+    std::vector<NET_LUID> active_nic_luids;
+    uint64_t nic_refresh_tick = 0;
+    std::unordered_set<uint32_t> eco_pids;
+
+    uint64_t seq = 0;
+
+    Impl() {
+        LARGE_INTEGER freq{};
+        QueryPerformanceFrequency(&freq);
+        qpc_freq_us = static_cast<double>(freq.QuadPart) / 1'000'000.0;
+
+        SYSTEM_INFO si{};
+        GetSystemInfo(&si);
+        logical_cores = std::clamp<uint32_t>(si.dwNumberOfProcessors, 1, static_cast<uint32_t>(kMaxCores));
+        self_pid = GetCurrentProcessId();
+
+        if (HMODULE ntdll = GetModuleHandleW(L"ntdll.dll")) {
+            nt_query_sys_info = reinterpret_cast<FnNtQuerySystemInformation>(
+                reinterpret_cast<void*>(GetProcAddress(ntdll, "NtQuerySystemInformation")));
+        }
+
+        // Compact pre-sizing: ~512 KiB for Class 5 + 48 KiB for Class 252 (auto-grows only if needed)
+        proc_buf.resize(512 * 1024);
+        basic_buf.resize(48 * 1024);
+        cpu_cur.resize(logical_cores);
+        for (auto& slot : cpu_ring_) {
+            slot.qpc_us = 0;
+            slot.cores.resize(logical_cores);
+        }
+        active_nic_luids.reserve(8);
+        refresh_nic_list();
+
+        if (nt_query_sys_info) {
+            ULONG probe_len = 0;
+            const NTSTATUS st = nt_query_sys_info(
+                kSystemBasicProcessInformation,
+                basic_buf.data(),
+                static_cast<ULONG>(basic_buf.size()),
+                &probe_len);
+            supports_basic_252 = (st == kStatusSuccess && probe_len >= sizeof(HT_SYSTEM_BASIC_PROCESS_INFORMATION));
+        }
+    }
+
+    void refresh_nic_list() noexcept {
+        active_nic_luids.clear();
+        PMIB_IF_TABLE2 table = nullptr;
+        if (GetIfTable2(&table) != NO_ERROR || !table) return;
+        for (ULONG i = 0; i < table->NumEntries; ++i) {
+            const auto& row = table->Table[i];
+            if (row.OperStatus != IfOperStatusUp) continue;
+            if (row.Type == IF_TYPE_SOFTWARE_LOOPBACK || row.Type == IF_TYPE_TUNNEL) continue;
+            if (row.InterfaceAndOperStatusFlags.FilterInterface) continue;
+            if (!row.InterfaceAndOperStatusFlags.HardwareInterface) continue;
+            active_nic_luids.push_back(row.InterfaceLuid);
+        }
+        FreeMibTable(table);
+        nic_refresh_tick = GetTickCount64();
+    }
+
+    uint64_t now_us() const noexcept {
+        LARGE_INTEGER now{};
+        QueryPerformanceCounter(&now);
+        return static_cast<uint64_t>(static_cast<double>(now.QuadPart) / qpc_freq_us);
+    }
+
+    bool query_processes_raw(ULONG& out_len, uint64_t& alloc_count) noexcept {
+        if (!nt_query_sys_info) return false;
+        for (int attempt = 0; attempt < 4; ++attempt) {
+            ULONG ret_len = 0;
+            const NTSTATUS st = nt_query_sys_info(
+                kSystemProcessInformation,
+                proc_buf.data(),
+                static_cast<ULONG>(proc_buf.size()),
+                &ret_len);
+            if (st == kStatusSuccess) {
+                out_len = ret_len;
+                return true;
+            }
+            if (st == kStatusInfoLengthMismatch) {
+                const size_t new_size = std::max<size_t>(proc_buf.size() + 262144, static_cast<size_t>(ret_len) + 65536);
+                proc_buf.resize(new_size);
+                ++alloc_count;
+                continue;
+            }
+            return false;
+        }
+        return false;
+    }
+
+    bool query_basic_processes_raw(ULONG& out_len, uint64_t& alloc_count) noexcept {
+        if (!nt_query_sys_info || !supports_basic_252) return false;
+        for (int attempt = 0; attempt < 3; ++attempt) {
+            ULONG ret_len = 0;
+            const NTSTATUS st = nt_query_sys_info(
+                kSystemBasicProcessInformation,
+                basic_buf.data(),
+                static_cast<ULONG>(basic_buf.size()),
+                &ret_len);
+            if (st == kStatusSuccess) {
+                out_len = ret_len;
+                return true;
+            }
+            if (st == kStatusInfoLengthMismatch) {
+                const size_t new_size = std::max<size_t>(basic_buf.size() * 2, static_cast<size_t>(ret_len) + 16384);
+                basic_buf.resize(new_size);
+                ++alloc_count;
+                continue;
+            }
+            supports_basic_252 = false;
+            return false;
+        }
+        return false;
+    }
+
+    void sample_cpu(SystemTelemetry& sys) noexcept {
+        sys.logical_cores = logical_cores;
+        if (!nt_query_sys_info) return;
+
+        ULONG ret_len = 0;
+        const NTSTATUS st = nt_query_sys_info(
+            kSystemProcessorPerformanceInformation,
+            cpu_cur.data(),
+            static_cast<ULONG>(cpu_cur.size() * sizeof(HT_SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION)),
+            &ret_len);
+        if (st != kStatusSuccess) return;
+
+        const uint32_t count = std::min<uint32_t>(
+            logical_cores,
+            static_cast<uint32_t>(ret_len / sizeof(HT_SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION)));
+
+        const uint64_t now_t = now_us();
+        if (cpu_ring_count_ == 0) {
+            cpu_ring_[0].qpc_us = now_t;
+            std::memcpy(cpu_ring_[0].cores.data(), cpu_cur.data(), count * sizeof(HT_SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION));
+            cpu_ring_head_ = 0;
+            cpu_ring_count_ = 1;
+            return;
+        }
+
+        // Pick the newest historical snapshot at least 350 ms old (~22+ kernel clock ticks -> smooth <5% resolution),
+        // falling back to the oldest snapshot during the first 350 ms after startup so Wave 1 (~45 ms) still works!
+        constexpr uint64_t kMinCpuWindowUs = 350'000ULL;
+        size_t ref_idx = (cpu_ring_head_ + kCpuRingCap - (cpu_ring_count_ - 1)) % kCpuRingCap; // oldest
+        for (size_t back = 0; back < cpu_ring_count_; ++back) {
+            const size_t idx = (cpu_ring_head_ + kCpuRingCap - back) % kCpuRingCap;
+            if (now_t >= cpu_ring_[idx].qpc_us && (now_t - cpu_ring_[idx].qpc_us) >= kMinCpuWindowUs) {
+                ref_idx = idx;
+                break;
+            }
+        }
+        const auto& cpu_ref = cpu_ring_[ref_idx].cores;
+
+        double sum_total = 0.0;
+        double sum_kernel = 0.0;
+        double sum_user = 0.0;
+
+        for (uint32_t i = 0; i < count; ++i) {
+            const uint64_t d_idle = static_cast<uint64_t>(cpu_cur[i].IdleTime.QuadPart - cpu_ref[i].IdleTime.QuadPart);
+            const uint64_t d_kern_incl_idle = static_cast<uint64_t>(cpu_cur[i].KernelTime.QuadPart - cpu_ref[i].KernelTime.QuadPart);
+            const uint64_t d_user = static_cast<uint64_t>(cpu_cur[i].UserTime.QuadPart - cpu_ref[i].UserTime.QuadPart);
+            const uint64_t d_kern = (d_kern_incl_idle > d_idle) ? (d_kern_incl_idle - d_idle) : 0ULL;
+            const uint64_t d_sys = d_kern_incl_idle + d_user;
+
+            if (d_sys > 0) {
+                const double busy = static_cast<double>(d_kern + d_user) / static_cast<double>(d_sys) * 100.0;
+                const double kpct = static_cast<double>(d_kern) / static_cast<double>(d_sys) * 100.0;
+                const double upct = static_cast<double>(d_user) / static_cast<double>(d_sys) * 100.0;
+                sys.core_cpu_percent[i] = static_cast<float>(std::clamp(busy, 0.0, 100.0));
+                sum_total += std::clamp(busy, 0.0, 100.0);
+                sum_kernel += std::clamp(kpct, 0.0, 100.0);
+                sum_user += std::clamp(upct, 0.0, 100.0);
+            } else {
+                sys.core_cpu_percent[i] = 0.0f;
+            }
+        }
+
+        if (count > 0) {
+            sys.total_cpu_percent = static_cast<float>(sum_total / static_cast<double>(count));
+            sys.kernel_cpu_percent = static_cast<float>(sum_kernel / static_cast<double>(count));
+            sys.user_cpu_percent = static_cast<float>(sum_user / static_cast<double>(count));
+        }
+
+        cpu_ring_head_ = (cpu_ring_head_ + 1) % kCpuRingCap;
+        cpu_ring_[cpu_ring_head_].qpc_us = now_t;
+        std::memcpy(cpu_ring_[cpu_ring_head_].cores.data(), cpu_cur.data(), count * sizeof(HT_SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION));
+        if (cpu_ring_count_ < kCpuRingCap) ++cpu_ring_count_;
+    }
+
+    void sample_memory(SystemTelemetry& sys) noexcept {
+        MEMORYSTATUSEX ms{};
+        ms.dwLength = sizeof(ms);
+        if (GlobalMemoryStatusEx(&ms)) {
+            sys.mem_total_bytes = ms.ullTotalPhys;
+            sys.mem_available_bytes = ms.ullAvailPhys;
+            sys.mem_used_bytes = (ms.ullTotalPhys >= ms.ullAvailPhys) ? (ms.ullTotalPhys - ms.ullAvailPhys) : 0ULL;
+            sys.mem_load_percent = (ms.ullTotalPhys > 0)
+                                       ? static_cast<float>(static_cast<double>(sys.mem_used_bytes) /
+                                                            static_cast<double>(ms.ullTotalPhys) * 100.0)
+                                       : static_cast<float>(ms.dwMemoryLoad);
+        }
+
+        PERFORMANCE_INFORMATION pi{};
+        pi.cb = sizeof(pi);
+        if (GetPerformanceInfo(&pi, sizeof(pi))) {
+            const uint64_t ps = static_cast<uint64_t>(pi.PageSize);
+            sys.mem_commit_used_bytes = static_cast<uint64_t>(pi.CommitTotal) * ps;
+            sys.mem_commit_limit_bytes = static_cast<uint64_t>(pi.CommitLimit) * ps;
+            sys.mem_cached_bytes = static_cast<uint64_t>(pi.SystemCache) * ps;
+            sys.mem_paged_pool_bytes = static_cast<uint64_t>(pi.KernelPaged) * ps;
+            sys.mem_nonpaged_pool_bytes = static_cast<uint64_t>(pi.KernelNonpaged) * ps;
+            sys.process_count = static_cast<uint32_t>(pi.ProcessCount);
+            sys.thread_count = static_cast<uint32_t>(pi.ThreadCount);
+            sys.handle_count = static_cast<uint32_t>(pi.HandleCount);
+        }
+
+        PROCESS_MEMORY_COUNTERS_EX pmc{};
+        pmc.cb = sizeof(pmc);
+        if (GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&pmc), sizeof(pmc))) {
+            sys.self_working_set_bytes = pmc.WorkingSetSize;
+            sys.self_private_bytes = pmc.PrivateUsage;
+        }
+    }
+
+    void sample_disk_io_fast(SystemTelemetry& sys, double dt_sec) noexcept {
+        if (!nt_query_sys_info) return;
+        // SYSTEM_PERFORMANCE_INFORMATION begins with:
+        //   [0] IdleProcessTime (8 bytes)
+        //   [1] IoReadTransferCount (8 bytes)
+        //   [2] IoWriteTransferCount (8 bytes)
+        // Total struct size on Win10/11 x64 is ~344 bytes; pass 512 bytes aligned buffer.
+        alignas(8) uint64_t perf_buf[64]{};
+        ULONG ret_len = 0;
+        const NTSTATUS st = nt_query_sys_info(kSystemPerformanceInformation, perf_buf, sizeof(perf_buf), &ret_len);
+        if (st == kStatusSuccess && ret_len >= 24) {
+            const uint64_t cur_r = perf_buf[1];
+            const uint64_t cur_w = perf_buf[2];
+            if (has_sys_io_prev && dt_sec > 0.001) {
+                const uint64_t dr = (cur_r >= prev_sys_io_read) ? (cur_r - prev_sys_io_read) : 0ULL;
+                const uint64_t dw = (cur_w >= prev_sys_io_write) ? (cur_w - prev_sys_io_write) : 0ULL;
+                sys.disk_read_bps = static_cast<uint64_t>(static_cast<double>(dr) / dt_sec);
+                sys.disk_write_bps = static_cast<uint64_t>(static_cast<double>(dw) / dt_sec);
+            }
+            prev_sys_io_read = cur_r;
+            prev_sys_io_write = cur_w;
+            has_sys_io_prev = true;
+        }
+    }
+
+    void sample_network(SystemTelemetry& sys, double dt_sec) noexcept {
+        const uint64_t now_ms = GetTickCount64();
+        if (now_ms - nic_refresh_tick > 30000ULL) {
+            refresh_nic_list();
+        }
+
+        uint64_t total_rx = 0;
+        uint64_t total_tx = 0;
+        for (const auto& luid : active_nic_luids) {
+            MIB_IF_ROW2 row{};
+            row.InterfaceLuid = luid;
+            if (GetIfEntry2(&row) == NO_ERROR && row.OperStatus == IfOperStatusUp) {
+                total_rx += row.InOctets;
+                total_tx += row.OutOctets;
+            }
+        }
+
+        if (has_net_prev && dt_sec > 0.001) {
+            const uint64_t drx = (total_rx >= prev_net_rx) ? (total_rx - prev_net_rx) : 0ULL;
+            const uint64_t dtx = (total_tx >= prev_net_tx) ? (total_tx - prev_net_tx) : 0ULL;
+            sys.net_recv_bps = static_cast<uint64_t>(static_cast<double>(drx) / dt_sec);
+            sys.net_send_bps = static_cast<uint64_t>(static_cast<double>(dtx) / dt_sec);
+        }
+        prev_net_rx = total_rx;
+        prev_net_tx = total_tx;
+        has_net_prev = true;
+    }
+};
+
+NtEngine::NtEngine() : impl_(std::make_unique<Impl>()) {}
+NtEngine::~NtEngine() = default;
+
+uint32_t NtEngine::logical_cores() const noexcept {
+    return impl_->logical_cores;
+}
+
+void NtEngine::mark_efficiency_pid(uint32_t pid, bool enabled) noexcept {
+    if (enabled) impl_->eco_pids.insert(pid);
+    else impl_->eco_pids.erase(pid);
+}
+
+void NtEngine::trim_self_working_set() noexcept {
+    SetProcessWorkingSetSize(GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1));
+}
+
+bool NtEngine::sample_system_only(SystemSnapshot& out) noexcept {
+    const uint64_t t0 = impl_->now_us();
+    const double dt_sec = (impl_->last_sys_qpc_us > 0 && t0 > impl_->last_sys_qpc_us)
+                              ? static_cast<double>(t0 - impl_->last_sys_qpc_us) / 1'000'000.0
+                              : 0.0;
+    impl_->last_sys_qpc_us = t0;
+
+    SystemTelemetry& sys = out.sys;
+    sys.timestamp_us = t0;
+    sys.delta_seconds = dt_sec;
+    sys.uptime_seconds = GetTickCount64() / 1000ULL;
+
+    impl_->sample_cpu(sys);
+    impl_->sample_memory(sys);
+    impl_->sample_disk_io_fast(sys, dt_sec);
+    impl_->sample_network(sys, dt_sec);
+    sys.heap_allocs_per_tick = 0;
+
+    const uint64_t t1 = impl_->now_us();
+    sys.sample_duration_us = static_cast<double>(t1 >= t0 ? (t1 - t0) : 0ULL);
+
+    out.sequence = ++impl_->seq;
+    out.cpu_history.push(sys.total_cpu_percent);
+    out.kernel_history.push(sys.kernel_cpu_percent);
+    out.mem_history.push(sys.mem_load_percent);
+    out.disk_mbps_history.push(static_cast<float>(static_cast<double>(sys.disk_read_bps + sys.disk_write_bps) / (1024.0 * 1024.0)));
+    out.net_mbps_history.push(static_cast<float>(static_cast<double>(sys.net_recv_bps + sys.net_send_bps) / (1024.0 * 1024.0)));
+    return true;
+}
+
+bool NtEngine::sample_fast_tick(SystemSnapshot& out) noexcept {
+    if (!impl_->supports_basic_252) return sample(out);
+
+    const uint64_t t0 = impl_->now_us();
+    uint64_t allocs = 0;
+    if (out.processes.capacity() < 640) {
+        out.processes.reserve(640);
+        ++allocs;
+    }
+
+    const double dt_sec = (impl_->last_sys_qpc_us > 0 && t0 > impl_->last_sys_qpc_us)
+                              ? static_cast<double>(t0 - impl_->last_sys_qpc_us) / 1'000'000.0
+                              : 0.0;
+    impl_->last_sys_qpc_us = t0;
+
+    ULONG ret_len = 0;
+    if (!impl_->query_basic_processes_raw(ret_len, allocs)) {
+        return sample(out);
+    }
+
+    SystemTelemetry& sys = out.sys;
+    sys.timestamp_us = t0;
+    sys.delta_seconds = dt_sec;
+    sys.uptime_seconds = GetTickCount64() / 1000ULL;
+
+    impl_->sample_cpu(sys);
+    impl_->sample_memory(sys);
+    impl_->sample_disk_io_fast(sys, dt_sec);
+    impl_->sample_network(sys, dt_sec);
+
+    impl_->fast_hash.fill(-1);
+    impl_->fast_prev_cache.swap(out.processes);
+    for (size_t i = 0; i < impl_->fast_prev_cache.size(); ++i) {
+        uint32_t x = impl_->fast_prev_cache[i].pid;
+        x ^= x >> 16; x *= 0x7feb352du; x ^= x >> 15; x *= 0x846ca68bu; x ^= x >> 16;
+        size_t slot = x & 2047u;
+        for (size_t probe = 0; probe < 32; ++probe) {
+            if (impl_->fast_hash[slot] == -1) {
+                impl_->fast_hash[slot] = static_cast<int32_t>(i);
+                break;
+            }
+            slot = (slot + 1u) & 2047u;
+        }
+    }
+
+    out.processes.clear();
+    const auto* base = impl_->basic_buf.data();
+    const size_t limit = std::min<size_t>(ret_len, impl_->basic_buf.size());
+    size_t offset = 0;
+
+    while (offset + sizeof(HT_SYSTEM_BASIC_PROCESS_INFORMATION) <= limit) {
+        const auto* bp = reinterpret_cast<const HT_SYSTEM_BASIC_PROCESS_INFORMATION*>(base + offset);
+        const uint32_t pid = static_cast<uint32_t>(bp->UniqueProcessId);
+
+        ProcessRecord rec{};
+        bool reused = false;
+        uint32_t x = pid;
+        x ^= x >> 16; x *= 0x7feb352du; x ^= x >> 15; x *= 0x846ca68bu; x ^= x >> 16;
+        size_t slot = x & 2047u;
+        for (size_t probe = 0; probe < 32; ++probe) {
+            const int32_t idx = impl_->fast_hash[slot];
+            if (idx == -1) break;
+            if (impl_->fast_prev_cache[static_cast<size_t>(idx)].pid == pid) {
+                rec = impl_->fast_prev_cache[static_cast<size_t>(idx)];
+                reused = true;
+                break;
+            }
+            slot = (slot + 1u) & 2047u;
+        }
+
+        if (!reused) {
+            rec.pid = pid;
+            rec.parent_pid = static_cast<uint32_t>(bp->InheritedFromUniqueProcessId);
+            rec.status = (pid == 0 || pid == 4) ? ProcessStatus::System : ProcessStatus::Running;
+            if (pid == 0 && (!bp->ImageName.Buffer || bp->ImageName.Length == 0)) {
+                rec.name_len = copy_ascii_inline("System Idle Process", rec.name, kMaxNameLen);
+            } else if (bp->ImageName.Buffer && bp->ImageName.Length > 0) {
+                rec.name_len = utf16_to_utf8_inline(bp->ImageName.Buffer, bp->ImageName.Length / sizeof(wchar_t), rec.name, kMaxNameLen);
+            } else {
+                rec.name_len = copy_ascii_inline("System", rec.name, kMaxNameLen);
+            }
+        }
+        if (impl_->eco_pids.find(pid) != impl_->eco_pids.end() && rec.status != ProcessStatus::Suspended) {
+            rec.status = ProcessStatus::Efficiency;
+        }
+
+        if (out.processes.size() == out.processes.capacity()) ++allocs;
+        out.processes.push_back(rec);
+
+        if (bp->NextEntryOffset == 0) break;
+        offset += bp->NextEntryOffset;
+    }
+
+    sys.process_count = static_cast<uint32_t>(out.processes.size());
+    sys.heap_allocs_per_tick = allocs;
+
+    const uint64_t t1 = impl_->now_us();
+    sys.sample_duration_us = static_cast<double>(t1 >= t0 ? (t1 - t0) : 0ULL);
+
+    out.sequence = ++impl_->seq;
+    out.cpu_history.push(sys.total_cpu_percent);
+    out.kernel_history.push(sys.kernel_cpu_percent);
+    out.mem_history.push(sys.mem_load_percent);
+    out.disk_mbps_history.push(static_cast<float>(static_cast<double>(sys.disk_read_bps + sys.disk_write_bps) / (1024.0 * 1024.0)));
+    out.net_mbps_history.push(static_cast<float>(static_cast<double>(sys.net_recv_bps + sys.net_send_bps) / (1024.0 * 1024.0)));
+    return true;
+}
+
+bool NtEngine::sample_hybrid(SystemSnapshot& out) noexcept {
+    // Unified synchronized tick: samples hardware CPU/RAM/Net and process deltas at the exact same instant
+    // so hardware totals and per-process CPU% stay 100% locked together and match Windows Task Manager.
+    return sample(out);
+}
+
+bool NtEngine::sample(SystemSnapshot& out) noexcept {
+    const uint64_t t0 = impl_->now_us();
+    uint64_t allocs = 0;
+
+    if (out.processes.capacity() < 640) {
+        out.processes.reserve(640);
+        ++allocs;
+    }
+
+    const double sys_dt_sec = (impl_->last_sys_qpc_us > 0 && t0 > impl_->last_sys_qpc_us)
+                                  ? static_cast<double>(t0 - impl_->last_sys_qpc_us) / 1'000'000.0
+                                  : 0.0;
+    const double proc_dt_sec = (impl_->last_proc_qpc_us > 0 && t0 > impl_->last_proc_qpc_us)
+                                   ? static_cast<double>(t0 - impl_->last_proc_qpc_us) / 1'000'000.0
+                                   : 0.0;
+    const double proc_dt_100ns = proc_dt_sec * 10'000'000.0;
+    impl_->last_sys_qpc_us = t0;
+    impl_->last_proc_qpc_us = t0;
+
+    ULONG ret_len = 0;
+    if (!impl_->query_processes_raw(ret_len, allocs)) {
+        return false;
+    }
+
+    SystemTelemetry& sys = out.sys;
+    sys.timestamp_us = t0;
+    sys.delta_seconds = proc_dt_sec;
+    sys.uptime_seconds = GetTickCount64() / 1000ULL;
+
+    impl_->sample_cpu(sys);
+    impl_->sample_memory(sys);
+    impl_->sample_network(sys, sys_dt_sec);
+
+    const FlatPidMap& prev_map = impl_->pid_maps[impl_->map_idx];
+    const uint32_t prev_gen = impl_->map_gen;
+    const uint32_t next_map_idx = impl_->map_idx ^ 1u;
+    const uint32_t next_gen = impl_->map_gen + 1u;
+    FlatPidMap& cur_map = impl_->pid_maps[next_map_idx];
+
+    out.processes.clear();
+
+    uint32_t total_threads = 0;
+    uint32_t total_handles = 0;
+    uint64_t total_disk_read = 0;
+    uint64_t total_disk_write = 0;
+    float self_cpu = 0.0f;
+
+    const auto* base = impl_->proc_buf.data();
+    const size_t buf_limit = impl_->proc_buf.size();
+    size_t offset = 0;
+
+    while (offset + sizeof(HT_SYSTEM_PROCESS_INFORMATION) <= buf_limit) {
+        const auto* spi = reinterpret_cast<const HT_SYSTEM_PROCESS_INFORMATION*>(base + offset);
+
+        ProcessRecord rec{};
+        rec.pid = static_cast<uint32_t>(spi->UniqueProcessId);
+        rec.parent_pid = static_cast<uint32_t>(spi->InheritedFromUniqueProcessId);
+        rec.session_id = spi->SessionId;
+        rec.thread_count = spi->NumberOfThreads;
+        rec.handle_count = spi->HandleCount;
+        rec.base_priority = spi->BasePriority;
+
+        rec.working_set_bytes = static_cast<uint64_t>(spi->WorkingSetSize);
+        // Exact Win10/11 Task Manager "Memory (Active Private Working Set)" = SYSTEM_PROCESS_INFORMATION::WorkingSetPrivateSize
+        rec.private_bytes = (spi->WorkingSetPrivateSize.QuadPart > 0)
+                                ? static_cast<uint64_t>(spi->WorkingSetPrivateSize.QuadPart)
+                                : ((rec.pid <= 4) ? rec.working_set_bytes : 0ULL);
+        rec.commit_bytes = static_cast<uint64_t>(spi->PagefileUsage);
+        rec.peak_working_set_bytes = static_cast<uint64_t>(spi->PeakWorkingSetSize);
+        rec.total_cpu_time_100ns = static_cast<uint64_t>(spi->KernelTime.QuadPart + spi->UserTime.QuadPart);
+        rec.create_time_100ns = static_cast<uint64_t>(spi->CreateTime.QuadPart);
+
+        const uint64_t cur_read = spi->ReadTransferCount.QuadPart > 0
+                                      ? static_cast<uint64_t>(spi->ReadTransferCount.QuadPart)
+                                      : 0ULL;
+        const uint64_t cur_write = spi->WriteTransferCount.QuadPart > 0
+                                       ? static_cast<uint64_t>(spi->WriteTransferCount.QuadPart)
+                                       : 0ULL;
+        rec.io_read_total_bytes = cur_read;
+        rec.io_write_total_bytes = cur_write;
+
+        if (rec.pid == 0 && (!spi->ImageName.Buffer || spi->ImageName.Length == 0)) {
+            rec.name_len = copy_ascii_inline("System Idle Process", rec.name, kMaxNameLen);
+        } else if (spi->ImageName.Buffer && spi->ImageName.Length > 0) {
+            rec.name_len = utf16_to_utf8_inline(
+                spi->ImageName.Buffer, spi->ImageName.Length / sizeof(wchar_t), rec.name, kMaxNameLen);
+        } else {
+            rec.name_len = copy_ascii_inline("System", rec.name, kMaxNameLen);
+        }
+
+        if (proc_dt_sec > 0.05) {
+            if (const auto* prev = prev_map.find(rec.pid, rec.create_time_100ns, prev_gen)) {
+                if (rec.pid != 0 && rec.total_cpu_time_100ns >= prev->cpu_time_100ns && proc_dt_100ns > 1.0) {
+                    const double dcpu = static_cast<double>(rec.total_cpu_time_100ns - prev->cpu_time_100ns);
+                    const double pct = (dcpu / (proc_dt_100ns * static_cast<double>(impl_->logical_cores))) * 100.0;
+                    rec.cpu_percent = static_cast<float>(std::clamp(pct, 0.0, 100.0));
+                }
+                if (cur_read >= prev->read_bytes) {
+                    rec.io_read_bps = static_cast<uint64_t>(static_cast<double>(cur_read - prev->read_bytes) / proc_dt_sec);
+                }
+                if (cur_write >= prev->write_bytes) {
+                    rec.io_write_bps = static_cast<uint64_t>(static_cast<double>(cur_write - prev->write_bytes) / proc_dt_sec);
+                }
+            }
+        }
+
+        cur_map.insert(PidPrevEntry{
+            rec.pid, next_gen, rec.create_time_100ns, rec.total_cpu_time_100ns, cur_read, cur_write,
+        });
+
+        bool all_suspended = (rec.pid > 4 && spi->NumberOfThreads > 0);
+        const size_t threads_offset = offset + sizeof(HT_SYSTEM_PROCESS_INFORMATION);
+        const size_t threads_bytes = static_cast<size_t>(spi->NumberOfThreads) * sizeof(HT_SYSTEM_THREAD_INFORMATION);
+        if (all_suspended && threads_offset + threads_bytes <= buf_limit) {
+            const auto* threads = reinterpret_cast<const HT_SYSTEM_THREAD_INFORMATION*>(base + threads_offset);
+            for (ULONG t = 0; t < spi->NumberOfThreads; ++t) {
+                if (threads[t].ThreadState != 5 || threads[t].WaitReason != 5) {
+                    all_suspended = false;
+                    break;
+                }
+            }
+        } else {
+            all_suspended = false;
+        }
+
+        if (rec.pid == 0 || rec.pid == 4) {
+            rec.status = ProcessStatus::System;
+        } else if (all_suspended) {
+            rec.status = ProcessStatus::Suspended;
+        } else if (impl_->eco_pids.find(rec.pid) != impl_->eco_pids.end() || rec.base_priority <= 4) {
+            rec.status = ProcessStatus::Efficiency;
+        } else if (rec.cpu_percent >= 25.0f) {
+            rec.status = ProcessStatus::HighUsage;
+        } else {
+            rec.status = ProcessStatus::Running;
+        }
+
+        if (rec.pid == impl_->self_pid) {
+            self_cpu = rec.cpu_percent;
+        }
+
+        total_threads += rec.thread_count;
+        total_handles += rec.handle_count;
+        if (rec.pid > 0) {
+            total_disk_read += rec.io_read_bps;
+            total_disk_write += rec.io_write_bps;
+        }
+
+        if (out.processes.size() == out.processes.capacity()) ++allocs;
+        out.processes.push_back(rec);
+
+        if (spi->NextEntryOffset == 0) break;
+        offset += spi->NextEntryOffset;
+    }
+
+    impl_->map_idx = next_map_idx;
+    impl_->map_gen = (next_gen == 0xFFFFFFFFu) ? 1u : next_gen;
+
+    sys.process_count = static_cast<uint32_t>(out.processes.size());
+    sys.thread_count = total_threads;
+    sys.handle_count = total_handles;
+    sys.disk_read_bps = total_disk_read;
+    sys.disk_write_bps = total_disk_write;
+    sys.self_cpu_percent = self_cpu;
+    sys.heap_allocs_per_tick = allocs;
+
+    const uint64_t t1 = impl_->now_us();
+    sys.sample_duration_us = static_cast<double>(t1 >= t0 ? (t1 - t0) : 0ULL);
+
+    out.sequence = ++impl_->seq;
+    out.cpu_history.push(sys.total_cpu_percent);
+    out.kernel_history.push(sys.kernel_cpu_percent);
+    out.mem_history.push(sys.mem_load_percent);
+    out.disk_mbps_history.push(static_cast<float>(static_cast<double>(sys.disk_read_bps + sys.disk_write_bps) / (1024.0 * 1024.0)));
+    out.net_mbps_history.push(static_cast<float>(static_cast<double>(sys.net_recv_bps + sys.net_send_bps) / (1024.0 * 1024.0)));
+    return true;
+}
+
+} // namespace ht::core

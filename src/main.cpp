@@ -1,0 +1,123 @@
+#include "core/process_ops.hpp"
+#include "core/win_compat.hpp"
+#include "ui/app_window.hpp"
+
+#include <windows.h>
+
+#include <string>
+#include <vector>
+
+namespace {
+
+// Zero-Shell32 command line tokenizer (avoids importing shell32!CommandLineToArgvW!)
+std::vector<std::wstring> split_cmdline(const wchar_t* cmd) {
+    std::vector<std::wstring> args;
+    if (!cmd) return args;
+    const wchar_t* p = cmd;
+    while (*p) {
+        while (*p == L' ' || *p == L'\t') ++p;
+        if (!*p) break;
+        std::wstring arg;
+        bool in_quotes = false;
+        while (*p) {
+            if (*p == L'"') {
+                in_quotes = !in_quotes;
+                ++p;
+            } else if (!in_quotes && (*p == L' ' || *p == L'\t')) {
+                break;
+            } else {
+                arg.push_back(*p++);
+            }
+        }
+        if (!arg.empty()) args.push_back(std::move(arg));
+    }
+    return args;
+}
+
+bool iequals_w(const std::wstring& a, const wchar_t* b) noexcept {
+    return _wcsicmp(a.c_str(), b) == 0;
+}
+
+} // namespace
+
+int main() {
+    LARGE_INTEGER start_qpc{};
+    QueryPerformanceCounter(&start_qpc);
+    ht::win::enable_per_monitor_dpi_v2();
+
+    DWORD pids[2]{};
+    if (GetConsoleProcessList(pids, 2) == 1) {
+        FreeConsole();
+    }
+
+    const auto args = split_cmdline(GetCommandLineW());
+    int initial_tab = -1;
+    int show_cmd = SW_SHOWNORMAL;
+    bool force_new = false;
+    std::wstring bench_out;
+
+    for (size_t i = 1; i < args.size(); ++i) {
+        const auto& a = args[i];
+        if (iequals_w(a, L"--install-replace")) {
+            auto res = ht::core::set_taskmgr_replaced_direct(true);
+            return res.ok ? 0 : 1;
+        }
+        if (iequals_w(a, L"--uninstall-replace")) {
+            auto res = ht::core::set_taskmgr_replaced_direct(false);
+            return res.ok ? 0 : 1;
+        }
+        if (iequals_w(a, L"--replaced")) {
+            // Skip the forwarded original "C:\Windows\System32\taskmgr.exe" path passed by Windows IFEO
+            if (i + 1 < args.size()) {
+                std::wstring low = args[i + 1];
+                for (wchar_t& c : low) if (c >= L'A' && c <= L'Z') c = static_cast<wchar_t>(c | 0x20);
+                if (low.find(L"taskmgr") != std::wstring::npos) ++i;
+            }
+            continue;
+        }
+        if (iequals_w(a, L"--elevated-relaunch") || iequals_w(a, L"--force-new")) {
+            force_new = true;
+            continue;
+        }
+        if (iequals_w(a, L"--bench-startup") && i + 1 < args.size()) {
+            bench_out = args[++i];
+            force_new = true;
+            continue;
+        }
+        if (iequals_w(a, L"/d") || iequals_w(a, L"-m") || iequals_w(a, L"--minimized")) {
+            show_cmd = SW_SHOWMINNOACTIVE;
+            continue;
+        }
+        // Standard Windows taskmgr.exe tab flags: /0 .. /7 (or -0 .. -7)
+        if (a.size() == 2 && (a[0] == L'/' || a[0] == L'-') && a[1] >= L'0' && a[1] <= L'7') {
+            initial_tab = static_cast<int>(a[1] - L'0');
+            continue;
+        }
+    }
+
+    // Single-instance activation: when opened via Ctrl+Shift+Esc / Taskbar / taskmgr while already running,
+    // immediately bring the live HyperTask window to the foreground instead of spawning a duplicate!
+    if (!force_new) {
+        if (HWND existing = FindWindowW(L"HyperTaskMainWindow", nullptr)) {
+            PostMessageW(existing, WM_APP + 3, static_cast<WPARAM>(initial_tab), 0);
+            SetForegroundWindow(existing);
+            return 0;
+        }
+    } else {
+        // Wait briefly for the previous non-elevated instance to close during Admin relaunch
+        for (int tries = 0; tries < 25; ++tries) {
+            if (!FindWindowW(L"HyperTaskMainWindow", nullptr)) break;
+            Sleep(20);
+        }
+    }
+
+    ht::ui::AppWindow app;
+    if (!bench_out.empty()) {
+        app.configure_startup_bench(start_qpc.QuadPart, bench_out);
+    }
+    if (!app.create(GetModuleHandleW(nullptr), show_cmd, initial_tab)) {
+        MessageBoxW(nullptr, L"Failed to initialize HyperTask window.", L"HyperTask", MB_ICONERROR);
+        return 1;
+    }
+    return app.run_message_loop();
+}

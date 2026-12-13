@@ -1,0 +1,24 @@
+name: Bug Report
+description: Report a bug, crash, or inaccurate metric in HyperTask
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: HyperTask Version & Windows Build
+      placeholder: "e.g. v1.0.0 on Windows 11 24H2 (26100), standard/admin user"
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the issue and steps to reproduce.
+    validations:
+      required: true
+  - type: textarea
+    id: hardware
+    attributes:
+      label: Hardware (optional)
+      placeholder: "CPU / GPU / NPU / Monitor DPI scaling"
