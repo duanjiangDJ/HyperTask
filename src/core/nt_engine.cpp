@@ -137,7 +137,7 @@ struct PidPrevEntry {
 // Compact 2048-slot open-addressing map (80 KB each -> half the RAM of 4096 slots, still O(1) for <1400 procs)
 class FlatPidMap {
 public:
-    static constexpr size_t kSlots = 2048;
+    static constexpr size_t kSlots = 1024;
     static constexpr size_t kMask = kSlots - 1;
 
     FlatPidMap() : slots_(kSlots) {}
@@ -225,6 +225,7 @@ struct NtEngine::Impl {
     // Lean pre-allocated buffers (minimized RAM while avoiding steady-state reallocs)
     std::vector<std::byte> proc_buf;
     std::vector<std::byte> basic_buf;
+    bool basic_252_probed = false;
     bool supports_basic_252 = false;
     uint64_t hybrid_tick_counter = 0;
     std::vector<HT_SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION> cpu_cur;
@@ -295,9 +296,8 @@ struct NtEngine::Impl {
                 reinterpret_cast<void*>(GetProcAddress(ntdll, "NtQuerySystemInformation")));
         }
 
-        // Compact pre-sizing: ~512 KiB for Class 5 + 48 KiB for Class 252 (auto-grows only if needed)
-        proc_buf.resize(512 * 1024);
-        basic_buf.resize(48 * 1024);
+        // Compact pre-sizing: ~384 KiB for Class 5 (auto-grows only if needed); basic_buf is lazy-allocated on demand!
+        proc_buf.resize(384 * 1024);
         cpu_cur.resize(logical_cores);
         for (auto& slot : cpu_ring_) {
             slot.qpc_us = 0;
@@ -305,16 +305,6 @@ struct NtEngine::Impl {
         }
         active_nic_luids.reserve(8);
         refresh_nic_list();
-
-        if (nt_query_sys_info) {
-            ULONG probe_len = 0;
-            const NTSTATUS st = nt_query_sys_info(
-                kSystemBasicProcessInformation,
-                basic_buf.data(),
-                static_cast<ULONG>(basic_buf.size()),
-                &probe_len);
-            supports_basic_252 = (st == kStatusSuccess && probe_len >= sizeof(HT_SYSTEM_BASIC_PROCESS_INFORMATION));
-        }
     }
 
     void refresh_nic_list() noexcept {
@@ -364,7 +354,22 @@ struct NtEngine::Impl {
     }
 
     bool query_basic_processes_raw(ULONG& out_len, uint64_t& alloc_count) noexcept {
-        if (!nt_query_sys_info || !supports_basic_252) return false;
+        if (!nt_query_sys_info) return false;
+        if (!basic_252_probed) {
+            basic_252_probed = true;
+            if (basic_buf.size() < 48 * 1024) {
+                basic_buf.resize(48 * 1024);
+                ++alloc_count;
+            }
+            ULONG probe_len = 0;
+            const NTSTATUS st = nt_query_sys_info(
+                kSystemBasicProcessInformation,
+                basic_buf.data(),
+                static_cast<ULONG>(basic_buf.size()),
+                &probe_len);
+            supports_basic_252 = (st == kStatusSuccess && probe_len >= sizeof(HT_SYSTEM_BASIC_PROCESS_INFORMATION));
+        }
+        if (!supports_basic_252) return false;
         for (int attempt = 0; attempt < 3; ++attempt) {
             ULONG ret_len = 0;
             const NTSTATUS st = nt_query_sys_info(
@@ -637,8 +642,6 @@ bool NtEngine::sample_system_only(SystemSnapshot& out) noexcept {
 }
 
 bool NtEngine::sample_fast_tick(SystemSnapshot& out) noexcept {
-    if (!impl_->supports_basic_252) return sample(out);
-
     const uint64_t t0 = impl_->now_us();
     uint64_t allocs = 0;
     if (out.processes.capacity() < 640) {

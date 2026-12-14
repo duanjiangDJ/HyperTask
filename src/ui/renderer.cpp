@@ -1,6 +1,7 @@
 #include "renderer.hpp"
 #include "../core/win_compat.hpp"
 
+#include <cpuid.h>
 #include <immintrin.h>
 
 #include <algorithm>
@@ -58,12 +59,23 @@ inline void blend_row_const(uint32_t* __restrict dst, const uint32_t* __restrict
 
 } // namespace
 
+inline bool detect_avx2_support() noexcept {
+    unsigned int eax = 0, ebx = 0, ecx = 0, edx = 0;
+    if (!__get_cpuid(1, &eax, &ebx, &ecx, &edx)) return false;
+    // Check OSXSAVE (ECX bit 27) & AVX (ECX bit 28)
+    if ((ecx & ((1u << 27) | (1u << 28))) != ((1u << 27) | (1u << 28))) return false;
+    unsigned int xcr0_lo = 0, xcr0_hi = 0;
+    __asm__ volatile("xgetbv" : "=a"(xcr0_lo), "=d"(xcr0_hi) : "c"(0));
+    if ((xcr0_lo & 0x6u) != 0x6u) return false;
+    if (!__get_cpuid_count(7, 0, &eax, &ebx, &ecx, &edx)) return false;
+    return (ebx & (1u << 5)) != 0u;
+}
+
 Renderer::Renderer() {
     LARGE_INTEGER freq{};
     QueryPerformanceFrequency(&freq);
     qpc_freq_us_ = freq.QuadPart > 0 ? (static_cast<double>(freq.QuadPart) / 1'000'000.0) : 1.0;
-    __builtin_cpu_init();
-    cpu_has_avx2_ = (__builtin_cpu_supports("avx2") != 0);
+    cpu_has_avx2_ = detect_avx2_support();
 }
 
 Renderer::~Renderer() {

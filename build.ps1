@@ -33,6 +33,7 @@ $coreSources = @(
 )
 
 $uiSources = @(
+    "src/core/noexcept_runtime.cpp",
     "src/theme/theme.cpp",
     "src/ui/renderer.cpp",
     "src/ui/app_window.cpp",

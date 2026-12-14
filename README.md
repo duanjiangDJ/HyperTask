@@ -6,8 +6,8 @@
 
 [![Build, Test & Release](https://github.com/duanjiangDJ/HyperTask/actions/workflows/ci-release.yml/badge.svg)](https://github.com/duanjiangDJ/HyperTask/actions/workflows/ci-release.yml)
 [![Latest Release](https://img.shields.io/github/v/release/duanjiangDJ/HyperTask?style=flat-square&color=0078D4)](https://github.com/duanjiangDJ/HyperTask/releases/latest)
-[![Binary Size](https://img.shields.io/badge/portable%20exe-650%20KB-2ea043?style=flat-square)](#benchmarks)
-[![Runtime RAM](https://img.shields.io/badge/Private%20WS-~3.7%E2%80%934.1%20MB-2ea043?style=flat-square)](#benchmarks)
+[![Binary Size](https://img.shields.io/badge/portable%20exe-522%20KB-2ea043?style=flat-square)](#benchmarks)
+[![Runtime RAM](https://img.shields.io/badge/Private%20WS-~3.4%E2%80%934.2%20MB-2ea043?style=flat-square)](#benchmarks)
 [![Dependencies](https://img.shields.io/badge/external%20DLLs-0-blue?style=flat-square)](#architecture)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow?style=flat-square)](LICENSE)
 
@@ -17,7 +17,7 @@ English | [简体中文](README.zh-CN.md)
 
 ---
 
-HyperTask reimplements the Windows 11 Task Manager from scratch using **pure Win32 GDI + Windows NT Kernel APIs** (`NtQuerySystemInformation`, SMBIOS, PDH, TCP EStats, SCM, WTS). It ships as a **single 649 KB portable executable** with **zero external runtime DLLs** (no Direct2D, DirectWrite, DXGI, GDI+, WebView2, Electron, .NET, or MinGW runtime DLLs), consuming roughly **23–25× less RAM and CPU** than the built-in Windows 11 Task Manager.
+HyperTask reimplements the Windows 11 Task Manager from scratch using **pure Win32 GDI + Windows NT Kernel APIs** (`NtQuerySystemInformation`, SMBIOS, raw PDH, TCP EStats, SCM, WTS). It ships as a **single 522 KB portable executable** with **zero external runtime DLLs** (no Direct2D, DirectWrite, DXGI, GDI+, WebView2, Electron, .NET, or MinGW runtime DLLs), consuming roughly **22–27× less RAM and CPU** than the built-in Windows 11 Task Manager.
 
 <p align="center">
   <img src="docs/screenshots/processes-en.png" alt="HyperTask Processes View (English)" width="49%" />
@@ -40,7 +40,7 @@ HyperTask reimplements the Windows 11 Task Manager from scratch using **pure Win
   - 3-line hardware cards covering **CPU** (live GHz, L1/L2/L3 cache, Overall vs. Logical Processors grid), **Memory** (SMBIOS Type 17 MT/s speed, slots, form factor, composition bar), **Disk** (Primary **Active Time %** chart + Secondary **Read/Write Transfer Rate** chart with auto-scaling + Average Response Time + local volumes), **Network** (Wi-Fi SSID / Ethernet, link speed, IPv4), **GPU 0** (2×2 selectable PDH engine quads: 3D/Copy/Decode/Processing/Compute + VRAM), and **NPU 0**.
   - **Interactive Hover Crosshair & Live Coordinates**: hover any chart (including individual logical CPU core graphs) to inspect exact timestamp and curve values.
   - **Dual Summary Views**: compact Overview Summary and Single-Hardware Live Graph Summary (double-click or right-click).
-  - **All-Subsystem Rapid-Refresh (`F5`) Anti-Quantization**: `>=350 ms` zero-allocation rolling baseline rings & staggered anchor windows across **CPU, Disk, Network, GPU, NPU, and per-process CPU/Disk/Network**, eliminating `0% / 50% / 100%` stepping and `<50 ms` zero-dropouts even when holding `F5` at 30 Hz.
+  - **True 30 Hz All-Subsystem Rapid-Refresh (`F5`) Anti-Quantization**: `>=350 ms` zero-allocation raw sliding baseline rings (`NtQuerySystemInformation`, raw `PdhGetRawCounter*`, and staggered TCP EStats anchors) across **CPU, Disk Active/RW, Network, GPU engines, NPU, and per-process telemetry** — silky-smooth 30 Hz curves with zero flat stair-steps and zero `0% / 50% / 100%` stepping.
 - **App History, Startup Apps, Users, Details & Services**
   - Clickable column sorting across **all** tabs (`▲` / `▼`).
   - **Users** tab mirrors the Processes table layout with expandable per-user process trees and aggregated resource totals.
@@ -57,14 +57,14 @@ Measured on the same Windows 11 x64 system (Intel Core Ultra 7 255H, 16 logical 
 
 ### Steady-State Footprint & Disk Size
 
-| Metric | **HyperTask v1.1.0** | **Windows 11 `Taskmgr.exe`** | Ratio |
+| Metric | **HyperTask v1.2.0** | **Windows 11 `Taskmgr.exe`** | Ratio |
 | --- | :---: | :---: | :---: |
-| Portable Executable Size | **650.5 KB** | 5,791.3 KB | **8.9× smaller** |
-| Loaded DLL Modules (Runtime) | **~71** (8 static OS DLLs) | 157 | **2.2× fewer** |
-| Steady-State CPU (5 s avg) | **0.234%** | 5.823% | **24.9× lower** |
-| Private Working Set (TaskMgr RAM) | **3.7–4.1 MB** | 93.75 MB | **~23–25× lower** |
-| Total Working Set | **7.5–8.8 MB** | 202.01 MB | **~23–27× lower** |
-| Private Commit | **12.8–13.1 MB** | 129.61 MB | **~10× lower** |
+| Portable Executable Size | **522.5 KB** | 5,791.3 KB | **11.1× smaller** |
+| Loaded DLL Modules (Runtime) | **63** (8 static OS DLLs) | 157 | **2.5× fewer** |
+| Steady-State CPU (5 s avg) | **0.215%** | 5.823% | **27.1× lower** |
+| Private Working Set (Active) | **3.44–4.21 MB** | 93.75 MB | **~22–27× lower** |
+| Private Working Set (Minimized) | **0.29 MB** | — | — |
+| Total Working Set (Active) | **4.77–7.91 MB** | 202.01 MB | **~25–42× lower** |
 
 ### 4-Stage Startup Readiness
 

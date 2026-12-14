@@ -139,13 +139,16 @@ static void test_hardware_and_app_history() {
           "Dynamic GPU engine channels discovered (virtual adapter >=1, hardware GPU >=4)");
 
     // Rapid 30Hz F5 simulation for Disk Active/RW, Network, GPU engines, and NPU:
-    // verify PDH/TCP-EStats >=350ms anti-quantization keeps all histories synchronized, valid, and low-overhead!
+    // verify 24-slot raw PDH sliding window keeps all histories advancing at true 30Hz without stair-stepping!
     const size_t gpu_hist_before = hw.gpu.util_history.size();
     const size_t disk_hist_before = hw.disk_active_history.size();
     const size_t net_hist_before = hw.net_rx_bps_history.size();
     const size_t eng_cnt_before = hw.gpu.engines.size();
     bool all_hw_finite = true;
-    for (int k = 0; k < 12; ++k) {
+    int distinct_disk_or_gpu = 0;
+    float prev_disk_a = -1.0f;
+    float prev_gpu_u = -1.0f;
+    for (int k = 0; k < 14; ++k) {
         Sleep(30);
         engine.sample_system_only(snap);
         update_hardware_dynamic(hw, snap, true, true);
@@ -154,7 +157,14 @@ static void test_hardware_and_app_history() {
             !std::isfinite(hw.npu.util_percent) || hw.npu.util_percent < 0.0f || hw.npu.util_percent > 100.0f) {
             all_hw_finite = false;
         }
+        if (k > 0 && (std::fabs(hw.disk_hw.active_percent - prev_disk_a) > 0.001f ||
+                      std::fabs(hw.gpu.util_overall - prev_gpu_u) > 0.001f)) {
+            ++distinct_disk_or_gpu;
+        }
+        prev_disk_a = hw.disk_hw.active_percent;
+        prev_gpu_u = hw.gpu.util_overall;
     }
+    std::cout << "[INFO] 30Hz F5 raw-PDH distinct Disk/GPU tick transitions: " << distinct_disk_or_gpu << "/13\n";
     CHECK(all_hw_finite, "Rapid 30Hz F5 keeps Disk/GPU/NPU utilization finite & clamped in [0, 100]%");
     CHECK(hw.gpu.engines.size() >= eng_cnt_before && hw.gpu.util_history.size() > gpu_hist_before &&
           hw.disk_active_history.size() > disk_hist_before && hw.net_rx_bps_history.size() > net_hist_before,

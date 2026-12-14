@@ -384,19 +384,44 @@ void query_gpu_and_npu_registry(GpuInfo& gpu, NpuInfo& npu, uint64_t total_ram_b
     }
 }
 
-// Lightweight native PDH GPU & NPU Telemetry (exact same Windows 11 counters as Taskmgr.exe, ZERO dxgi.dll!)
+// Lightweight native PDH GPU, NPU & PhysicalDisk Telemetry (exact same Windows 11 counters as Taskmgr.exe, ZERO dxgi.dll!)
+// Uses PdhGetRawCounterValue / PdhGetRawCounterArrayW + 24-slot rolling raw baseline ring (>=350ms sliding window)
+// so Disk Active Time, Disk Response Time, GPU Engines, Per-PID GPU%, and NPU update smoothly on EVERY 30Hz F5 tick
+// with ZERO stair-step plateaus and ZERO 0%/100% quantization!
 struct PdhGpuNpuMonitor {
     using FnOpenQueryW = PDH_STATUS(WINAPI*)(LPCWSTR, DWORD_PTR, PDH_HQUERY*);
     using FnAddCounterW = PDH_STATUS(WINAPI*)(PDH_HQUERY, LPCWSTR, DWORD_PTR, PDH_HCOUNTER*);
     using FnCollect = PDH_STATUS(WINAPI*)(PDH_HQUERY);
     using FnGetArrW = PDH_STATUS(WINAPI*)(PDH_HCOUNTER, DWORD, LPDWORD, LPDWORD, PPDH_FMT_COUNTERVALUE_ITEM_W);
     using FnGetVal = PDH_STATUS(WINAPI*)(PDH_HCOUNTER, DWORD, LPDWORD, PPDH_FMT_COUNTERVALUE);
+    using FnGetRawVal = PDH_STATUS(WINAPI*)(PDH_HCOUNTER, LPDWORD, PPDH_RAW_COUNTER);
+    using FnGetRawArrW = PDH_STATUS(WINAPI*)(PDH_HCOUNTER, LPDWORD, LPDWORD, PPDH_RAW_COUNTER_ITEM_W);
+    using FnCalcFromRaw = PDH_STATUS(WINAPI*)(PDH_HCOUNTER, DWORD, PPDH_RAW_COUNTER, PPDH_RAW_COUNTER, PPDH_FMT_COUNTERVALUE);
+
+    struct GpuRawEntry {
+        uint64_t hash = 0;
+        int64_t first = 0;
+        int64_t second = 0;
+    };
+
+    static constexpr size_t kPdhRingCap = 24;
+    struct PdhRawSlot {
+        uint64_t qpc_us = 0;
+        bool has_disk_active = false;
+        bool has_disk_resp = false;
+        PDH_RAW_COUNTER disk_active{};
+        PDH_RAW_COUNTER disk_resp{};
+        std::vector<GpuRawEntry> gpu_entries; // sorted by hash, active FirstValue > 0 only (~100 entries)
+    };
 
     FnOpenQueryW p_open = nullptr;
     FnAddCounterW p_add = nullptr;
     FnCollect p_collect = nullptr;
     FnGetArrW p_get_arr = nullptr;
     FnGetVal p_get_val = nullptr;
+    FnGetRawVal p_get_raw_val = nullptr;
+    FnGetRawArrW p_get_raw_arr = nullptr;
+    FnCalcFromRaw p_calc_raw = nullptr;
     PDH_HQUERY query = nullptr;
     PDH_HCOUNTER c_engine = nullptr;
     PDH_HCOUNTER c_mem_ded = nullptr;
@@ -404,16 +429,65 @@ struct PdhGpuNpuMonitor {
     PDH_HCOUNTER c_disk_active = nullptr;
     PDH_HCOUNTER c_disk_resp = nullptr;
     std::vector<BYTE> scratch;
+    std::array<PdhRawSlot, kPdhRingCap> ring_{};
+    size_t ring_head_ = 0;
+    size_t ring_count_ = 0;
     bool initialized = false;
     bool primed = false;
-    bool has_valid_sample = false;
-    uint64_t last_collect_qpc_us = 0;
+    uint64_t last_vram_qpc_us = 0;
+    std::string cached_gpu_luid;
     double qpc_freq_us = 1.0;
+
+    static uint64_t hash_wide(const wchar_t* s) noexcept {
+        uint64_t h = 14695981039346656037ULL;
+        if (!s) return h;
+        while (*s) {
+            h ^= static_cast<uint16_t>(*s++);
+            h *= 1099511628211ULL;
+        }
+        return h;
+    }
 
     uint64_t now_us() const noexcept {
         LARGE_INTEGER now{};
         QueryPerformanceCounter(&now);
         return static_cast<uint64_t>(static_cast<double>(now.QuadPart) / qpc_freq_us);
+    }
+
+    void capture_raw_slot(PdhRawSlot& dst, uint64_t ts_us, bool capture_gpu_items) {
+        dst.qpc_us = ts_us;
+        dst.has_disk_active = false;
+        dst.has_disk_resp = false;
+        dst.gpu_entries.clear();
+        if (p_get_raw_val) {
+            DWORD dtype = 0;
+            if (c_disk_active && p_get_raw_val(c_disk_active, &dtype, &dst.disk_active) == ERROR_SUCCESS &&
+                dst.disk_active.CStatus == ERROR_SUCCESS) {
+                dst.has_disk_active = true;
+            }
+            if (c_disk_resp && p_get_raw_val(c_disk_resp, &dtype, &dst.disk_resp) == ERROR_SUCCESS &&
+                dst.disk_resp.CStatus == ERROR_SUCCESS) {
+                dst.has_disk_resp = true;
+            }
+        }
+        if (capture_gpu_items && c_engine && p_get_raw_arr) {
+            DWORD buf_sz = 0, item_cnt = 0;
+            PDH_STATUS st = p_get_raw_arr(c_engine, &buf_sz, &item_cnt, nullptr);
+            if (st == static_cast<PDH_STATUS>(PDH_MORE_DATA) && buf_sz > 0) {
+                if (scratch.size() < buf_sz) scratch.resize(buf_sz + 8192);
+                auto* items = reinterpret_cast<PPDH_RAW_COUNTER_ITEM_W>(scratch.data());
+                if (p_get_raw_arr(c_engine, &buf_sz, &item_cnt, items) == ERROR_SUCCESS) {
+                    if (dst.gpu_entries.capacity() < 192) dst.gpu_entries.reserve(192);
+                    for (DWORD i = 0; i < item_cnt; ++i) {
+                        const auto& rv = items[i].RawValue;
+                        if (rv.CStatus != ERROR_SUCCESS || !items[i].szName || rv.FirstValue <= 0) continue;
+                        dst.gpu_entries.push_back(GpuRawEntry{hash_wide(items[i].szName), rv.FirstValue, rv.SecondValue});
+                    }
+                    std::sort(dst.gpu_entries.begin(), dst.gpu_entries.end(),
+                              [](const GpuRawEntry& a, const GpuRawEntry& b) { return a.hash < b.hash; });
+                }
+            }
+        }
     }
 
     void ensure_init() {
@@ -429,6 +503,9 @@ struct PdhGpuNpuMonitor {
         p_collect = reinterpret_cast<FnCollect>(reinterpret_cast<void*>(GetProcAddress(pdh, "PdhCollectQueryData")));
         p_get_arr = reinterpret_cast<FnGetArrW>(reinterpret_cast<void*>(GetProcAddress(pdh, "PdhGetFormattedCounterArrayW")));
         p_get_val = reinterpret_cast<FnGetVal>(reinterpret_cast<void*>(GetProcAddress(pdh, "PdhGetFormattedCounterValue")));
+        p_get_raw_val = reinterpret_cast<FnGetRawVal>(reinterpret_cast<void*>(GetProcAddress(pdh, "PdhGetRawCounterValue")));
+        p_get_raw_arr = reinterpret_cast<FnGetRawArrW>(reinterpret_cast<void*>(GetProcAddress(pdh, "PdhGetRawCounterArrayW")));
+        p_calc_raw = reinterpret_cast<FnCalcFromRaw>(reinterpret_cast<void*>(GetProcAddress(pdh, "PdhCalculateCounterFromRawValue")));
         if (!p_open || !p_add || !p_collect || !p_get_arr) return;
         if (p_open(nullptr, 0, &query) != ERROR_SUCCESS) {
             query = nullptr;
@@ -439,9 +516,12 @@ struct PdhGpuNpuMonitor {
         p_add(query, L"\\GPU Adapter Memory(*)\\Shared Usage", 0, &c_mem_shr);
         p_add(query, L"\\PhysicalDisk(_Total)\\% Disk Time", 0, &c_disk_active);
         p_add(query, L"\\PhysicalDisk(_Total)\\Avg. Disk sec/Transfer", 0, &c_disk_resp);
-        p_collect(query);
-        last_collect_qpc_us = now_us();
-        primed = true;
+        if (p_collect(query) == ERROR_SUCCESS) {
+            capture_raw_slot(ring_[0], now_us(), true);
+            ring_head_ = 0;
+            ring_count_ = 1;
+            primed = true;
+        }
     }
 
     static std::string extract_luid_tag(const wchar_t* inst) {
@@ -519,37 +599,70 @@ struct PdhGpuNpuMonitor {
         ensure_init();
         if (!query || !primed || !p_collect || !p_get_arr) return;
 
-        // Enforce >=350ms PDH integration window after startup priming so rapid 30Hz F5 refresh NEVER
-        // crushes PhysicalDisk/GPU/NPU PDH rate counters into 0%/100% quantization spikes or wastes CPU in pdh.dll!
-        const uint64_t now_t = now_us();
-        const uint64_t elapsed_us = (now_t >= last_collect_qpc_us) ? (now_t - last_collect_qpc_us) : 0ULL;
-        const bool need_initial = (!has_valid_sample || gpu.engines.empty());
-        const uint64_t min_win_us = need_initial ? 35'000ULL : 350'000ULL;
-        if (elapsed_us < min_win_us) {
-            if (!gpu.engines.empty()) {
-                push_histories(gpu, npu);
-            }
-            return;
-        }
         if (p_collect(query) != ERROR_SUCCESS) {
-            if (!gpu.engines.empty()) {
-                push_histories(gpu, npu);
-            }
+            if (!gpu.engines.empty()) push_histories(gpu, npu);
             return;
         }
-        last_collect_qpc_us = now_t;
-        has_valid_sample = true;
 
-        // 0. Read live PhysicalDisk Active Time (%) and Avg Response Time (ms)
+        const uint64_t now_t = now_us();
+        // Pick newest raw baseline slot aged >=350ms (falling back to oldest during initial startup <350ms)
+        constexpr uint64_t kMinPdhWindowUs = 350'000ULL;
+        const PdhRawSlot* ref_slot = nullptr;
+        if (ring_count_ > 0) {
+            size_t ref_idx = (ring_head_ + kPdhRingCap - (ring_count_ - 1)) % kPdhRingCap;
+            for (size_t back = 0; back < ring_count_; ++back) {
+                const size_t idx = (ring_head_ + kPdhRingCap - back) % kPdhRingCap;
+                if (now_t >= ring_[idx].qpc_us && (now_t - ring_[idx].qpc_us) >= kMinPdhWindowUs) {
+                    ref_idx = idx;
+                    break;
+                }
+            }
+            ref_slot = &ring_[ref_idx];
+        }
+
+        // Write into next ring slot (never aliasing ref_slot since ring_count_==24 covers >=720ms at 30Hz)
+        const size_t next_idx = (ring_count_ == 0) ? 0 : ((ring_head_ + 1) % kPdhRingCap);
+        PdhRawSlot& cur_slot = ring_[next_idx];
+        if (ref_slot == &cur_slot) {
+            // Defensive: if ring wrapped onto oldest fallback (<350ms), keep ref_slot intact by writing to a temp copy
+            ref_slot = &ring_[ring_head_];
+        }
+
+        // 0. Read live PhysicalDisk Active Time (%) and Avg Response Time (ms) via raw sliding window (true 30Hz smooth!)
+        capture_raw_slot(cur_slot, now_t, false);
+        bool disk_active_ok = false;
+        bool disk_resp_ok = false;
+        if (ref_slot && p_calc_raw) {
+            if (c_disk_active && cur_slot.has_disk_active && ref_slot->has_disk_active) {
+                PDH_FMT_COUNTERVALUE cv{};
+                PDH_RAW_COUNTER r_cur = cur_slot.disk_active;
+                PDH_RAW_COUNTER r_ref = ref_slot->disk_active;
+                if (p_calc_raw(c_disk_active, PDH_FMT_DOUBLE, &r_cur, &r_ref, &cv) == ERROR_SUCCESS &&
+                    cv.CStatus == ERROR_SUCCESS && std::isfinite(cv.doubleValue)) {
+                    disk_hw.active_percent = static_cast<float>(std::clamp(cv.doubleValue, 0.0, 100.0));
+                    disk_active_ok = true;
+                }
+            }
+            if (c_disk_resp && cur_slot.has_disk_resp && ref_slot->has_disk_resp) {
+                PDH_FMT_COUNTERVALUE cv{};
+                PDH_RAW_COUNTER r_cur = cur_slot.disk_resp;
+                PDH_RAW_COUNTER r_ref = ref_slot->disk_resp;
+                if (p_calc_raw(c_disk_resp, PDH_FMT_DOUBLE, &r_cur, &r_ref, &cv) == ERROR_SUCCESS &&
+                    cv.CStatus == ERROR_SUCCESS && std::isfinite(cv.doubleValue) && cv.doubleValue >= 0.0) {
+                    disk_hw.avg_response_ms = static_cast<float>(std::clamp(cv.doubleValue * 1000.0, 0.0, 9999.0));
+                    disk_resp_ok = true;
+                }
+            }
+        }
         if (p_get_val) {
-            if (c_disk_active) {
+            if (!disk_active_ok && c_disk_active) {
                 PDH_FMT_COUNTERVALUE cv{};
                 if (p_get_val(c_disk_active, PDH_FMT_DOUBLE, nullptr, &cv) == ERROR_SUCCESS &&
                     cv.CStatus == ERROR_SUCCESS && std::isfinite(cv.doubleValue)) {
                     disk_hw.active_percent = static_cast<float>(std::clamp(cv.doubleValue, 0.0, 100.0));
                 }
             }
-            if (c_disk_resp) {
+            if (!disk_resp_ok && c_disk_resp) {
                 PDH_FMT_COUNTERVALUE cv{};
                 if (p_get_val(c_disk_resp, PDH_FMT_DOUBLE, nullptr, &cv) == ERROR_SUCCESS &&
                     cv.CStatus == ERROR_SUCCESS && std::isfinite(cv.doubleValue) && cv.doubleValue >= 0.0) {
@@ -558,57 +671,126 @@ struct PdhGpuNpuMonitor {
             }
         }
 
-        // 1. Read Dedicated & Shared GPU Adapter Memory per LUID
+        // 1. Read Dedicated & Shared GPU Adapter Memory per LUID (instantaneous gauge; refresh at >=180ms to save F5 CPU)
         struct AdapterMem { uint64_t ded = 0; uint64_t shr = 0; };
         std::unordered_map<std::string, AdapterMem> mem_by_luid;
+        const bool refresh_vram = (cached_gpu_luid.empty() || now_t < last_vram_qpc_us || (now_t - last_vram_qpc_us) >= 180'000ULL);
+        if (refresh_vram) {
+            auto read_mem_counter = [&](PDH_HCOUNTER hc, bool is_ded) {
+                if (!hc) return;
+                DWORD buf_sz = 0, item_cnt = 0;
+                PDH_STATUS st = p_get_arr(hc, PDH_FMT_LARGE, &buf_sz, &item_cnt, nullptr);
+                if (st != static_cast<PDH_STATUS>(PDH_MORE_DATA) || buf_sz == 0) return;
+                if (scratch.size() < buf_sz) scratch.resize(buf_sz + 4096);
+                auto* items = reinterpret_cast<PPDH_FMT_COUNTERVALUE_ITEM_W>(scratch.data());
+                if (p_get_arr(hc, PDH_FMT_LARGE, &buf_sz, &item_cnt, items) == ERROR_SUCCESS) {
+                    for (DWORD i = 0; i < item_cnt; ++i) {
+                        if (items[i].FmtValue.CStatus != ERROR_SUCCESS) continue;
+                        std::string luid = extract_luid_tag(items[i].szName);
+                        if (luid.empty()) continue;
+                        const uint64_t v = items[i].FmtValue.largeValue > 0 ? static_cast<uint64_t>(items[i].FmtValue.largeValue) : 0ULL;
+                        if (is_ded) mem_by_luid[luid].ded = v;
+                        else mem_by_luid[luid].shr = v;
+                    }
+                }
+            };
+            read_mem_counter(c_mem_ded, true);
+            read_mem_counter(c_mem_shr, false);
 
-        auto read_mem_counter = [&](PDH_HCOUNTER hc, bool is_ded) {
-            if (!hc) return;
-            DWORD buf_sz = 0, item_cnt = 0;
-            PDH_STATUS st = p_get_arr(hc, PDH_FMT_LARGE, &buf_sz, &item_cnt, nullptr);
-            if (st != static_cast<PDH_STATUS>(PDH_MORE_DATA) || buf_sz == 0) return;
-            if (scratch.size() < buf_sz) scratch.resize(buf_sz + 4096);
-            auto* items = reinterpret_cast<PPDH_FMT_COUNTERVALUE_ITEM_W>(scratch.data());
-            if (p_get_arr(hc, PDH_FMT_LARGE, &buf_sz, &item_cnt, items) == ERROR_SUCCESS) {
-                for (DWORD i = 0; i < item_cnt; ++i) {
-                    if (items[i].FmtValue.CStatus != ERROR_SUCCESS) continue;
-                    std::string luid = extract_luid_tag(items[i].szName);
-                    if (luid.empty()) continue;
-                    const uint64_t v = items[i].FmtValue.largeValue > 0 ? static_cast<uint64_t>(items[i].FmtValue.largeValue) : 0ULL;
-                    if (is_ded) mem_by_luid[luid].ded = v;
-                    else mem_by_luid[luid].shr = v;
+            std::string best_luid;
+            uint64_t best_mem = 0;
+            for (const auto& kv : mem_by_luid) {
+                const uint64_t tot = kv.second.ded + kv.second.shr;
+                if (best_luid.empty() || tot > best_mem) {
+                    best_mem = tot;
+                    best_luid = kv.first;
                 }
             }
-        };
-        read_mem_counter(c_mem_ded, true);
-        read_mem_counter(c_mem_shr, false);
-
-        std::string gpu_luid;
-        uint64_t best_mem = 0;
-        for (const auto& kv : mem_by_luid) {
-            const uint64_t tot = kv.second.ded + kv.second.shr;
-            if (gpu_luid.empty() || tot > best_mem) {
-                best_mem = tot;
-                gpu_luid = kv.first;
+            if (!best_luid.empty()) {
+                cached_gpu_luid = best_luid;
+                const auto& m = mem_by_luid[best_luid];
+                gpu.dedicated_used_bytes = m.ded;
+                gpu.shared_used_bytes = m.shr;
+                const bool use_dedicated = (gpu.dedicated_total_bytes >= 512ULL * 1024ULL * 1024ULL) &&
+                                           (gpu.dedicated_used_bytes > 32ULL * 1024ULL * 1024ULL || gpu.shared_used_bytes == 0);
+                const uint64_t denom = use_dedicated ? gpu.dedicated_total_bytes : gpu.shared_total_bytes;
+                const uint64_t numer = use_dedicated ? gpu.dedicated_used_bytes : gpu.shared_used_bytes;
+                gpu.mem_usage_percent = denom > 0 ? static_cast<float>(std::clamp(static_cast<double>(numer) / static_cast<double>(denom) * 100.0, 0.0, 100.0)) : 0.0f;
             }
+            if (npu.available && !mem_by_luid.empty()) {
+                uint64_t npu_shr = 0;
+                for (const auto& kv : mem_by_luid) {
+                    if (kv.first != cached_gpu_luid) npu_shr = std::max(npu_shr, kv.second.shr);
+                }
+                npu.shared_used_bytes = npu_shr;
+            }
+            last_vram_qpc_us = now_t;
         }
-        if (!gpu_luid.empty()) {
-            const auto& m = mem_by_luid[gpu_luid];
-            gpu.dedicated_used_bytes = m.ded;
-            gpu.shared_used_bytes = m.shr;
-            const bool use_dedicated = (gpu.dedicated_total_bytes >= 512ULL * 1024ULL * 1024ULL) &&
-                                       (gpu.dedicated_used_bytes > 32ULL * 1024ULL * 1024ULL || gpu.shared_used_bytes == 0);
-            const uint64_t denom = use_dedicated ? gpu.dedicated_total_bytes : gpu.shared_total_bytes;
-            const uint64_t numer = use_dedicated ? gpu.dedicated_used_bytes : gpu.shared_used_bytes;
-            gpu.mem_usage_percent = denom > 0 ? static_cast<float>(std::clamp(static_cast<double>(numer) / static_cast<double>(denom) * 100.0, 0.0, 100.0)) : 0.0f;
-        }
+        const std::string& gpu_luid = cached_gpu_luid;
 
-        // 2. Discover ALL GPU engine types + aggregate utilization per engine + per-PID GPU% + NPU Compute
+        // 2. Discover ALL GPU engine types + compute true 30Hz sliding-window utilization from raw PDH counters!
         std::unordered_map<std::string, double> eng_sums;
         std::unordered_map<uint32_t, std::unordered_map<std::string, double>> pid_eng_sums;
         double u_npu = 0.0;
+        bool raw_gpu_ok = false;
 
-        if (c_engine) {
+        if (c_engine && p_get_raw_arr && ref_slot) {
+            DWORD buf_sz = 0, item_cnt = 0;
+            PDH_STATUS st = p_get_raw_arr(c_engine, &buf_sz, &item_cnt, nullptr);
+            if (st == static_cast<PDH_STATUS>(PDH_MORE_DATA) && buf_sz > 0) {
+                if (scratch.size() < buf_sz) scratch.resize(buf_sz + 8192);
+                auto* items = reinterpret_cast<PPDH_RAW_COUNTER_ITEM_W>(scratch.data());
+                if (p_get_raw_arr(c_engine, &buf_sz, &item_cnt, items) == ERROR_SUCCESS && item_cnt > 0) {
+                    raw_gpu_ok = true;
+                    if (cur_slot.gpu_entries.capacity() < 192) cur_slot.gpu_entries.reserve(192);
+                    const auto& ref_vec = ref_slot->gpu_entries;
+
+                    for (DWORD i = 0; i < item_cnt; ++i) {
+                        const auto& rv = items[i].RawValue;
+                        const wchar_t* name = items[i].szName;
+                        if (rv.CStatus != ERROR_SUCCESS || !name) continue;
+
+                        double val = 0.0;
+                        if (rv.FirstValue > 0) {
+                            const uint64_t h = hash_wide(name);
+                            cur_slot.gpu_entries.push_back(GpuRawEntry{h, rv.FirstValue, rv.SecondValue});
+                            // Binary-search ref_vec (sorted by hash) for exact >=350ms sliding-window delta
+                            auto it = std::lower_bound(ref_vec.begin(), ref_vec.end(), h,
+                                                       [](const GpuRawEntry& e, uint64_t key) { return e.hash < key; });
+                            if (it != ref_vec.end() && it->hash == h &&
+                                rv.SecondValue > it->second && rv.FirstValue >= it->first) {
+                                const double pct = 100.0 * static_cast<double>(rv.FirstValue - it->first) /
+                                                   static_cast<double>(rv.SecondValue - it->second);
+                                if (std::isfinite(pct) && pct > 0.001) {
+                                    val = std::min(pct, 100.0);
+                                }
+                            }
+                        }
+
+                        std::string luid = extract_luid_tag(name);
+                        std::string ekey = extract_engtype_key(name);
+                        if (ekey.empty()) continue;
+
+                        if (!gpu_luid.empty() && luid != gpu_luid) {
+                            u_npu += val;
+                            continue;
+                        }
+                        eng_sums[ekey] += val;
+                        if (val > 0.01) {
+                            const uint32_t pid = extract_pid_tag(name);
+                            if (pid > 4) {
+                                pid_eng_sums[pid][ekey] += val;
+                            }
+                        }
+                    }
+                    std::sort(cur_slot.gpu_entries.begin(), cur_slot.gpu_entries.end(),
+                              [](const GpuRawEntry& a, const GpuRawEntry& b) { return a.hash < b.hash; });
+                }
+            }
+        }
+
+        // Fallback to formatted PDH array if raw counter API returned no items (e.g. legacy virtual adapter)
+        if (!raw_gpu_ok && c_engine) {
             DWORD buf_sz = 0, item_cnt = 0;
             PDH_STATUS st = p_get_arr(c_engine, PDH_FMT_DOUBLE, &buf_sz, &item_cnt, nullptr);
             if (st == static_cast<PDH_STATUS>(PDH_MORE_DATA) && buf_sz > 0) {
@@ -641,6 +823,10 @@ struct PdhGpuNpuMonitor {
                 }
             }
         }
+
+        // Commit current raw snapshot into 24-slot rolling ring
+        ring_head_ = next_idx;
+        if (ring_count_ < kPdhRingCap) ++ring_count_;
 
         auto find_or_add_engine = [&](const std::string& key) -> GpuEngineSeries& {
             for (auto& e : gpu.engines) {
@@ -697,11 +883,6 @@ struct PdhGpuNpuMonitor {
 
         if (npu.available) {
             npu.util_percent = static_cast<float>(std::clamp(u_npu, 0.0, 100.0));
-            uint64_t npu_shr = 0;
-            for (const auto& kv : mem_by_luid) {
-                if (kv.first != gpu_luid) npu_shr = std::max(npu_shr, kv.second.shr);
-            }
-            npu.shared_used_bytes = npu_shr;
         }
 
         push_histories(gpu, npu);
@@ -744,18 +925,20 @@ struct TcpPidNetMonitor {
         }
     };
 
-    struct ConnState {
-        uint64_t total_bytes = 0;
-        uint32_t gen = 0;
+    static constexpr size_t kNetAnchorCap = 4;
+    struct NetAnchor {
+        uint64_t qpc = 0;
+        std::unordered_map<ConnKey, uint64_t, ConnKeyHash> conns;
     };
 
-    std::unordered_map<ConnKey, ConnState, ConnKeyHash> prev_conns;
+    std::array<NetAnchor, kNetAnchorCap> anchors_;
+    size_t anchor_head_ = 0;
+    size_t anchor_count_ = 0;
+    std::unordered_map<ConnKey, uint32_t, ConnKeyHash> enabled_conns;
     std::vector<BYTE> v4_buf;
     std::vector<BYTE> v6_buf;
-    uint64_t last_qpc = 0;
     double qpc_freq = 0.0;
     uint32_t gen = 0;
-    bool has_measured = false;
 
     static bool is_v4_loopback(DWORD addr) noexcept {
         return (addr & 0xFFu) == 127u;
@@ -777,22 +960,40 @@ struct TcpPidNetMonitor {
 
         LARGE_INTEGER now{};
         QueryPerformanceCounter(&now);
-        const double dt_sec = (last_qpc > 0 && now.QuadPart > static_cast<LONGLONG>(last_qpc))
-                                  ? static_cast<double>(now.QuadPart - static_cast<LONGLONG>(last_qpc)) / qpc_freq
-                                  : 0.0;
-
-        // Enforce >=350ms integration window after first startup sample so holding F5 (~30Hz)
-        // never zeroes out per-PID Network rates or spams GetPerTcpConnectionEStats!
-        if (last_qpc > 0) {
-            const double min_sec = has_measured ? 0.35 : 0.04;
-            if (dt_sec < min_sec) {
-                return;
-            }
-            has_measured = true;
-        }
-
-        last_qpc = static_cast<uint64_t>(now.QuadPart);
+        const uint64_t now_qpc = static_cast<uint64_t>(now.QuadPart);
         ++gen;
+
+        // 4-slot staggered sliding anchor ring: commits a new anchor every >=150ms and diffs against
+        // the newest anchor aged >=300ms (falling back to oldest during initial startup) -> true 30Hz smooth per-PID Net!
+        const NetAnchor* ref_anchor = nullptr;
+        if (anchor_count_ > 0) {
+            size_t ref_idx = (anchor_head_ + kNetAnchorCap - (anchor_count_ - 1)) % kNetAnchorCap;
+            for (size_t back = 0; back < anchor_count_; ++back) {
+                const size_t idx = (anchor_head_ + kNetAnchorCap - back) % kNetAnchorCap;
+                const double age_sec = (now_qpc > anchors_[idx].qpc)
+                                           ? static_cast<double>(now_qpc - anchors_[idx].qpc) / qpc_freq
+                                           : 0.0;
+                if (age_sec >= 0.30) {
+                    ref_idx = idx;
+                    break;
+                }
+            }
+            ref_anchor = &anchors_[ref_idx];
+        }
+        const double win_sec = (ref_anchor && now_qpc > ref_anchor->qpc)
+                                   ? static_cast<double>(now_qpc - ref_anchor->qpc) / qpc_freq
+                                   : 0.0;
+
+        const double head_age_sec = (anchor_count_ > 0 && now_qpc > anchors_[anchor_head_].qpc)
+                                        ? static_cast<double>(now_qpc - anchors_[anchor_head_].qpc) / qpc_freq
+                                        : 1.0;
+        const bool commit_new = (anchor_count_ == 0) || (head_age_sec >= 0.15);
+        size_t next_idx = (anchor_count_ == 0) ? 0 : ((anchor_head_ + 1) % kNetAnchorCap);
+        NetAnchor* dst_anchor = (commit_new && ref_anchor != &anchors_[next_idx]) ? &anchors_[next_idx] : nullptr;
+        if (dst_anchor) {
+            dst_anchor->conns.clear();
+            dst_anchor->qpc = now_qpc;
+        }
 
         out_pid_bps.clear();
 
@@ -827,26 +1028,29 @@ struct TcpPidNetMonitor {
                     row.dwRemoteAddr = r.dwRemoteAddr;
                     row.dwRemotePort = r.dwRemotePort;
 
-                    auto it = prev_conns.find(key);
-                    if (it == prev_conns.end()) {
+                    auto en_it = enabled_conns.find(key);
+                    if (en_it == enabled_conns.end()) {
                         TCP_ESTATS_DATA_RW_v0 rw{};
                         rw.EnableCollection = TRUE;
                         SetPerTcpConnectionEStats(&row, TcpConnectionEstatsData, reinterpret_cast<PUCHAR>(&rw), 0, sizeof(rw), 0);
+                        enabled_conns.emplace(key, gen);
+                    } else {
+                        en_it->second = gen;
                     }
 
                     TCP_ESTATS_DATA_ROD_v0 rod{};
                     if (GetPerTcpConnectionEStats(&row, TcpConnectionEstatsData, nullptr, 0, 0, nullptr, 0, 0,
                                                   reinterpret_cast<PUCHAR>(&rod), 0, sizeof(rod)) == NO_ERROR) {
                         const uint64_t cur_bytes = static_cast<uint64_t>(rod.DataBytesIn) + static_cast<uint64_t>(rod.DataBytesOut);
-                        if (it != prev_conns.end()) {
-                            if (dt_sec > 0.03 && cur_bytes > it->second.total_bytes) {
-                                const uint64_t bps = static_cast<uint64_t>(static_cast<double>(cur_bytes - it->second.total_bytes) / dt_sec);
+                        if (ref_anchor && win_sec > 0.025) {
+                            auto it = ref_anchor->conns.find(key);
+                            if (it != ref_anchor->conns.end() && cur_bytes > it->second) {
+                                const uint64_t bps = static_cast<uint64_t>(static_cast<double>(cur_bytes - it->second) / win_sec);
                                 out_pid_bps[r.dwOwningPid] += bps;
                             }
-                            it->second.total_bytes = cur_bytes;
-                            it->second.gen = gen;
-                        } else {
-                            prev_conns.emplace(key, ConnState{cur_bytes, gen});
+                        }
+                        if (dst_anchor) {
+                            dst_anchor->conns.emplace(key, cur_bytes);
                         }
                     }
                 }
@@ -886,36 +1090,44 @@ struct TcpPidNetMonitor {
                     row.dwRemoteScopeId = r.dwRemoteScopeId;
                     row.dwRemotePort = r.dwRemotePort;
 
-                    auto it = prev_conns.find(key);
-                    if (it == prev_conns.end()) {
+                    auto en_it = enabled_conns.find(key);
+                    if (en_it == enabled_conns.end()) {
                         TCP_ESTATS_DATA_RW_v0 rw{};
                         rw.EnableCollection = TRUE;
                         SetPerTcp6ConnectionEStats(&row, TcpConnectionEstatsData, reinterpret_cast<PUCHAR>(&rw), 0, sizeof(rw), 0);
+                        enabled_conns.emplace(key, gen);
+                    } else {
+                        en_it->second = gen;
                     }
 
                     TCP_ESTATS_DATA_ROD_v0 rod{};
                     if (GetPerTcp6ConnectionEStats(&row, TcpConnectionEstatsData, nullptr, 0, 0, nullptr, 0, 0,
                                                    reinterpret_cast<PUCHAR>(&rod), 0, sizeof(rod)) == NO_ERROR) {
                         const uint64_t cur_bytes = static_cast<uint64_t>(rod.DataBytesIn) + static_cast<uint64_t>(rod.DataBytesOut);
-                        if (it != prev_conns.end()) {
-                            if (dt_sec > 0.03 && cur_bytes > it->second.total_bytes) {
-                                const uint64_t bps = static_cast<uint64_t>(static_cast<double>(cur_bytes - it->second.total_bytes) / dt_sec);
+                        if (ref_anchor && win_sec > 0.025) {
+                            auto it = ref_anchor->conns.find(key);
+                            if (it != ref_anchor->conns.end() && cur_bytes > it->second) {
+                                const uint64_t bps = static_cast<uint64_t>(static_cast<double>(cur_bytes - it->second) / win_sec);
                                 out_pid_bps[r.dwOwningPid] += bps;
                             }
-                            it->second.total_bytes = cur_bytes;
-                            it->second.gen = gen;
-                        } else {
-                            prev_conns.emplace(key, ConnState{cur_bytes, gen});
+                        }
+                        if (dst_anchor) {
+                            dst_anchor->conns.emplace(key, cur_bytes);
                         }
                     }
                 }
             }
         }
 
+        if (dst_anchor) {
+            anchor_head_ = next_idx;
+            if (anchor_count_ < kNetAnchorCap) ++anchor_count_;
+        }
+
         // Prune closed connections every 8 ticks
         if ((gen & 7u) == 0u) {
-            for (auto it = prev_conns.begin(); it != prev_conns.end();) {
-                if (it->second.gen != gen) it = prev_conns.erase(it);
+            for (auto it = enabled_conns.begin(); it != enabled_conns.end();) {
+                if (it->second != gen) it = enabled_conns.erase(it);
                 else ++it;
             }
         }
