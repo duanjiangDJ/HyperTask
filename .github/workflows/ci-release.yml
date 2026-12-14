@@ -69,7 +69,17 @@ jobs:
           }
           Write-Host "All static import & compatibility gates passed!" -ForegroundColor Green
 
-      - name: Package portable release archive & SHA256SUMS
+      - name: Verify PE version matches release tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          $ver = $env:GITHUB_REF_NAME.TrimStart('v')
+          $rc = Get-Content "assets\hypertask.rc" -Raw
+          if ($rc -notmatch ("ProductVersion`",\s*`"" + [regex]::Escape($ver) + "`"")) {
+            throw "Version mismatch: tag is $($env:GITHUB_REF_NAME) but assets/hypertask.rc ProductVersion is not $ver"
+          }
+          Write-Host "PE version verified: $ver" -ForegroundColor Green
+
+      - name: Package portable release archive, SHA256SUMS & changelog notes
         run: |
           $tag = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME } else { "dev-$($env:GITHUB_SHA.Substring(0,7))" }
           New-Item -ItemType Directory -Force -Path "dist\stage" | Out-Null
@@ -77,6 +87,7 @@ jobs:
           Copy-Item "LICENSE" "dist\stage\"
           Copy-Item "README.md" "dist\stage\"
           if (Test-Path "README.zh-CN.md") { Copy-Item "README.zh-CN.md" "dist\stage\" }
+          if (Test-Path "CHANGELOG.md") { Copy-Item "CHANGELOG.md" "dist\stage\" }
           $zipPath = "dist\HyperTask-$tag-win64-portable.zip"
           Compress-Archive -Path "dist\stage\*" -DestinationPath $zipPath -Force
 
@@ -87,6 +98,12 @@ jobs:
             "$zipHash  HyperTask-$tag-win64-portable.zip"
           ) | Set-Content -Path "dist\SHA256SUMS.txt" -Encoding ascii
           Get-Content "dist\SHA256SUMS.txt"
+
+          if ($env:GITHUB_REF_TYPE -eq "tag") {
+            python scripts/extract_release_notes.py --version $tag --changelog CHANGELOG.md --sha256 dist/SHA256SUMS.txt --out dist/RELEASE_NOTES.md
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            Get-Content "dist\RELEASE_NOTES.md"
+          }
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
@@ -101,7 +118,9 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          generate_release_notes: true
+          name: "HyperTask ${{ github.ref_name }}"
+          body_path: dist/RELEASE_NOTES.md
+          generate_release_notes: false
           files: |
             build/HyperTask.exe
             dist/HyperTask-*-win64-portable.zip

@@ -6,7 +6,7 @@
 
 [![Build, Test & Release](https://github.com/duanjiangDJ/HyperTask/actions/workflows/ci-release.yml/badge.svg)](https://github.com/duanjiangDJ/HyperTask/actions/workflows/ci-release.yml)
 [![Latest Release](https://img.shields.io/github/v/release/duanjiangDJ/HyperTask?style=flat-square&color=0078D4)](https://github.com/duanjiangDJ/HyperTask/releases/latest)
-[![Binary Size](https://img.shields.io/badge/portable%20exe-649%20KB-2ea043?style=flat-square)](#benchmarks)
+[![Binary Size](https://img.shields.io/badge/portable%20exe-650%20KB-2ea043?style=flat-square)](#benchmarks)
 [![Runtime RAM](https://img.shields.io/badge/Private%20WS-~3.7%E2%80%934.1%20MB-2ea043?style=flat-square)](#benchmarks)
 [![Dependencies](https://img.shields.io/badge/external%20DLLs-0-blue?style=flat-square)](#architecture)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow?style=flat-square)](LICENSE)
@@ -40,7 +40,7 @@ HyperTask reimplements the Windows 11 Task Manager from scratch using **pure Win
   - 3-line hardware cards covering **CPU** (live GHz, L1/L2/L3 cache, Overall vs. Logical Processors grid), **Memory** (SMBIOS Type 17 MT/s speed, slots, form factor, composition bar), **Disk** (Primary **Active Time %** chart + Secondary **Read/Write Transfer Rate** chart with auto-scaling + Average Response Time + local volumes), **Network** (Wi-Fi SSID / Ethernet, link speed, IPv4), **GPU 0** (2×2 selectable PDH engine quads: 3D/Copy/Decode/Processing/Compute + VRAM), and **NPU 0**.
   - **Interactive Hover Crosshair & Live Coordinates**: hover any chart (including individual logical CPU core graphs) to inspect exact timestamp and curve values.
   - **Dual Summary Views**: compact Overview Summary and Single-Hardware Live Graph Summary (double-click or right-click).
-  - **Zero-Quantization CPU Sampling**: 24-slot rolling baseline ring prevents 15.6 ms timer quantization (`0% / 50% / 100%` stepping) even under rapid `F5` refresh.
+  - **All-Subsystem Rapid-Refresh (`F5`) Anti-Quantization**: `>=350 ms` zero-allocation rolling baseline rings & staggered anchor windows across **CPU, Disk, Network, GPU, NPU, and per-process CPU/Disk/Network**, eliminating `0% / 50% / 100%` stepping and `<50 ms` zero-dropouts even when holding `F5` at 30 Hz.
 - **App History, Startup Apps, Users, Details & Services**
   - Clickable column sorting across **all** tabs (`▲` / `▼`).
   - **Users** tab mirrors the Processes table layout with expandable per-user process trees and aggregated resource totals.
@@ -57,9 +57,9 @@ Measured on the same Windows 11 x64 system (Intel Core Ultra 7 255H, 16 logical 
 
 ### Steady-State Footprint & Disk Size
 
-| Metric | **HyperTask v1.0.0** | **Windows 11 `Taskmgr.exe`** | Ratio |
+| Metric | **HyperTask v1.1.0** | **Windows 11 `Taskmgr.exe`** | Ratio |
 | --- | :---: | :---: | :---: |
-| Portable Executable Size | **649.0 KB** | 5,791.3 KB | **8.9× smaller** |
+| Portable Executable Size | **650.5 KB** | 5,791.3 KB | **8.9× smaller** |
 | Loaded DLL Modules (Runtime) | **~71** (8 static OS DLLs) | 157 | **2.2× fewer** |
 | Steady-State CPU (5 s avg) | **0.234%** | 5.823% | **24.9× lower** |
 | Private Working Set (TaskMgr RAM) | **3.7–4.1 MB** | 93.75 MB | **~23–25× lower** |
@@ -118,7 +118,7 @@ Because merely measuring window pop-in hides post-window UI freezes, HyperTask i
 ### Compile & Run Tests
 
 ```powershell
-# Build Release portable binary (build\HyperTask.exe) and run all 49 unit tests
+# Build Release portable binary (build\HyperTask.exe) and run all 54 unit tests
 powershell -ExecutionPolicy Bypass -File build.ps1 -Release -Tests
 
 # Launch HyperTask

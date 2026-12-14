@@ -2,6 +2,20 @@
 
 All notable changes to **HyperTask** are documented in this file.
 
+## [1.1.0] - 2026-12-14
+
+### Performance & Telemetry Improvements
+- **All-Subsystem Rapid-Refresh (`F5`) Anti-Quantization**: Extended the `>=350 ms` rolling-window stabilization architecture from CPU to **every** hardware & per-process telemetry pipeline:
+  - **System Disk & Network Rates**: Replaced single-frame differentials in `NtEngine` with 24-slot zero-allocation rolling baseline rings (`>=350 ms` integration window), eliminating `0 -> spike -> 0` sawtooth artifacts during rapid `F5` refresh while preserving instant startup Wave 1 readouts.
+  - **Per-Process CPU% & Disk I/O**: Replaced the old `proc_dt_sec > 0.05` threshold (which dropped per-PID CPU% and Disk I/O to `0` when holding `F5`) with a 4-slot staggered zero-allocation anchor ring (`200 ms` commit cadence, `>=350 ms` reference baseline), keeping per-process CPU% and Disk I/O live, smooth, and zero-allocation at 30 Hz.
+  - **PDH Disk Active Time / Avg Response Time / GPU Engines / Per-PID GPU% / NPU**: Enforced a `>=350 ms` PDH collection interval after initial priming so holding `F5` never crushes WDDM/PhysicalDisk PDH counters into `0% / 100%` stepping or wastes CPU inside `pdh.dll`, while keeping all Performance charts advancing smoothly in lockstep.
+  - **Per-PID TCPv4+v6 Network (`EStats`)**: Fixed `<50 ms` zero-dropout under rapid `F5` by enforcing a `>=350 ms` steady-state EStats measurement window.
+  - **Wall-Clock Throttling for Metadata & CPU Frequency**: Switched slow NIC/SSID/volume refreshes from `sequence % 15` to a 15-second wall-clock interval (and CPU frequency polling to 250 ms) so holding `F5` never repeatedly loads `wlanapi.dll` or stalls on volume enumeration.
+- **Expanded Automated Test Coverage**: Added 5 rapid 30 Hz `F5` multi-subsystem regression tests (54 core unit tests total, verifying zero steady-state heap allocations, non-zero per-PID CPU retention, finite clamped Disk/GPU/NPU curves, and zero `wlanapi.dll` leaks).
+
+### Release Automation
+- **Automated Version-Synced Release Pipeline**: Upgraded `.github/workflows/ci-release.yml` with PE `VS_VERSION_INFO` tag consistency checks, automatic per-version `CHANGELOG.md` release notes extraction (`scripts/extract_release_notes.py`) with inline SHA-256 checksums, and a local release helper (`scripts/release.ps1`).
+
 ## [1.0.0] - 2026-12-13
 
 ### Highlights

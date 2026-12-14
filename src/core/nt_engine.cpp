@@ -243,18 +243,37 @@ struct NtEngine::Impl {
     std::vector<ProcessRecord> fast_prev_cache;
     std::array<int32_t, 2048> fast_hash{};
 
-    FlatPidMap pid_maps[2];
-    uint32_t map_idx = 0;
+    // 4-slot staggered anchor ring for per-process CPU% & Disk I/O B/s:
+    // commits a fresh anchor at most every 200ms, always selects a baseline aged >=350ms (falling back to oldest on startup)
+    // -> eliminates 0% dropout & 0%/50%/100% quantization under rapid 30Hz F5 refresh with ZERO steady-state heap allocs!
+    static constexpr size_t kPidAnchorCap = 4;
+    struct PidAnchor {
+        FlatPidMap map;
+        uint64_t qpc_us = 0;
+        uint32_t gen = 0;
+    };
+    std::array<PidAnchor, kPidAnchorCap> pid_anchors_;
+    size_t pid_anchor_head_ = 0;
+    size_t pid_anchor_count_ = 0;
     uint32_t map_gen = 1;
+
+    // 24-slot zero-alloc rolling baseline rings (>=350ms integration window) for System Disk & Network rates
+    // eliminate sawtooth spikes and micro-interval quantization under rapid F5 refresh!
+    static constexpr size_t kIoRingCap = 24;
+    struct PairRawSnap {
+        uint64_t qpc_us = 0;
+        uint64_t a = 0;
+        uint64_t b = 0;
+    };
+    std::array<PairRawSnap, kIoRingCap> disk_io_ring_{};
+    size_t disk_io_head_ = 0;
+    size_t disk_io_count_ = 0;
+    std::array<PairRawSnap, kIoRingCap> net_ring_{};
+    size_t net_head_ = 0;
+    size_t net_count_ = 0;
 
     uint64_t last_sys_qpc_us = 0;
     uint64_t last_proc_qpc_us = 0;
-    uint64_t prev_net_rx = 0;
-    uint64_t prev_net_tx = 0;
-    bool has_net_prev = false;
-    uint64_t prev_sys_io_read = 0;
-    uint64_t prev_sys_io_write = 0;
-    bool has_sys_io_prev = false;
     std::vector<NET_LUID> active_nic_luids;
     uint64_t nic_refresh_tick = 0;
     std::unordered_set<uint32_t> eco_pids;
@@ -478,7 +497,20 @@ struct NtEngine::Impl {
         }
     }
 
-    void sample_disk_io_fast(SystemTelemetry& sys, double dt_sec) noexcept {
+    static size_t pick_rolling_ref(const std::array<PairRawSnap, kIoRingCap>& ring,
+                                   size_t head, size_t count, uint64_t now_t, uint64_t min_window_us) noexcept {
+        size_t ref_idx = (head + kIoRingCap - (count - 1)) % kIoRingCap; // oldest fallback on startup
+        for (size_t back = 0; back < count; ++back) {
+            const size_t idx = (head + kIoRingCap - back) % kIoRingCap;
+            if (now_t >= ring[idx].qpc_us && (now_t - ring[idx].qpc_us) >= min_window_us) {
+                ref_idx = idx;
+                break;
+            }
+        }
+        return ref_idx;
+    }
+
+    void sample_disk_io_fast(SystemTelemetry& sys) noexcept {
         if (!nt_query_sys_info) return;
         // SYSTEM_PERFORMANCE_INFORMATION begins with:
         //   [0] IdleProcessTime (8 bytes)
@@ -489,21 +521,34 @@ struct NtEngine::Impl {
         ULONG ret_len = 0;
         const NTSTATUS st = nt_query_sys_info(kSystemPerformanceInformation, perf_buf, sizeof(perf_buf), &ret_len);
         if (st == kStatusSuccess && ret_len >= 24) {
+            const uint64_t now_t = now_us();
             const uint64_t cur_r = perf_buf[1];
             const uint64_t cur_w = perf_buf[2];
-            if (has_sys_io_prev && dt_sec > 0.001) {
-                const uint64_t dr = (cur_r >= prev_sys_io_read) ? (cur_r - prev_sys_io_read) : 0ULL;
-                const uint64_t dw = (cur_w >= prev_sys_io_write) ? (cur_w - prev_sys_io_write) : 0ULL;
-                sys.disk_read_bps = static_cast<uint64_t>(static_cast<double>(dr) / dt_sec);
-                sys.disk_write_bps = static_cast<uint64_t>(static_cast<double>(dw) / dt_sec);
+            if (disk_io_count_ == 0) {
+                disk_io_ring_[0] = PairRawSnap{now_t, cur_r, cur_w};
+                disk_io_head_ = 0;
+                disk_io_count_ = 1;
+                return;
             }
-            prev_sys_io_read = cur_r;
-            prev_sys_io_write = cur_w;
-            has_sys_io_prev = true;
+
+            constexpr uint64_t kMinDiskWindowUs = 350'000ULL;
+            const size_t ref_idx = pick_rolling_ref(disk_io_ring_, disk_io_head_, disk_io_count_, now_t, kMinDiskWindowUs);
+            const auto& ref = disk_io_ring_[ref_idx];
+            const double win_sec = (now_t > ref.qpc_us) ? static_cast<double>(now_t - ref.qpc_us) / 1'000'000.0 : 0.0;
+            if (win_sec > 0.005) {
+                const uint64_t dr = (cur_r >= ref.a) ? (cur_r - ref.a) : 0ULL;
+                const uint64_t dw = (cur_w >= ref.b) ? (cur_w - ref.b) : 0ULL;
+                sys.disk_read_bps = static_cast<uint64_t>(static_cast<double>(dr) / win_sec);
+                sys.disk_write_bps = static_cast<uint64_t>(static_cast<double>(dw) / win_sec);
+            }
+
+            disk_io_head_ = (disk_io_head_ + 1) % kIoRingCap;
+            disk_io_ring_[disk_io_head_] = PairRawSnap{now_t, cur_r, cur_w};
+            if (disk_io_count_ < kIoRingCap) ++disk_io_count_;
         }
     }
 
-    void sample_network(SystemTelemetry& sys, double dt_sec) noexcept {
+    void sample_network(SystemTelemetry& sys) noexcept {
         const uint64_t now_ms = GetTickCount64();
         if (now_ms - nic_refresh_tick > 30000ULL) {
             refresh_nic_list();
@@ -520,15 +565,28 @@ struct NtEngine::Impl {
             }
         }
 
-        if (has_net_prev && dt_sec > 0.001) {
-            const uint64_t drx = (total_rx >= prev_net_rx) ? (total_rx - prev_net_rx) : 0ULL;
-            const uint64_t dtx = (total_tx >= prev_net_tx) ? (total_tx - prev_net_tx) : 0ULL;
-            sys.net_recv_bps = static_cast<uint64_t>(static_cast<double>(drx) / dt_sec);
-            sys.net_send_bps = static_cast<uint64_t>(static_cast<double>(dtx) / dt_sec);
+        const uint64_t now_t = now_us();
+        if (net_count_ == 0) {
+            net_ring_[0] = PairRawSnap{now_t, total_rx, total_tx};
+            net_head_ = 0;
+            net_count_ = 1;
+            return;
         }
-        prev_net_rx = total_rx;
-        prev_net_tx = total_tx;
-        has_net_prev = true;
+
+        constexpr uint64_t kMinNetWindowUs = 350'000ULL;
+        const size_t ref_idx = pick_rolling_ref(net_ring_, net_head_, net_count_, now_t, kMinNetWindowUs);
+        const auto& ref = net_ring_[ref_idx];
+        const double win_sec = (now_t > ref.qpc_us) ? static_cast<double>(now_t - ref.qpc_us) / 1'000'000.0 : 0.0;
+        if (win_sec > 0.005) {
+            const uint64_t drx = (total_rx >= ref.a) ? (total_rx - ref.a) : 0ULL;
+            const uint64_t dtx = (total_tx >= ref.b) ? (total_tx - ref.b) : 0ULL;
+            sys.net_recv_bps = static_cast<uint64_t>(static_cast<double>(drx) / win_sec);
+            sys.net_send_bps = static_cast<uint64_t>(static_cast<double>(dtx) / win_sec);
+        }
+
+        net_head_ = (net_head_ + 1) % kIoRingCap;
+        net_ring_[net_head_] = PairRawSnap{now_t, total_rx, total_tx};
+        if (net_count_ < kIoRingCap) ++net_count_;
     }
 };
 
@@ -562,8 +620,8 @@ bool NtEngine::sample_system_only(SystemSnapshot& out) noexcept {
 
     impl_->sample_cpu(sys);
     impl_->sample_memory(sys);
-    impl_->sample_disk_io_fast(sys, dt_sec);
-    impl_->sample_network(sys, dt_sec);
+    impl_->sample_disk_io_fast(sys);
+    impl_->sample_network(sys);
     sys.heap_allocs_per_tick = 0;
 
     const uint64_t t1 = impl_->now_us();
@@ -605,8 +663,8 @@ bool NtEngine::sample_fast_tick(SystemSnapshot& out) noexcept {
 
     impl_->sample_cpu(sys);
     impl_->sample_memory(sys);
-    impl_->sample_disk_io_fast(sys, dt_sec);
-    impl_->sample_network(sys, dt_sec);
+    impl_->sample_disk_io_fast(sys);
+    impl_->sample_network(sys);
 
     impl_->fast_hash.fill(-1);
     impl_->fast_prev_cache.swap(out.processes);
@@ -701,13 +759,9 @@ bool NtEngine::sample(SystemSnapshot& out) noexcept {
         ++allocs;
     }
 
-    const double sys_dt_sec = (impl_->last_sys_qpc_us > 0 && t0 > impl_->last_sys_qpc_us)
-                                  ? static_cast<double>(t0 - impl_->last_sys_qpc_us) / 1'000'000.0
-                                  : 0.0;
     const double proc_dt_sec = (impl_->last_proc_qpc_us > 0 && t0 > impl_->last_proc_qpc_us)
                                    ? static_cast<double>(t0 - impl_->last_proc_qpc_us) / 1'000'000.0
                                    : 0.0;
-    const double proc_dt_100ns = proc_dt_sec * 10'000'000.0;
     impl_->last_sys_qpc_us = t0;
     impl_->last_proc_qpc_us = t0;
 
@@ -723,13 +777,43 @@ bool NtEngine::sample(SystemSnapshot& out) noexcept {
 
     impl_->sample_cpu(sys);
     impl_->sample_memory(sys);
-    impl_->sample_network(sys, sys_dt_sec);
+    impl_->sample_network(sys);
 
-    const FlatPidMap& prev_map = impl_->pid_maps[impl_->map_idx];
-    const uint32_t prev_gen = impl_->map_gen;
-    const uint32_t next_map_idx = impl_->map_idx ^ 1u;
-    const uint32_t next_gen = impl_->map_gen + 1u;
-    FlatPidMap& cur_map = impl_->pid_maps[next_map_idx];
+    // Pick rolling baseline anchor aged >=350ms (falling back to oldest during initial startup <350ms)
+    constexpr uint64_t kMinProcWindowUs = 350'000ULL;
+    constexpr uint64_t kAnchorCommitUs = 200'000ULL;
+    const Impl::PidAnchor* ref_anchor = nullptr;
+    if (impl_->pid_anchor_count_ > 0) {
+        size_t ref_idx = (impl_->pid_anchor_head_ + Impl::kPidAnchorCap - (impl_->pid_anchor_count_ - 1)) % Impl::kPidAnchorCap;
+        for (size_t back = 0; back < impl_->pid_anchor_count_; ++back) {
+            const size_t idx = (impl_->pid_anchor_head_ + Impl::kPidAnchorCap - back) % Impl::kPidAnchorCap;
+            const auto& cand = impl_->pid_anchors_[idx];
+            if (t0 >= cand.qpc_us && (t0 - cand.qpc_us) >= kMinProcWindowUs) {
+                ref_idx = idx;
+                break;
+            }
+        }
+        ref_anchor = &impl_->pid_anchors_[ref_idx];
+    }
+    const double win_sec = (ref_anchor && t0 > ref_anchor->qpc_us)
+                               ? static_cast<double>(t0 - ref_anchor->qpc_us) / 1'000'000.0
+                               : 0.0;
+    const double win_100ns = win_sec * 10'000'000.0;
+
+    const bool commit_new_anchor =
+        (impl_->pid_anchor_count_ == 0) ||
+        (t0 >= impl_->pid_anchors_[impl_->pid_anchor_head_].qpc_us &&
+         (t0 - impl_->pid_anchors_[impl_->pid_anchor_head_].qpc_us) >= kAnchorCommitUs);
+    size_t next_anchor_idx = 0;
+    uint32_t next_gen = impl_->map_gen;
+    Impl::PidAnchor* dst_anchor = nullptr;
+    if (commit_new_anchor) {
+        next_anchor_idx = (impl_->pid_anchor_count_ == 0) ? 0 : ((impl_->pid_anchor_head_ + 1) % Impl::kPidAnchorCap);
+        if (ref_anchor != &impl_->pid_anchors_[next_anchor_idx]) {
+            next_gen = (impl_->map_gen >= 0xFFFFFFFEu) ? 1u : (impl_->map_gen + 1u);
+            dst_anchor = &impl_->pid_anchors_[next_anchor_idx];
+        }
+    }
 
     out.processes.clear();
 
@@ -782,25 +866,27 @@ bool NtEngine::sample(SystemSnapshot& out) noexcept {
             rec.name_len = copy_ascii_inline("System", rec.name, kMaxNameLen);
         }
 
-        if (proc_dt_sec > 0.05) {
-            if (const auto* prev = prev_map.find(rec.pid, rec.create_time_100ns, prev_gen)) {
-                if (rec.pid != 0 && rec.total_cpu_time_100ns >= prev->cpu_time_100ns && proc_dt_100ns > 1.0) {
+        if (ref_anchor && win_sec > 0.02) {
+            if (const auto* prev = ref_anchor->map.find(rec.pid, rec.create_time_100ns, ref_anchor->gen)) {
+                if (rec.pid != 0 && rec.total_cpu_time_100ns >= prev->cpu_time_100ns && win_100ns > 1.0) {
                     const double dcpu = static_cast<double>(rec.total_cpu_time_100ns - prev->cpu_time_100ns);
-                    const double pct = (dcpu / (proc_dt_100ns * static_cast<double>(impl_->logical_cores))) * 100.0;
+                    const double pct = (dcpu / (win_100ns * static_cast<double>(impl_->logical_cores))) * 100.0;
                     rec.cpu_percent = static_cast<float>(std::clamp(pct, 0.0, 100.0));
                 }
                 if (cur_read >= prev->read_bytes) {
-                    rec.io_read_bps = static_cast<uint64_t>(static_cast<double>(cur_read - prev->read_bytes) / proc_dt_sec);
+                    rec.io_read_bps = static_cast<uint64_t>(static_cast<double>(cur_read - prev->read_bytes) / win_sec);
                 }
                 if (cur_write >= prev->write_bytes) {
-                    rec.io_write_bps = static_cast<uint64_t>(static_cast<double>(cur_write - prev->write_bytes) / proc_dt_sec);
+                    rec.io_write_bps = static_cast<uint64_t>(static_cast<double>(cur_write - prev->write_bytes) / win_sec);
                 }
             }
         }
 
-        cur_map.insert(PidPrevEntry{
-            rec.pid, next_gen, rec.create_time_100ns, rec.total_cpu_time_100ns, cur_read, cur_write,
-        });
+        if (dst_anchor) {
+            dst_anchor->map.insert(PidPrevEntry{
+                rec.pid, next_gen, rec.create_time_100ns, rec.total_cpu_time_100ns, cur_read, cur_write,
+            });
+        }
 
         bool all_suspended = (rec.pid > 4 && spi->NumberOfThreads > 0);
         const size_t threads_offset = offset + sizeof(HT_SYSTEM_PROCESS_INFORMATION);
@@ -847,8 +933,13 @@ bool NtEngine::sample(SystemSnapshot& out) noexcept {
         offset += spi->NextEntryOffset;
     }
 
-    impl_->map_idx = next_map_idx;
-    impl_->map_gen = (next_gen == 0xFFFFFFFFu) ? 1u : next_gen;
+    if (dst_anchor) {
+        dst_anchor->qpc_us = t0;
+        dst_anchor->gen = next_gen;
+        impl_->pid_anchor_head_ = next_anchor_idx;
+        if (impl_->pid_anchor_count_ < Impl::kPidAnchorCap) ++impl_->pid_anchor_count_;
+        impl_->map_gen = next_gen;
+    }
 
     sys.process_count = static_cast<uint32_t>(out.processes.size());
     sys.thread_count = total_threads;

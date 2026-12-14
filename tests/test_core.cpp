@@ -86,6 +86,23 @@ static void test_nt_engine_live() {
         }
     }
     CHECK(non_quantized_samples > 0, "Rapid 30Hz F5 refresh produces smooth non-quantized per-core CPU% (not stuck at 0/50/100%)");
+
+    // Simulate holding F5 at ~30Hz on full process + system Disk/Net sample() path -> must NOT drop per-PID CPU% to 0 or allocate!
+    int nonzero_self_cpu_ticks = 0;
+    uint64_t f5_allocs = 0;
+    for (int k = 0; k < 14; ++k) {
+        Sleep(30);
+        volatile uint64_t work = 0;
+        for (int s = 0; s < 250000; ++s) work += static_cast<uint64_t>(s);
+        (void)work;
+        engine.sample(snap);
+        if (k >= 2) f5_allocs += snap.sys.heap_allocs_per_tick;
+        if (k >= 6 && snap.sys.self_cpu_percent > 0.0f) {
+            ++nonzero_self_cpu_ticks;
+        }
+    }
+    CHECK(f5_allocs == 0, "Rapid 30Hz F5 full sample() performs ZERO heap allocations");
+    CHECK(nonzero_self_cpu_ticks > 0, "Rapid 30Hz F5 full sample() retains live non-zero per-PID CPU% (no <50ms zero-dropout)");
 }
 
 static void test_hardware_and_app_history() {
@@ -120,6 +137,29 @@ static void test_hardware_and_app_history() {
                                  hw.gpu.name.find("VirtualBox") != std::string::npos);
     CHECK(is_virtual_gpu ? !hw.gpu.engines.empty() : hw.gpu.engines.size() >= 4,
           "Dynamic GPU engine channels discovered (virtual adapter >=1, hardware GPU >=4)");
+
+    // Rapid 30Hz F5 simulation for Disk Active/RW, Network, GPU engines, and NPU:
+    // verify PDH/TCP-EStats >=350ms anti-quantization keeps all histories synchronized, valid, and low-overhead!
+    const size_t gpu_hist_before = hw.gpu.util_history.size();
+    const size_t disk_hist_before = hw.disk_active_history.size();
+    const size_t net_hist_before = hw.net_rx_bps_history.size();
+    const size_t eng_cnt_before = hw.gpu.engines.size();
+    bool all_hw_finite = true;
+    for (int k = 0; k < 12; ++k) {
+        Sleep(30);
+        engine.sample_system_only(snap);
+        update_hardware_dynamic(hw, snap, true, true);
+        if (!std::isfinite(hw.disk_hw.active_percent) || hw.disk_hw.active_percent < 0.0f || hw.disk_hw.active_percent > 100.0f ||
+            !std::isfinite(hw.gpu.util_overall) || hw.gpu.util_overall < 0.0f || hw.gpu.util_overall > 100.0f ||
+            !std::isfinite(hw.npu.util_percent) || hw.npu.util_percent < 0.0f || hw.npu.util_percent > 100.0f) {
+            all_hw_finite = false;
+        }
+    }
+    CHECK(all_hw_finite, "Rapid 30Hz F5 keeps Disk/GPU/NPU utilization finite & clamped in [0, 100]%");
+    CHECK(hw.gpu.engines.size() >= eng_cnt_before && hw.gpu.util_history.size() > gpu_hist_before &&
+          hw.disk_active_history.size() > disk_hist_before && hw.net_rx_bps_history.size() > net_hist_before,
+          "Rapid 30Hz F5 advances Disk/Net/GPU histories smoothly without dropping GPU engine channels");
+    CHECK(GetModuleHandleW(L"wlanapi.dll") == nullptr, "Rapid 30Hz F5 does not spam or leak wlanapi.dll");
     std::cout << "[INFO] GPU 0: " << hw.gpu.name << " (" << hw.gpu.engines.size() << " engines, "
               << hw.gpu_pid_util.size() << " active GPU PIDs, SharedUsed=" << (hw.gpu.shared_used_bytes / (1024 * 1024)) << " MB)\n";
     std::cout << "[INFO] TCP EStats active net PIDs: " << hw.net_pid_bps.size() << "\n";

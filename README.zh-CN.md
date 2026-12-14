@@ -6,7 +6,7 @@
 
 [![Build, Test & Release](https://github.com/duanjiangDJ/HyperTask/actions/workflows/ci-release.yml/badge.svg)](https://github.com/duanjiangDJ/HyperTask/actions/workflows/ci-release.yml)
 [![Latest Release](https://img.shields.io/github/v/release/duanjiangDJ/HyperTask?style=flat-square&color=0078D4)](https://github.com/duanjiangDJ/HyperTask/releases/latest)
-[![Binary Size](https://img.shields.io/badge/单文件体积-649%20KB-2ea043?style=flat-square)](#实测性能对比)
+[![Binary Size](https://img.shields.io/badge/单文件体积-650%20KB-2ea043?style=flat-square)](#实测性能对比)
 [![Runtime RAM](https://img.shields.io/badge/专用工作集-~3.7%E2%80%934.1%20MB-2ea043?style=flat-square)](#实测性能对比)
 [![Dependencies](https://img.shields.io/badge/外部依赖%20DLL-0-blue?style=flat-square)](#技术架构与兼容性)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow?style=flat-square)](LICENSE)
@@ -40,7 +40,7 @@ HyperTask 使用 **纯 Win32 GDI + Windows NT 内核 API**（`NtQuerySystemInfor
   - 三行信息硬件卡片：覆盖 **CPU**（实时频率、L1/L2/L3 缓存、总体与逻辑处理器多核切换）、**内存**（SMBIOS Type 17 真实频率/插槽/规格/内存组合条）、**磁盘**（主图：活动时间 0–100% + 副图：读写速率自动量程缩放 + 平均响应时间 + 本地磁盘卷）、**网络**（Wi-Fi SSID / 以太网、链路速度、IPv4）、**GPU 0**（2×2 可下拉切换的全部 PDH 引擎 + 显存）、**NPU 0**。
   - **图表悬停准星与实时坐标**：鼠标悬停在任意曲线（含逻辑处理器多核网格）上即显示纵横准星、曲线高亮圆点与精确时间/数值坐标浮窗。
   - **双摘要视图**：双击或右键可切入“概览摘要视图”与“单硬件图形摘要视图”。
-  - **长按 `F5` 防量化算法**：24 槽零堆分配滑动基线环（≥350 ms 窗口），彻底消除高频刷新下 Windows 15.6 ms 时钟节拍导致的 `0% / 50% / 100%` 阶梯跳变。
+  - **全硬件长按 `F5` 防量化算法**：面向 **CPU、磁盘、网络、GPU、NPU 及逐进程 CPU/磁盘/网络** 统一采用 ≥350 ms 零堆分配滑动基线环与交错锚点窗口，彻底消除 30 Hz 高频刷新下的 `0% / 50% / 100%` 阶梯跳变、锯齿尖峰与 `<50 ms` 归零问题。
 - **应用历史记录 / 启动应用 / 用户 / 详细信息 / 服务**
   - 全板块表格均支持**点击表头升降序排序**（`▲` / `▼`）。
   - **用户**页采用与进程页一致的树状可折叠布局，按用户汇总并展示名下全部进程。
@@ -57,9 +57,9 @@ HyperTask 使用 **纯 Win32 GDI + Windows NT 内核 API**（`NtQuerySystemInfor
 
 ### 静态体积与稳态资源占用
 
-| 对比维度 | **HyperTask v1.0.0** | **Windows 11 原生 `Taskmgr.exe`** | 对比 |
+| 对比维度 | **HyperTask v1.1.0** | **Windows 11 原生 `Taskmgr.exe`** | 对比 |
 | --- | :---: | :---: | :---: |
-| 单文件 `.exe` 体积 | **649.0 KB** | 5,791.3 KB | **缩小 8.9×** |
+| 单文件 `.exe` 体积 | **650.5 KB** | 5,791.3 KB | **缩小 8.9×** |
 | 运行时加载模块数 | **~71**（仅 8 个静态系统 DLL） | 157 | **减少 2.2×** |
 | 5 秒稳态平均 CPU | **0.234%** | 5.823% | **降低 24.9×** |
 | 专用工作集（Private WS） | **3.7–4.1 MB** | 93.75 MB | **降低 23–25×** |
@@ -118,7 +118,7 @@ HyperTask 使用 **纯 Win32 GDI + Windows NT 内核 API**（`NtQuerySystemInfor
 ### 编译与测试
 
 ```powershell
-# 编译 Release 便携版（build\HyperTask.exe）并运行全部 49 项单元测试
+# 编译 Release 便携版（build\HyperTask.exe）并运行全部 54 项单元测试
 powershell -ExecutionPolicy Bypass -File build.ps1 -Release -Tests
 
 # 启动程序

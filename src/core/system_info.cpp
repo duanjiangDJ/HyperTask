@@ -406,10 +406,22 @@ struct PdhGpuNpuMonitor {
     std::vector<BYTE> scratch;
     bool initialized = false;
     bool primed = false;
+    bool has_valid_sample = false;
+    uint64_t last_collect_qpc_us = 0;
+    double qpc_freq_us = 1.0;
+
+    uint64_t now_us() const noexcept {
+        LARGE_INTEGER now{};
+        QueryPerformanceCounter(&now);
+        return static_cast<uint64_t>(static_cast<double>(now.QuadPart) / qpc_freq_us);
+    }
 
     void ensure_init() {
         if (initialized) return;
         initialized = true;
+        LARGE_INTEGER freq{};
+        QueryPerformanceFrequency(&freq);
+        qpc_freq_us = freq.QuadPart > 0 ? (static_cast<double>(freq.QuadPart) / 1'000'000.0) : 1.0;
         HMODULE pdh = LoadLibraryW(L"pdh.dll");
         if (!pdh) return;
         p_open = reinterpret_cast<FnOpenQueryW>(reinterpret_cast<void*>(GetProcAddress(pdh, "PdhOpenQueryW")));
@@ -428,6 +440,7 @@ struct PdhGpuNpuMonitor {
         p_add(query, L"\\PhysicalDisk(_Total)\\% Disk Time", 0, &c_disk_active);
         p_add(query, L"\\PhysicalDisk(_Total)\\Avg. Disk sec/Transfer", 0, &c_disk_resp);
         p_collect(query);
+        last_collect_qpc_us = now_us();
         primed = true;
     }
 
@@ -483,10 +496,49 @@ struct PdhGpuNpuMonitor {
         return key;
     }
 
+    void push_histories(GpuInfo& gpu, NpuInfo& npu) {
+        for (auto& e : gpu.engines) {
+            e.history.push(e.util_percent);
+        }
+        gpu.util_history.push(gpu.util_overall);
+        gpu.eng_3d_history.push(gpu.util_3d);
+        gpu.eng_copy_history.push(gpu.util_copy);
+        gpu.eng_decode_history.push(gpu.util_video_decode);
+        gpu.eng_proc_history.push(gpu.util_video_proc);
+        gpu.mem_history.push(gpu.mem_usage_percent);
+        if (npu.available) {
+            npu.util_history.push(npu.util_percent);
+            const float npu_mp = npu.shared_total_bytes > 0
+                                     ? static_cast<float>(static_cast<double>(npu.shared_used_bytes) / static_cast<double>(npu.shared_total_bytes) * 100.0)
+                                     : 0.0f;
+            npu.mem_history.push(std::clamp(npu_mp, 0.0f, 100.0f));
+        }
+    }
+
     void poll(GpuInfo& gpu, NpuInfo& npu, DiskHardwareInfo& disk_hw, std::unordered_map<uint32_t, float>& pid_util) {
         ensure_init();
         if (!query || !primed || !p_collect || !p_get_arr) return;
-        if (p_collect(query) != ERROR_SUCCESS) return;
+
+        // Enforce >=350ms PDH integration window after startup priming so rapid 30Hz F5 refresh NEVER
+        // crushes PhysicalDisk/GPU/NPU PDH rate counters into 0%/100% quantization spikes or wastes CPU in pdh.dll!
+        const uint64_t now_t = now_us();
+        const uint64_t elapsed_us = (now_t >= last_collect_qpc_us) ? (now_t - last_collect_qpc_us) : 0ULL;
+        const bool need_initial = (!has_valid_sample || gpu.engines.empty());
+        const uint64_t min_win_us = need_initial ? 35'000ULL : 350'000ULL;
+        if (elapsed_us < min_win_us) {
+            if (!gpu.engines.empty()) {
+                push_histories(gpu, npu);
+            }
+            return;
+        }
+        if (p_collect(query) != ERROR_SUCCESS) {
+            if (!gpu.engines.empty()) {
+                push_histories(gpu, npu);
+            }
+            return;
+        }
+        last_collect_qpc_us = now_t;
+        has_valid_sample = true;
 
         // 0. Read live PhysicalDisk Active Time (%) and Avg Response Time (ms)
         if (p_get_val) {
@@ -618,7 +670,6 @@ struct PdhGpuNpuMonitor {
             auto it = eng_sums.find(e.key);
             const float pct = (it != eng_sums.end()) ? static_cast<float>(std::clamp(it->second, 0.0, 100.0)) : 0.0f;
             e.util_percent = pct;
-            e.history.push(pct);
             if (pct > overall) overall = pct;
         }
 
@@ -632,13 +683,6 @@ struct PdhGpuNpuMonitor {
         gpu.util_video_decode = get_eng("videodecode");
         gpu.util_video_proc = get_eng("videoprocessing");
         gpu.util_overall = overall;
-
-        gpu.util_history.push(gpu.util_overall);
-        gpu.eng_3d_history.push(gpu.util_3d);
-        gpu.eng_copy_history.push(gpu.util_copy);
-        gpu.eng_decode_history.push(gpu.util_video_decode);
-        gpu.eng_proc_history.push(gpu.util_video_proc);
-        gpu.mem_history.push(gpu.mem_usage_percent);
 
         pid_util.clear();
         for (const auto& pkv : pid_eng_sums) {
@@ -658,12 +702,9 @@ struct PdhGpuNpuMonitor {
                 if (kv.first != gpu_luid) npu_shr = std::max(npu_shr, kv.second.shr);
             }
             npu.shared_used_bytes = npu_shr;
-            npu.util_history.push(npu.util_percent);
-            const float npu_mp = npu.shared_total_bytes > 0
-                                     ? static_cast<float>(static_cast<double>(npu.shared_used_bytes) / static_cast<double>(npu.shared_total_bytes) * 100.0)
-                                     : 0.0f;
-            npu.mem_history.push(std::clamp(npu_mp, 0.0f, 100.0f));
         }
+
+        push_histories(gpu, npu);
     }
 };
 
@@ -714,6 +755,7 @@ struct TcpPidNetMonitor {
     uint64_t last_qpc = 0;
     double qpc_freq = 0.0;
     uint32_t gen = 0;
+    bool has_measured = false;
 
     static bool is_v4_loopback(DWORD addr) noexcept {
         return (addr & 0xFFu) == 127u;
@@ -738,6 +780,17 @@ struct TcpPidNetMonitor {
         const double dt_sec = (last_qpc > 0 && now.QuadPart > static_cast<LONGLONG>(last_qpc))
                                   ? static_cast<double>(now.QuadPart - static_cast<LONGLONG>(last_qpc)) / qpc_freq
                                   : 0.0;
+
+        // Enforce >=350ms integration window after first startup sample so holding F5 (~30Hz)
+        // never zeroes out per-PID Network rates or spams GetPerTcpConnectionEStats!
+        if (last_qpc > 0) {
+            const double min_sec = has_measured ? 0.35 : 0.04;
+            if (dt_sec < min_sec) {
+                return;
+            }
+            has_measured = true;
+        }
+
         last_qpc = static_cast<uint64_t>(now.QuadPart);
         ++gen;
 
@@ -786,7 +839,7 @@ struct TcpPidNetMonitor {
                                                   reinterpret_cast<PUCHAR>(&rod), 0, sizeof(rod)) == NO_ERROR) {
                         const uint64_t cur_bytes = static_cast<uint64_t>(rod.DataBytesIn) + static_cast<uint64_t>(rod.DataBytesOut);
                         if (it != prev_conns.end()) {
-                            if (dt_sec > 0.05 && cur_bytes > it->second.total_bytes) {
+                            if (dt_sec > 0.03 && cur_bytes > it->second.total_bytes) {
                                 const uint64_t bps = static_cast<uint64_t>(static_cast<double>(cur_bytes - it->second.total_bytes) / dt_sec);
                                 out_pid_bps[r.dwOwningPid] += bps;
                             }
@@ -845,7 +898,7 @@ struct TcpPidNetMonitor {
                                                    reinterpret_cast<PUCHAR>(&rod), 0, sizeof(rod)) == NO_ERROR) {
                         const uint64_t cur_bytes = static_cast<uint64_t>(rod.DataBytesIn) + static_cast<uint64_t>(rod.DataBytesOut);
                         if (it != prev_conns.end()) {
-                            if (dt_sec > 0.05 && cur_bytes > it->second.total_bytes) {
+                            if (dt_sec > 0.03 && cur_bytes > it->second.total_bytes) {
                                 const uint64_t bps = static_cast<uint64_t>(static_cast<double>(cur_bytes - it->second.total_bytes) / dt_sec);
                                 out_pid_bps[r.dwOwningPid] += bps;
                             }
@@ -1116,8 +1169,15 @@ void init_hardware_specs(HardwareSpecs& specs) {
 }
 
 void update_hardware_dynamic(HardwareSpecs& specs, const SystemSnapshot& snap, bool poll_pdh_and_freq, bool poll_proc_net) {
+    static uint64_t last_freq_ms = 0;
+    static uint64_t last_meta_ms = GetTickCount64();
+    const uint64_t now_ms = GetTickCount64();
+
     if (poll_pdh_and_freq) {
-        update_cpu_live_mhz(specs.cpu);
+        if (last_freq_ms == 0 || (now_ms - last_freq_ms) >= 250ULL) {
+            update_cpu_live_mhz(specs.cpu);
+            last_freq_ms = now_ms;
+        }
         g_pdh_gpu.poll(specs.gpu, specs.npu, specs.disk_hw, specs.gpu_pid_util);
     }
     if (poll_proc_net) {
@@ -1135,7 +1195,9 @@ void update_hardware_dynamic(HardwareSpecs& specs, const SystemSnapshot& snap, b
         specs.core_histories[i].push(snap.sys.core_cpu_percent[i]);
     }
 
-    if (poll_pdh_and_freq && snap.sequence % 15 == 0) {
+    // Wall-clock 15s refresh (instead of tick-count % 15) so holding F5 never spams wlanapi.dll / volume queries!
+    if (poll_pdh_and_freq && (now_ms - last_meta_ms) >= 15000ULL) {
+        last_meta_ms = now_ms;
         query_net_adapter(specs.net);
         query_disk_volumes(specs.volumes);
     }
