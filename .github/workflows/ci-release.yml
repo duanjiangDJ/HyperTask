@@ -12,7 +12,7 @@ permissions:
   contents: write
 
 jobs:
-  build-and-test:
+  build-x64:
     runs-on: windows-latest
     defaults:
       run:
@@ -43,32 +43,6 @@ jobs:
           Write-Host "Using MinGW64 bin: $mingwBin"
           $mingwBin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
-      - name: Build Release binary & run core unit tests
-        run: |
-          powershell -ExecutionPolicy Bypass -File build.ps1 -Release -Tests
-
-      - name: Verify standalone zero-external-DLL imports & size
-        run: |
-          $exe = Get-Item "build\HyperTask.exe"
-          $sizeKb = [math]::Round($exe.Length / 1KB, 1)
-          Write-Host "HyperTask.exe size: $sizeKb KB"
-
-          $imports = (& objdump -p build\HyperTask.exe | Select-String "DLL Name:") -join "`n"
-          Write-Host $imports
-
-          $forbidden = @("libwinpthread", "libstdc++", "libgcc", "d2d1", "dwrite", "dxgi", "gdiplus", "shell32", "pdh", "version", "wtsapi32", "powrprof")
-          foreach ($dll in $forbidden) {
-            if ($imports -match [regex]::Escape($dll)) {
-              throw "Forbidden static DLL import detected: $dll"
-            }
-          }
-
-          $win10Only = (& objdump -p build\HyperTask.exe | Select-String "SetProcessDpiAwarenessContext|GetDpiForWindow|GetDpiForSystem|GetSystemMetricsForDpi")
-          if ($win10Only) {
-            throw "Hard-imported Win10-only DPI API detected (breaks Win7/8/10-1507 compatibility): $win10Only"
-          }
-          Write-Host "All static import & compatibility gates passed!" -ForegroundColor Green
-
       - name: Verify PE version matches release tag
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
@@ -79,49 +53,161 @@ jobs:
           }
           Write-Host "PE version verified: $ver" -ForegroundColor Green
 
-      - name: Package portable release archive, SHA256SUMS & changelog notes
+      - name: Build x64 Release binary & run all core unit tests
+        run: |
+          powershell -ExecutionPolicy Bypass -File build.ps1 -Release -Tests -Arch x64
+
+      - name: Verify x64 PE zero-external-DLL imports & Win7+ compatibility
+        run: |
+          $exe = Get-Item "build\HyperTask.exe"
+          $sizeKb = [math]::Round($exe.Length / 1KB, 1)
+          Write-Host "HyperTask (x64) size: $sizeKb KB"
+
+          $imports = (& objdump -p build\HyperTask.exe | Select-String "DLL Name:") -join "`n"
+          Write-Host $imports
+
+          $forbidden = @("libwinpthread", "libstdc++", "libgcc", "d2d1", "dwrite", "dxgi", "gdiplus", "shell32", "pdh", "version", "wtsapi32", "powrprof")
+          foreach ($dll in $forbidden) {
+            if ($imports -match [regex]::Escape($dll)) {
+              throw "Forbidden static DLL import detected (x64): $dll"
+            }
+          }
+
+          $win10Only = (& objdump -p build\HyperTask.exe | Select-String "SetProcessDpiAwarenessContext|GetDpiForWindow|GetDpiForSystem|GetSystemMetricsForDpi")
+          if ($win10Only) {
+            throw "Hard-imported Win10-only DPI API detected (breaks Win7/8/10-1507 compatibility): $win10Only"
+          }
+          Write-Host "All x64 static import & compatibility gates passed!" -ForegroundColor Green
+
+      - name: Stage x64 binary artifact
         run: |
           $tag = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME } else { "dev-$($env:GITHUB_SHA.Substring(0,7))" }
-          New-Item -ItemType Directory -Force -Path "dist\stage" | Out-Null
-          Copy-Item "build\HyperTask.exe" "dist\stage\"
-          Copy-Item "LICENSE" "dist\stage\"
-          Copy-Item "README.md" "dist\stage\"
-          if (Test-Path "README.zh-CN.md") { Copy-Item "README.zh-CN.md" "dist\stage\" }
-          if (Test-Path "CHANGELOG.md") { Copy-Item "CHANGELOG.md" "dist\stage\" }
-          $zipPath = "dist\HyperTask-$tag-win64-portable.zip"
-          Compress-Archive -Path "dist\stage\*" -DestinationPath $zipPath -Force
+          New-Item -ItemType Directory -Force -Path "dist" | Out-Null
+          Copy-Item "build\HyperTask.exe" "dist\HyperTask-$tag-win-x64.exe" -Force
 
-          $exeHash = (Get-FileHash "build\HyperTask.exe" -Algorithm SHA256).Hash.ToLower()
-          $zipHash = (Get-FileHash $zipPath -Algorithm SHA256).Hash.ToLower()
+      - name: Upload x64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: hypertask-win-x64
+          path: dist/HyperTask-*-win-x64.exe
+
+  build-arm64:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install llvm-mingw ARM64 toolchain
+        run: |
+          $rel = Invoke-RestMethod "https://api.github.com/repos/mstorsjo/llvm-mingw/releases/latest" -Headers @{ "User-Agent" = "HyperTask-CI" }
+          $asset = $rel.assets | Where-Object { $_.name -match 'ucrt-x86_64\.zip$' } | Select-Object -First 1
+          if (-not $asset) { throw "Could not find llvm-mingw ucrt-x86_64.zip asset" }
+          Write-Host "Downloading $($asset.name)..."
+          $zipPath = Join-Path $env:RUNNER_TEMP "llvm-mingw.zip"
+          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zipPath
+          $destDir = Join-Path $env:RUNNER_TEMP "llvm-mingw"
+          Expand-Archive -Path $zipPath -DestinationPath $destDir -Force
+          $binDir = (Get-ChildItem -Path $destDir -Directory | Select-Object -First 1).FullName + "\bin"
+          Write-Host "Using llvm-mingw bin: $binDir"
+          $binDir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Build native Windows ARM64 Release binary
+        run: |
+          powershell -ExecutionPolicy Bypass -File build.ps1 -Release -Arch arm64 -OutExe "build/HyperTask-arm64.exe"
+
+      - name: Verify native ARM64 PE machine type & zero-external-DLL imports
+        run: |
+          $exe = Get-Item "build\HyperTask-arm64.exe"
+          $sizeKb = [math]::Round($exe.Length / 1KB, 1)
+          Write-Host "HyperTask (ARM64) size: $sizeKb KB"
+
+          $hdr = (& llvm-objdump -f build\HyperTask-arm64.exe) -join "`n"
+          Write-Host $hdr
+          if ($hdr -notmatch "aarch64|arm64") {
+            throw "Binary is NOT a native ARM64 PE executable! Header: $hdr"
+          }
+
+          $imports = (& llvm-objdump -p build\HyperTask-arm64.exe | Select-String "DLL Name:") -join "`n"
+          Write-Host $imports
+          $forbidden = @("libwinpthread", "libc++", "libunwind", "libstdc++", "libgcc", "d2d1", "dwrite", "dxgi", "gdiplus", "shell32", "pdh", "version", "wtsapi32", "powrprof")
+          foreach ($dll in $forbidden) {
+            if ($imports -match [regex]::Escape($dll)) {
+              throw "Forbidden static DLL import detected (ARM64): $dll"
+            }
+          }
+          Write-Host "All native ARM64 architecture & zero-external-DLL gates passed!" -ForegroundColor Green
+
+      - name: Stage ARM64 binary artifact
+        run: |
+          $tag = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME } else { "dev-$($env:GITHUB_SHA.Substring(0,7))" }
+          New-Item -ItemType Directory -Force -Path "dist" | Out-Null
+          Copy-Item "build\HyperTask-arm64.exe" "dist\HyperTask-$tag-win-arm64.exe" -Force
+
+      - name: Upload ARM64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: hypertask-win-arm64
+          path: dist/HyperTask-*-win-arm64.exe
+
+  release:
+    needs: [build-x64, build-arm64]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Download x64 & ARM64 binaries
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt & bilingual release notes (no zip archives)
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $x64 = "dist\HyperTask-$tag-win-x64.exe"
+          $arm64 = "dist\HyperTask-$tag-win-arm64.exe"
+          if (-not (Test-Path $x64)) { throw "Missing $x64" }
+          if (-not (Test-Path $arm64)) { throw "Missing $arm64" }
+
+          $hX64 = (Get-FileHash $x64 -Algorithm SHA256).Hash.ToLower()
+          $hArm = (Get-FileHash $arm64 -Algorithm SHA256).Hash.ToLower()
           @(
-            "$exeHash  HyperTask.exe"
-            "$zipHash  HyperTask-$tag-win64-portable.zip"
+            "$hX64  HyperTask-$tag-win-x64.exe"
+            "$hArm  HyperTask-$tag-win-arm64.exe"
           ) | Set-Content -Path "dist\SHA256SUMS.txt" -Encoding ascii
           Get-Content "dist\SHA256SUMS.txt"
 
-          if ($env:GITHUB_REF_TYPE -eq "tag") {
-            python scripts/extract_release_notes.py --version $tag --changelog CHANGELOG.md --sha256 dist/SHA256SUMS.txt --out dist/RELEASE_NOTES.md
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            Get-Content "dist\RELEASE_NOTES.md"
-          }
+          python scripts/extract_release_notes.py --version $tag --changelog CHANGELOG.md --sha256 dist/SHA256SUMS.txt --out dist/RELEASE_NOTES.md
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-Content "dist\RELEASE_NOTES.md"
 
-      - name: Upload build artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: HyperTask-win64-portable
-          path: |
-            build/HyperTask.exe
-            dist/HyperTask-*-win64-portable.zip
-            dist/SHA256SUMS.txt
-
-      - name: Publish GitHub Release on tag
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Publish GitHub Release (direct standalone x64 & ARM64 binaries only)
         uses: softprops/action-gh-release@v2
         with:
           name: "HyperTask ${{ github.ref_name }}"
           body_path: dist/RELEASE_NOTES.md
           generate_release_notes: false
           files: |
-            build/HyperTask.exe
-            dist/HyperTask-*-win64-portable.zip
+            dist/HyperTask-*-win-x64.exe
+            dist/HyperTask-*-win-arm64.exe
             dist/SHA256SUMS.txt

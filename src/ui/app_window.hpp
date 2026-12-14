@@ -137,6 +137,13 @@ private:
     void on_snapshot_ready();
     void start_sampler_thread();
     void stop_sampler_thread();
+    static DWORD WINAPI vsync_thread_proc(LPVOID param);
+    void vsync_thread_main();
+    void ensure_vsync_thread();
+    void stop_vsync_thread();
+    void update_smooth_graph_pacer();
+    [[nodiscard]] float current_smooth_frac() const noexcept;
+    void on_smooth_frame();
     void trigger_immediate_sample();
     void on_paint(HDC hdc, bool full_present = false);
 
@@ -305,6 +312,17 @@ private:
     HANDLE wake_event_ = nullptr;
     HANDLE sampler_thread_ = nullptr;
     std::atomic<bool> sampler_running_{false};
+
+    // Zero-idle-CPU hardware VBlank (DwmFlush) pacer for smooth Performance graphs (60/120/144/165/240 Hz)
+    HANDLE vsync_wake_event_ = nullptr;
+    HANDLE vsync_thread_ = nullptr;
+    std::atomic<bool> vsync_running_{false};
+    std::atomic<bool> vsync_active_{false};
+    std::atomic<bool> smooth_frame_pending_{false};
+    std::atomic<bool> full_paint_pending_{false};
+    int64_t last_sample_qpc_ = 0;
+    double smooth_interval_ms_ = 1000.0;
+    uint64_t smooth_seq_ = 0;
     std::atomic<bool> paused_{false};
     std::atomic<uint32_t> refresh_ms_{1000};
     std::atomic<bool> window_minimized_{false};
@@ -332,6 +350,7 @@ private:
     bool minimize_to_tray_ = false;
     bool tray_icon_added_ = false;
     bool animations_enabled_ = true;
+    bool smooth_graphs_enabled_ = true;
 
     // Zero-idle-cost nonlinear animation state
     enum class TransitionKind : uint8_t { None = 0, NavPage = 1, PerfHardware = 2 };

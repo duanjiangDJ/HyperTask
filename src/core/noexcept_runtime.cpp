@@ -94,6 +94,7 @@ extern "C" [[noreturn]] void __cxa_deleted_virtual() {
     fatal_oom_or_contract();
 }
 
+#if defined(__GLIBCXX__)
 namespace __gnu_cxx {
 [[noreturn]] void __verbose_terminate_handler() {
     fatal_oom_or_contract();
@@ -114,3 +115,4 @@ namespace std {
 [[noreturn]] void __throw_underflow_error(const char*) { fatal_oom_or_contract(); }
 [[noreturn]] void __throw_bad_function_call() { fatal_oom_or_contract(); }
 } // namespace std
+#endif

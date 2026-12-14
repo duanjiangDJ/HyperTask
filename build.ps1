@@ -1,6 +1,9 @@
 param(
     [switch]$Release = $true,
-    [switch]$Tests = $false
+    [switch]$Tests = $false,
+    [ValidateSet("x64", "arm64")]
+    [string]$Arch = "x64",
+    [string]$OutExe = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -11,17 +14,40 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 New-Item -ItemType Directory -Force -Path "build" | Out-Null
 
-# Compile custom branded HyperTask ICO resource (taskbar, Explorer, titlebar, tray)
-& windres "assets/hypertask.rc" -O coff -o "build/hypertask.res"
+$isArm64 = ($Arch -eq "arm64")
+$cxx = if ($isArm64) { "aarch64-w64-mingw32-clang++" } else { "g++" }
+$windresTool = if ($isArm64) { "aarch64-w64-mingw32-windres" } else { "windres" }
+$resOut = if ($isArm64) { "build/hypertask_arm64.res" } else { "build/hypertask.res" }
+if (-not $OutExe) {
+    $OutExe = if ($isArm64) { "build/HyperTask-arm64.exe" } else { "build/HyperTask.exe" }
+}
+
+# Compile custom branded HyperTask ICO + VS_VERSION_INFO + RT_MANIFEST resource
+& $windresTool "assets/hypertask.rc" -O coff -o $resOut
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-$optFlags = if ($Release) {
-    @("-Os", "-DNDEBUG", "-march=x86-64", "-mtune=generic",
-      "-fno-exceptions", "-fno-rtti", "-fno-unwind-tables", "-fno-asynchronous-unwind-tables",
-      "-ffunction-sections", "-fdata-sections", "-s",
-      "-Wl,--gc-sections")
+$archFlags = if ($isArm64) {
+    @()
 } else {
-    @("-O1", "-g", "-march=x86-64", "-fno-exceptions", "-fno-rtti")
+    @("-march=x86-64", "-mtune=generic")
+}
+
+$optFlags = if ($Release) {
+    if ($isArm64) {
+        @("-Os", "-DNDEBUG", "-flto",
+          "-fno-exceptions", "-fno-rtti", "-fno-threadsafe-statics",
+          "-fno-unwind-tables", "-fno-asynchronous-unwind-tables", "-fno-ident",
+          "-ffunction-sections", "-fdata-sections", "-fmerge-all-constants",
+          "-Wl,--gc-sections", "-Wl,--icf=all", "-Wl,--strip-all")
+    } else {
+        @("-Os", "-DNDEBUG") + $archFlags + @(
+          "-fno-exceptions", "-fno-rtti", "-fno-threadsafe-statics",
+          "-fno-unwind-tables", "-fno-asynchronous-unwind-tables", "-fno-ident",
+          "-ffunction-sections", "-fdata-sections", "-fmerge-all-constants", "-s",
+          "-Wl,--gc-sections", "-Wl,--strip-all", "-Wl,--build-id=none")
+    }
+} else {
+    @("-O1", "-g") + $archFlags + @("-fno-exceptions", "-fno-rtti")
 }
 $commonFlags = @("-std=c++23", "-D__USE_MINGW_ANSI_STDIO=0", "-D_WIN32_WINNT=0x0A00", "-DWINVER=0x0A00", "-DNTDDI_VERSION=0x0A00000C", "-Wall", "-Wextra", "-Wno-unknown-pragmas", "-Isrc") + $optFlags
 
@@ -40,23 +66,23 @@ $uiSources = @(
     "src/main.cpp"
 )
 
-# Zero Direct2D, zero DirectWrite, zero DXGI, zero GDI+, zero static Shell32/OLE32/WS2_32/WlanAPI/PDH/Version/WTS/PowrProf, zero external MinGW DLLs!
+# Zero static Direct2D, DirectWrite, DXGI, GDI+, Shell32, OLE32, WS2_32, WlanAPI, PDH, Version, WTS, PowrProf, or external runtime DLLs!
 $libs = @(
     "-static",
     "-lmsimg32", "-ldwmapi", "-lntdll", "-liphlpapi",
     "-lpsapi", "-ladvapi32", "-luser32", "-lgdi32"
 )
 
-Write-Host "[2/3] Compiling HyperTask (C++23 + Pure Win32 GDI + Native NT Engine)..." -ForegroundColor Cyan
-& g++ @commonFlags -mwindows @coreSources @uiSources "build/hypertask.res" -o "build/HyperTask.exe" @libs
+Write-Host "[2/3] Compiling HyperTask ($Arch, C++23 + Pure Win32 GDI + Lazy D2D GPU Smooth Charts + Native NT Engine)..." -ForegroundColor Cyan
+& $cxx @commonFlags -mwindows @coreSources @uiSources $resOut -o $OutExe @libs
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-$exeSizeKb = [math]::Round((Get-Item "build/HyperTask.exe").Length / 1KB, 1)
-Write-Host "Built build/HyperTask.exe ($exeSizeKb KB)" -ForegroundColor Green
+$exeSizeKb = [math]::Round((Get-Item $OutExe).Length / 1KB, 1)
+Write-Host "Built $OutExe ($exeSizeKb KB)" -ForegroundColor Green
 
-if ($Tests) {
+if ($Tests -and -not $isArm64) {
     Write-Host "[3/3] Compiling & running unit test suite..." -ForegroundColor Cyan
-    & g++ @commonFlags @coreSources "tests/test_core.cpp" -o "build/test_core.exe" @libs
+    & $cxx @commonFlags @coreSources "tests/test_core.cpp" -o "build/test_core.exe" @libs
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     & ".\build\test_core.exe"
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

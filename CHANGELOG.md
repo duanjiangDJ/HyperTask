@@ -2,6 +2,34 @@
 
 All notable changes to **HyperTask** are documented in this file.
 
+## [1.3.0] - 2026-12-14
+
+### 中文更新日志
+
+#### 性能页按屏幕刷新率匀速平滑滚动（GPU 硬件加速 + CPU 自动回退）
+- **硬件 VBlank 锁相匀速滚动 + 全图线保单调三次贝塞尔平滑曲线**：性能页与摘要视图新增基于 `DwmFlush()` 的零待机 CPU VSync 节拍器，自动适配显示器真实刷新率（60 / 120 / 144 / 165 / 240 Hz），并将全部主图、虚线副曲线、逻辑处理器多核网格、磁盘主副双图、GPU 2×2 引擎图、NPU 图、左侧缩略图及摘要视图统一升级为 **Fritsch–Carlson 保单调三次贝塞尔曲线**（GPU 硬件原生 `AddBezier` 细分 + CPU 平滑细分，零过冲且严格保界），切离性能页或最小化时自动零开销挂起。
+- **GPU 硬件加速绘制 + 无 GPU 自动回退 CPU**：延迟动态加载系统内置 `d2d1.dll` 并严格请求硬件渲染目标（`D2D1_RENDER_TARGET_TYPE_HARDWARE` + `D2D1_PRESENT_OPTIONS_RETAIN_CONTENTS`），有独立/核显 GPU 时自动启用亚像素抗锯齿 GPU 绘制（165 Hz 下仅约 `2.4%` CPU、`5.06 MB` 专用工作集），无 GPU / 基础显示适配器 / 虚拟机环境自动无缝回退至纯 CPU Win32 GDI 脏矩形平滑绘制，确保所有 Windows 11 机器开箱即用。
+- **设置页开关（默认开启）**：在 **设置 → 外观与窗口** 新增 **性能图表平滑滚动** 开关（默认开启），并动态显示当前生效后端（GPU 硬件加速 / CPU 兼容模式）。
+
+#### 极致体积、启动、运行时优化与原生 Windows ARM64 支持
+- **新增原生 Windows ARM64 版本**：支持 ARM64 NEON 128 位硬件 SIMD 页面过渡混合（`blend_row_neon`），CI 自动编译并校验原生 `PE32+ ARM64` 单文件可执行程序。
+- **编译器与链接器深度裁剪**：新增 `-fno-threadsafe-statics -fmerge-all-constants -fno-ident -Wl,--strip-all -Wl,--build-id=none`（ARM64 额外启用 `-flto -Wl,--icf=all`），x64 单文件保持仅 **533 KB**（严格 8 个内置系统 DLL，零 `d2d1.dll` 静态导入）。
+- **直接分发单文件，不再提供压缩包**：Release 直接提供即下即用的 `x64` / `arm64` 单文件 `.exe` 与 `SHA256SUMS.txt` 校验文件。
+
+---
+
+### English Changelog
+
+#### Display-Refresh-Rate Smooth Scrolling Performance Graphs (GPU Accelerated + Auto CPU Fallback)
+- **Hardware VBlank Constant-Speed Scrolling & Monotone Cubic Bezier Splines on All Graphs**: Added a zero-idle-CPU `DwmFlush()` VSync pacer for Performance and Summary views locking onto the display's native refresh rate (60 / 120 / 144 / 165 / 240 Hz), and upgraded **every** curve (primary, dashed secondary, logical CPU core grid, Disk dual-chart, Network, GPU 2×2 engine quads, NPU, sidebar sparklines, and Summary views) to **Fritsch–Carlson shape-preserving monotone cubic Bezier splines** (hardware GPU `AddBezier` tessellation + smooth CPU subdivision, zero overshoot), suspending with 0% CPU when switching tabs or minimizing.
+- **Lazy Direct2D Hardware GPU Path with Automatic CPU GDI Fallback**: Lazily loads inbox `d2d1.dll` requesting strictly `D2D1_RENDER_TARGET_TYPE_HARDWARE` + `D2D1_PRESENT_OPTIONS_RETAIN_CONTENTS` (zero static `d2d1.dll` import; ~`2.4%` CPU & `5.06 MB` Private WS at 165 Hz on Intel Arc 140T GPU). On systems without a hardware GPU (Basic Display Adapter, Hyper-V VM, RDP, older drivers), it automatically falls back to pure CPU Win32 GDI dirty-rect smooth scrolling for 100% Windows 11 compatibility.
+- **Settings Toggle (Default ON)**: Added **Smooth performance graphs** in **Settings → Appearance & Window** (enabled by default, persisted to Registry, with live GPU/CPU backend status).
+
+#### Native Windows ARM64 Build & Standalone Direct Release Distribution
+- **Native Windows 11 ARM64 Binary**: Added ARM64 NEON 128-bit SIMD transition compositing (`blend_row_neon`) and automated `PE32+ ARM64` CI builds with `-flto -Wl,--icf=all` and strict zero-external-DLL verification.
+- **Further Size & Runtime Hardening**: Enabled `-fno-threadsafe-statics -fmerge-all-constants -fno-ident -Wl,--strip-all -Wl,--build-id=none` — keeping the standalone x64 executable at **533 KB** (strictly 8 built-in OS DLLs, `0.24%` CPU & `4.4 MB` Private WS on Processes tab, `0.29 MB` minimized).
+- **Direct Single-File Releases (No `.zip` Archives)**: Releases now ship ready-to-run standalone `win-x64.exe` and `win-arm64.exe` binaries directly alongside `SHA256SUMS.txt`.
+
 ## [1.2.0] - 2026-12-14
 
 ### True 30 Hz Sliding-Window GPU, NPU, Disk & Network Telemetry

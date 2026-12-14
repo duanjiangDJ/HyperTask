@@ -1,6 +1,7 @@
 #include "app_window.hpp"
 #include "../core/win_compat.hpp"
 
+#include <dwmapi.h>
 #include <shellapi.h>
 #include <windowsx.h>
 
@@ -16,6 +17,7 @@ namespace {
 constexpr UINT kMsgSnapshotReady = WM_APP + 1;
 constexpr UINT kMsgTrayIcon = WM_APP + 2;
 constexpr UINT kMsgActivateFromCli = WM_APP + 3;
+constexpr UINT kMsgSmoothFrame = WM_APP + 4;
 constexpr UINT kTrayIconId = 1001;
 constexpr UINT_PTR kAnimTimerId = 1002;
 constexpr UINT_PTR kIconProbeTimerId = 1003;
@@ -91,6 +93,7 @@ enum HitKind : int {
     HitHotkeyBind = 54,
     HitHotkeyReset = 55,
     HitSetStartPage = 56,
+    HitToggleSmoothGraphs = 57,
 };
 
 enum ContextMenuId : UINT {
@@ -352,6 +355,7 @@ AppWindow::AppWindow() {
         def_anim = (os_anim != FALSE);
     }
     animations_enabled_ = (i18n::load_pref_u32(L"Animations", def_anim ? 1u : 0u) != 0u);
+    smooth_graphs_enabled_ = (i18n::load_pref_u32(L"SmoothGraphs", 1u) != 0u);
     expand_groups_by_default_ = (i18n::load_pref_u32(L"ExpandGroupsDefault", 0u) != 0u);
     load_hotkeys();
     is_admin_ = core::is_current_process_elevated();
@@ -359,8 +363,13 @@ AppWindow::AppWindow() {
 }
 
 AppWindow::~AppWindow() {
+    stop_vsync_thread();
     stop_sampler_thread();
     remove_tray_icon();
+    if (vsync_wake_event_) {
+        CloseHandle(vsync_wake_event_);
+        vsync_wake_event_ = nullptr;
+    }
     if (wake_event_) {
         CloseHandle(wake_event_);
         wake_event_ = nullptr;
@@ -872,6 +881,7 @@ LRESULT AppWindow::handle_message(UINT msg, WPARAM wp, LPARAM lp) {
             finish_page_transition();
             if (wp == SIZE_MINIMIZED) {
                 window_minimized_.store(true, std::memory_order_relaxed);
+                update_smooth_graph_pacer();
                 // Free full-screen DDB backbuffer while minimized -> drops minimized RAM to OS floor!
                 renderer_.discard_device_resources();
                 if (minimize_to_tray_) {
@@ -882,6 +892,7 @@ LRESULT AppWindow::handle_message(UINT msg, WPARAM wp, LPARAM lp) {
                 return 0;
             }
             window_minimized_.store(false, std::memory_order_relaxed);
+            update_smooth_graph_pacer();
             const uint32_t w = LOWORD(lp);
             const uint32_t h = HIWORD(lp);
             if (w > 0 && h > 0) {
@@ -941,6 +952,10 @@ LRESULT AppWindow::handle_message(UINT msg, WPARAM wp, LPARAM lp) {
             on_snapshot_ready();
             return 0;
 
+        case kMsgSmoothFrame:
+            on_smooth_frame();
+            return 0;
+
         case kMsgActivateFromCli: {
             restore_from_tray();
             const int tab = static_cast<int>(wp);
@@ -969,8 +984,16 @@ LRESULT AppWindow::handle_message(UINT msg, WPARAM wp, LPARAM lp) {
         case WM_PAINT: {
             PAINTSTRUCT ps{};
             HDC hdc = BeginPaint(hwnd_, &ps);
-            on_paint(hdc, false);
-            EndPaint(hwnd_, &ps);
+            const bool want_gpu_now = smooth_graphs_enabled_ && !anim_active_ && !rail_anim_active_ &&
+                                      (page_ == NavPage::Performance || summary_mode_ != SummaryMode::None);
+            if (renderer_.would_use_gpu_present(want_gpu_now)) {
+                // Release GDI window redirection lock BEFORE Direct2D EndDraw() to prevent DWM contention!
+                EndPaint(hwnd_, &ps);
+                on_paint(nullptr, false);
+            } else {
+                on_paint(hdc, false);
+                EndPaint(hwnd_, &ps);
+            }
             return 0;
         }
 
@@ -1096,6 +1119,7 @@ void AppWindow::restore_from_tray() {
     ShowWindow(hwnd_, SW_RESTORE);
     SetForegroundWindow(hwnd_);
     trigger_immediate_sample();
+    update_smooth_graph_pacer();
     InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
@@ -1145,6 +1169,7 @@ void AppWindow::set_summary_mode(SummaryMode mode) {
     }
 
     trigger_immediate_sample();
+    update_smooth_graph_pacer();
     InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
@@ -1370,6 +1395,111 @@ void AppWindow::stop_sampler_thread() {
     }
 }
 
+DWORD WINAPI AppWindow::vsync_thread_proc(LPVOID param) {
+    static_cast<AppWindow*>(param)->vsync_thread_main();
+    return 0;
+}
+
+void AppWindow::vsync_thread_main() {
+    while (vsync_running_.load(std::memory_order_relaxed)) {
+        if (!vsync_active_.load(std::memory_order_acquire)) {
+            if (vsync_wake_event_) {
+                WaitForSingleObject(vsync_wake_event_, INFINITE);
+            } else {
+                Sleep(50);
+            }
+            continue;
+        }
+        // Never race ahead of the UI thread: wait until previous smooth frame & any pending full WM_PAINT finish!
+        if (smooth_frame_pending_.load(std::memory_order_acquire) ||
+            full_paint_pending_.load(std::memory_order_acquire)) {
+            Sleep(4);
+            continue;
+        }
+        // Hardware VBlank lock (60/120/144/165/240 Hz) with 0% wait CPU; graceful fallback if DWM unavailable
+        if (FAILED(DwmFlush())) {
+            Sleep(16);
+        }
+        if (!vsync_running_.load(std::memory_order_relaxed) ||
+            !vsync_active_.load(std::memory_order_acquire) ||
+            full_paint_pending_.load(std::memory_order_acquire)) {
+            continue;
+        }
+        if (hwnd_ && !smooth_frame_pending_.exchange(true, std::memory_order_acq_rel)) {
+            if (!PostMessageW(hwnd_, kMsgSmoothFrame, 0, 0)) {
+                smooth_frame_pending_.store(false, std::memory_order_release);
+            }
+        }
+    }
+}
+
+void AppWindow::ensure_vsync_thread() {
+    if (vsync_running_.exchange(true)) return;
+    if (!vsync_wake_event_) {
+        vsync_wake_event_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    }
+    vsync_thread_ = CreateThread(nullptr, 0, &AppWindow::vsync_thread_proc, this, 0, nullptr);
+}
+
+void AppWindow::stop_vsync_thread() {
+    vsync_active_.store(false, std::memory_order_release);
+    vsync_running_.store(false, std::memory_order_release);
+    if (vsync_wake_event_) SetEvent(vsync_wake_event_);
+    if (vsync_thread_) {
+        WaitForSingleObject(vsync_thread_, 2000);
+        CloseHandle(vsync_thread_);
+        vsync_thread_ = nullptr;
+    }
+}
+
+void AppWindow::update_smooth_graph_pacer() {
+    const bool on_perf_view = (page_ == NavPage::Performance || summary_mode_ != SummaryMode::None);
+    const bool active = smooth_graphs_enabled_ && on_perf_view &&
+                        !window_minimized_.load(std::memory_order_relaxed) &&
+                        !paused_.load(std::memory_order_relaxed) &&
+                        !anim_active_ && !rail_anim_active_;
+    renderer_.set_gpu_graphs_wanted(active);
+    if (active) {
+        ensure_vsync_thread();
+        vsync_active_.store(true, std::memory_order_release);
+        if (vsync_wake_event_) SetEvent(vsync_wake_event_);
+    } else {
+        vsync_active_.store(false, std::memory_order_release);
+        if (vsync_wake_event_) ResetEvent(vsync_wake_event_);
+        smooth_frame_pending_.store(false, std::memory_order_release);
+    }
+}
+
+float AppWindow::current_smooth_frac() const noexcept {
+    if (!smooth_graphs_enabled_ || paused_.load(std::memory_order_relaxed) || last_sample_qpc_ == 0) {
+        return 0.0f;
+    }
+    LARGE_INTEGER now{};
+    QueryPerformanceCounter(&now);
+    const double elapsed_ms = static_cast<double>(now.QuadPart - last_sample_qpc_) / anim_qpc_freq_ms_;
+    const double denom = std::max(30.0, smooth_interval_ms_);
+    return std::clamp(static_cast<float>(elapsed_ms / denom), 0.0f, 1.0f);
+}
+
+void AppWindow::on_smooth_frame() {
+    if (!hwnd_ || !vsync_active_.load(std::memory_order_acquire)) {
+        smooth_frame_pending_.store(false, std::memory_order_release);
+        return;
+    }
+    // Always yield immediately if a full WM_PAINT or any mouse/keyboard input is queued -> ZERO starvation or freeze!
+    if (full_paint_pending_.load(std::memory_order_acquire) ||
+        HIWORD(GetQueueStatus(QS_PAINT | QS_INPUT)) != 0 ||
+        !renderer_.can_fast_smooth_present()) {
+        smooth_frame_pending_.store(false, std::memory_order_release);
+        return;
+    }
+    HDC hdc = renderer_.is_gpu_active() ? nullptr : GetDC(hwnd_);
+    renderer_.present_smooth_charts_only(current_smooth_frac(), hdc);
+    if (hdc) ReleaseDC(hwnd_, hdc);
+    // Release flag ONLY AFTER frame presentation finishes so vsync_thread_ never builds a backlog!
+    smooth_frame_pending_.store(false, std::memory_order_release);
+}
+
 void AppWindow::trigger_immediate_sample() {
     if (wake_event_) SetEvent(wake_event_);
 }
@@ -1433,8 +1563,29 @@ void AppWindow::on_snapshot_ready() {
 
     if (bench_mode_) maybe_finish_startup_bench();
 
+    // Update exact sample cadence timestamp for constant-speed VSync scrolling on Performance charts
+    {
+        LARGE_INTEGER now_qpc{};
+        QueryPerformanceCounter(&now_qpc);
+        const double target_ms = static_cast<double>(std::max<uint32_t>(50u, refresh_ms_.load(std::memory_order_relaxed)));
+        if (last_sample_qpc_ > 0 && now_qpc.QuadPart > last_sample_qpc_) {
+            const double dt_ms = static_cast<double>(now_qpc.QuadPart - last_sample_qpc_) / anim_qpc_freq_ms_;
+            if (dt_ms >= 25.0 && dt_ms <= target_ms * 0.65) {
+                smooth_interval_ms_ = smooth_interval_ms_ * 0.5 + dt_ms * 0.5;
+            } else {
+                smooth_interval_ms_ = target_ms;
+            }
+        } else {
+            smooth_interval_ms_ = target_ms;
+        }
+        last_sample_qpc_ = now_qpc.QuadPart;
+        smooth_seq_ = snapshot_.sequence;
+    }
+    update_smooth_graph_pacer();
+
     // Defer telemetry repaint during active animation so motion stays locked at 60 FPS with 0 stutter
     if (!anim_active_ && !rail_anim_active_) {
+        full_paint_pending_.store(true, std::memory_order_release);
         InvalidateRect(hwnd_, nullptr, FALSE);
     }
 }
@@ -1509,6 +1660,7 @@ void AppWindow::start_page_transition(NavPage old_page, NavPage new_page) {
     anim_active_ = true;
     anim_need_to_capture_ = true;
     update_anim_timer();
+    update_smooth_graph_pacer();
 }
 
 void AppWindow::start_perf_transition(PerfResource old_res, PerfResource new_res) {
@@ -1533,6 +1685,7 @@ void AppWindow::start_perf_transition(PerfResource old_res, PerfResource new_res
     anim_active_ = true;
     anim_need_to_capture_ = true;
     update_anim_timer();
+    update_smooth_graph_pacer();
 }
 
 void AppWindow::finish_page_transition() {
@@ -1543,6 +1696,7 @@ void AppWindow::finish_page_transition() {
     // Immediately VirtualFree temporary transition buffers -> 0 bytes idle RAM!
     renderer_.release_transition_buffers();
     update_anim_timer();
+    update_smooth_graph_pacer();
     if (was_active && hwnd_) {
         InvalidateRect(hwnd_, nullptr, FALSE);
     }
@@ -1587,6 +1741,7 @@ void AppWindow::switch_page(NavPage p, bool allow_animate) {
         trigger_immediate_sample();
     }
     capturing_hotkey_idx_ = -1;
+    update_smooth_graph_pacer();
     InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
@@ -2532,6 +2687,13 @@ void AppWindow::on_left_down(float x, float y, bool double_click) {
                 show_toast(animations_enabled_ ? "Animations: ON" : "Animations: OFF");
                 return;
 
+            case HitToggleSmoothGraphs:
+                smooth_graphs_enabled_ = !smooth_graphs_enabled_;
+                i18n::save_pref_u32(L"SmoothGraphs", smooth_graphs_enabled_ ? 1u : 0u);
+                update_smooth_graph_pacer();
+                InvalidateRect(hwnd_, nullptr, FALSE);
+                return;
+
             case HitToggleReplaceTaskMgr: {
                 const bool target = !taskmgr_replaced_;
                 auto res = core::set_taskmgr_replaced(target, hwnd_);
@@ -3029,6 +3191,7 @@ void AppWindow::on_key_down(WPARAM vk) {
         if (chord == hotkeys_[static_cast<size_t>(HotkeyAction::PauseResume)]) {
             const bool p = !paused_.load();
             paused_.store(p);
+            update_smooth_graph_pacer();
             show_toast(p ? "已暂停更新" : "已恢复实时更新");
             return;
         }
@@ -3130,6 +3293,7 @@ void AppWindow::draw_horizontal_scrollbar(const theme::SemanticTheme& t, RectF t
 }
 
 void AppWindow::on_paint(HDC hdc, bool full_present) {
+    full_paint_pending_.store(false, std::memory_order_release);
     const auto& t = theme::get_theme(theme_id_);
 
     // Fast animation frame path (frames 2..N) for NavPage & PerfHardware smooth crossfade+slide:
@@ -3169,10 +3333,16 @@ void AppWindow::on_paint(HDC hdc, bool full_present) {
                 anim_kind_ = TransitionKind::None;
                 renderer_.release_transition_buffers();
                 update_anim_timer();
+                update_smooth_graph_pacer();
             }
             return;
         }
     }
+
+    const bool want_gpu_charts = !full_present && smooth_graphs_enabled_ && !anim_active_ && !rail_anim_active_ &&
+                                 (page_ == NavPage::Performance || summary_mode_ != SummaryMode::None);
+    renderer_.set_gpu_graphs_wanted(want_gpu_charts);
+    renderer_.set_smooth_graph_state(smooth_graphs_enabled_, current_smooth_frac(), smooth_seq_);
 
     if (!renderer_.begin_draw(t)) return;
 
@@ -3258,7 +3428,7 @@ void AppWindow::on_paint(HDC hdc, bool full_present) {
                                  toast_is_error_ ? t.danger : t.text_primary, FontStyle::SmallBold);
     }
 
-    renderer_.end_draw(hdc);
+    renderer_.end_draw(hdc, full_present);
     first_paint_completed_ = true;
 
     if (bench_mode_) {
@@ -5381,6 +5551,12 @@ void AppWindow::draw_settings_page(const theme::SemanticTheme& t, RectF area) {
         draw_chip_card(L(i18n::S::SetStartPageTitle), L(i18n::S::SetStartPageDesc), start_items, std::size(start_items), HitSetStartPage);
     }
     draw_toggle_row(L(i18n::S::SetAnimTitle), L(i18n::S::SetAnimDesc), animations_enabled_, HitToggleAnimations);
+    {
+        const wchar_t* sg_desc = (!renderer_.is_gpu_probed() || renderer_.is_gpu_available())
+                                     ? L(i18n::S::SetSmoothGraphsDescGpu)
+                                     : L(i18n::S::SetSmoothGraphsDescCpu);
+        draw_toggle_row(L(i18n::S::SetSmoothGraphsTitle), sg_desc, smooth_graphs_enabled_, HitToggleSmoothGraphs);
+    }
     draw_toggle_row(L(i18n::S::SetAlwaysOnTopTitle), L(i18n::S::SetAlwaysOnTopDesc), always_on_top_, HitToggleAlwaysOnTop);
     draw_toggle_row(L(i18n::S::SetMinTrayTitle), L(i18n::S::SetMinTrayDesc), minimize_to_tray_, HitToggleMinToTray);
 

@@ -15,6 +15,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string_view>
+#include <vector>
 
 namespace ht::ui {
 
@@ -65,8 +66,19 @@ public:
 
     bool begin_draw(const theme::SemanticTheme& t);
     bool begin_animation_frame();
-    bool end_draw(HDC target_hdc);
+    bool end_draw(HDC target_hdc, bool force_gdi_present = false);
     bool end_animation_frame(HDC target_hdc, RectF content_rect, bool full_present = false);
+
+    // Smooth VSync constant-speed scrolling graphs + lazy Direct2D hardware GPU path with auto CPU GDI fallback
+    void set_smooth_graph_state(bool enabled, float scroll_frac, uint64_t sample_seq) noexcept;
+    void set_gpu_graphs_wanted(bool want_gpu) noexcept;
+    void release_gpu_resources() noexcept;
+    [[nodiscard]] bool is_gpu_active() const noexcept { return gpu_active_; }
+    [[nodiscard]] bool is_gpu_available() const noexcept { return gpu_available_; }
+    [[nodiscard]] bool is_gpu_probed() const noexcept { return gpu_probed_; }
+    [[nodiscard]] bool would_use_gpu_present(bool want_gpu) const noexcept { return want_gpu && (!gpu_probed_ || gpu_available_); }
+    [[nodiscard]] bool can_fast_smooth_present() const noexcept;
+    bool present_smooth_charts_only(float new_frac, HDC target_hdc);
 
     [[nodiscard]] float width() const noexcept { return width_dip_; }
     [[nodiscard]] float height() const noexcept { return height_dip_; }
@@ -157,7 +169,35 @@ public:
     [[nodiscard]] static float eval_cubic_bezier(float x1, float y1, float x2, float y2, float t) noexcept;
 
 private:
+    struct SmoothChartCmd {
+        RECT px_bounds{};
+        float px_l = 0.0f;
+        float px_t = 0.0f;
+        float px_r = 0.0f;
+        float px_b = 0.0f;
+        theme::Color plot_bg{};
+        theme::Color grid_color{};
+        theme::Color border_color{};
+        theme::Color top_grad{};
+        theme::Color bot_grad{};
+        theme::Color line_color{};
+        theme::Color secondary_color{};
+        float stroke_px = 1.5f;
+        float sec_stroke_px = 1.25f;
+        uint16_t visible_intervals = 58;
+        uint16_t count = 0;
+        uint16_t sec_count = 0;
+        uint8_t flags = 0; // bit0=show_grid, bit1=is_sparkline, bit2=is_mini_core, bit3=has_secondary, bit4=has_tooltip
+        float norm_vals[core::kHistoryCapacity]{};
+        float sec_norm_vals[core::kHistoryCapacity]{};
+        RECT tooltip_px{};
+    };
+
     bool ensure_device_resources();
+    bool ensure_gpu_target();
+    void render_chart_cmd_cpu(const SmoothChartCmd& cmd, float frac);
+    void render_chart_cmd_gpu(const SmoothChartCmd& cmd, float frac);
+    bool present_gpu_frame(float frac, bool upload_base_gdi);
     void create_fonts();
     void destroy_fonts();
     void fill_gradient_polygon(const POINT* pts, int count, RECT bounds, theme::Color top_col, theme::Color bot_col);
@@ -220,6 +260,30 @@ private:
     int64_t frame_start_qpc_ = 0;
     double qpc_freq_us_ = 1.0;
     double last_frame_us_ = 0.0;
+
+    // Smooth VSync scrolling & lazy GPU Direct2D hardware state (0 bytes & 0 DLLs when unused!)
+    bool smooth_graphs_enabled_ = true;
+    float smooth_scroll_frac_ = 0.0f;
+    uint64_t smooth_seq_ = 0;
+    bool want_gpu_ = false;
+    bool gpu_probed_ = false;
+    bool gpu_available_ = false;
+    bool gpu_active_ = false;
+    bool gpu_frame_active_ = false;
+    void* d2d_factory_ = nullptr;
+    void* d2d_rt_ = nullptr;
+    void* d2d_gdi_interop_ = nullptr;
+    void* d2d_brush_ = nullptr;
+    void* d2d_dash_style_ = nullptr;
+    void* d2d_grad_brush_ = nullptr;
+    uint32_t d2d_grad_top_key_ = 0;
+    uint32_t d2d_grad_bot_key_ = 0;
+    float d2d_grad_t_ = 0.0f;
+    float d2d_grad_b_ = 0.0f;
+    float last_spark_frac_ = -1.0f;
+    uint32_t gpu_w_px_ = 0;
+    uint32_t gpu_h_px_ = 0;
+    std::vector<SmoothChartCmd> smooth_charts_;
 };
 
 } // namespace ht::ui

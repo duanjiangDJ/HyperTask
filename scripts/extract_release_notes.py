@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Extract a version section from CHANGELOG.md and append SHA256SUMS for GitHub Release notes."""
+"""Extract a version section from CHANGELOG.md and append bilingual Release Files guide + SHA256SUMS."""
 import argparse
 import re
 import sys
@@ -18,9 +18,27 @@ def extract_section(changelog_text: str, version: str) -> str:
     return m.group(1).strip()
 
 
+def build_files_guide(tag: str) -> str:
+    vtag = tag if tag.startswith(("v", "V")) else f"v{tag}"
+    return (
+        "### 发布文件说明 / Release Files\n\n"
+        "| 文件名 / File | 架构 / Arch | 说明 / Description |\n"
+        "| --- | :---: | --- |\n"
+        f"| `HyperTask-{vtag}-win-x64.exe` | **Windows x64** (Intel / AMD 64位) | "
+        "绿色单文件版，双击即可直接运行，零外部依赖，兼容 Windows 7/8/10/11 x64。<br>"
+        "Standalone single-file executable for 64-bit Intel/AMD PCs. Ready to run, zero external DLLs. |\n"
+        f"| `HyperTask-{vtag}-win-arm64.exe` | **Windows ARM64** (Snapdragon / Apple Silicon 虚拟机等) | "
+        "原生 ARM64 绿色单文件版（含 NEON SIMD 与 GPU 硬件加速），专为 Windows 11 ARM64 打造。<br>"
+        "Native ARM64 single-file executable (with NEON SIMD & GPU acceleration) built for Windows 11 on ARM. |\n"
+        "| `SHA256SUMS.txt` | **Checksum** | "
+        "上述全部可执行文件的 SHA-256 完整性校验值，用于验证下载未被篡改。<br>"
+        "SHA-256 integrity checksums for verifying downloaded binaries. |"
+    )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--version", required=True, help="Release tag or version (e.g. v1.1.0 or 1.1.0)")
+    parser.add_argument("--version", required=True, help="Release tag or version (e.g. v1.3.0 or 1.3.0)")
     parser.add_argument("--changelog", default="CHANGELOG.md")
     parser.add_argument("--sha256", default="")
     parser.add_argument("--out", required=True)
@@ -29,16 +47,16 @@ def main() -> int:
     changelog_text = Path(args.changelog).read_text(encoding="utf-8")
     body = extract_section(changelog_text, args.version)
 
-    parts = [body]
+    parts = [build_files_guide(args.version), body]
     if args.sha256 and Path(args.sha256).is_file():
         sums = Path(args.sha256).read_text(encoding="utf-8").strip()
         if sums:
-            parts.append("### SHA-256 Checksums\n\n```text\n" + sums + "\n```")
+            parts.append("### SHA-256 校验和 / Checksums\n\n```text\n" + sums + "\n```")
 
     out_path = Path(args.out)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text("\n\n".join(parts) + "\n", encoding="utf-8")
-    print(f"Wrote release notes for {args.version} -> {out_path}")
+    print(f"Wrote bilingual release notes for {args.version} -> {out_path}")
     return 0
 
 
