@@ -36,23 +36,21 @@ using FnNtQuerySystemInformation = NTSTATUS(NTAPI*)(
 struct HT_UNICODE_STRING {
     USHORT Length;
     USHORT MaximumLength;
-    uint32_t Pad;
     PWSTR Buffer;
 };
-static_assert(sizeof(HT_UNICODE_STRING) == 16);
+static_assert(sizeof(HT_UNICODE_STRING) == (sizeof(void*) == 8 ? 16 : 8));
 
 struct HT_CLIENT_ID {
     uintptr_t UniqueProcess;
     uintptr_t UniqueThread;
 };
-static_assert(sizeof(HT_CLIENT_ID) == 16);
+static_assert(sizeof(HT_CLIENT_ID) == 2 * sizeof(void*));
 
 struct HT_SYSTEM_THREAD_INFORMATION {
     LARGE_INTEGER KernelTime;
     LARGE_INTEGER UserTime;
     LARGE_INTEGER CreateTime;
     ULONG WaitTime;
-    ULONG Pad0;
     PVOID StartAddress;
     HT_CLIENT_ID ClientId;
     LONG Priority;
@@ -60,9 +58,8 @@ struct HT_SYSTEM_THREAD_INFORMATION {
     ULONG ContextSwitches;
     ULONG ThreadState;
     ULONG WaitReason;
-    ULONG Pad1;
 };
-static_assert(sizeof(HT_SYSTEM_THREAD_INFORMATION) == 80);
+static_assert(sizeof(HT_SYSTEM_THREAD_INFORMATION) == (sizeof(void*) == 8 ? 80 : 64));
 
 struct HT_SYSTEM_PROCESS_INFORMATION {
     ULONG NextEntryOffset;
@@ -76,7 +73,6 @@ struct HT_SYSTEM_PROCESS_INFORMATION {
     LARGE_INTEGER KernelTime;
     HT_UNICODE_STRING ImageName;
     LONG BasePriority;
-    ULONG Pad0;
     uintptr_t UniqueProcessId;
     uintptr_t InheritedFromUniqueProcessId;
     ULONG HandleCount;
@@ -85,7 +81,6 @@ struct HT_SYSTEM_PROCESS_INFORMATION {
     SIZE_T PeakVirtualSize;
     SIZE_T VirtualSize;
     ULONG PageFaultCount;
-    ULONG Pad1;
     SIZE_T PeakWorkingSetSize;
     SIZE_T WorkingSetSize;
     SIZE_T QuotaPeakPagedPoolUsage;
@@ -102,17 +97,16 @@ struct HT_SYSTEM_PROCESS_INFORMATION {
     LARGE_INTEGER WriteTransferCount;
     LARGE_INTEGER OtherTransferCount;
 };
-static_assert(sizeof(HT_SYSTEM_PROCESS_INFORMATION) == 256);
+static_assert(sizeof(HT_SYSTEM_PROCESS_INFORMATION) == (sizeof(void*) == 8 ? 256 : 184));
 
 struct HT_SYSTEM_BASIC_PROCESS_INFORMATION {
     ULONG NextEntryOffset;
-    ULONG Pad0;
     uintptr_t UniqueProcessId;
     uintptr_t InheritedFromUniqueProcessId;
     uint64_t SequenceNumber;
     HT_UNICODE_STRING ImageName;
 };
-static_assert(sizeof(HT_SYSTEM_BASIC_PROCESS_INFORMATION) == 48);
+static_assert(sizeof(HT_SYSTEM_BASIC_PROCESS_INFORMATION) == (sizeof(void*) == 8 ? 48 : 32));
 
 struct HT_SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION {
     LARGE_INTEGER IdleTime;

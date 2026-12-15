@@ -461,13 +461,21 @@ ProcessActionResult set_efficiency_mode(uint32_t pid, bool enable) {
         return {false, err, format_win32_error("无法切换效率模式", err)};
     }
 
-    // Windows 11 EcoQoS: ProcessPowerThrottling (PROCESS_POWER_THROTTLING_EXECUTION_SPEED = 0x1)
+    // Windows 11 EcoQoS: ProcessPowerThrottling (PROCESS_POWER_THROTTLING_EXECUTION_SPEED = 0x1).
+    // Dynamically resolved via GetProcAddress so HyperTask has ZERO Win8+ static imports and runs on Windows 7 SP1!
     PROCESS_POWER_THROTTLING_STATE pts{};
     pts.Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION;
     pts.ControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED;
     pts.StateMask = enable ? PROCESS_POWER_THROTTLING_EXECUTION_SPEED : 0;
 
-    const BOOL ok_eco = SetProcessInformation(h, ProcessPowerThrottling, &pts, sizeof(pts));
+    using FnSetProcessInformation = BOOL(WINAPI*)(HANDLE, PROCESS_INFORMATION_CLASS, LPVOID, DWORD);
+    static FnSetProcessInformation p_set_proc_info = []() -> FnSetProcessInformation {
+        HMODULE k32 = GetModuleHandleW(L"kernel32.dll");
+        return k32 ? reinterpret_cast<FnSetProcessInformation>(
+                         reinterpret_cast<void*>(GetProcAddress(k32, "SetProcessInformation")))
+                   : nullptr;
+    }();
+    const BOOL ok_eco = p_set_proc_info ? p_set_proc_info(h, ProcessPowerThrottling, &pts, sizeof(pts)) : FALSE;
     const BOOL ok_prio = SetPriorityClass(h, enable ? IDLE_PRIORITY_CLASS : NORMAL_PRIORITY_CLASS);
     const DWORD err = (!ok_eco && !ok_prio) ? GetLastError() : 0;
     CloseHandle(h);

@@ -7,7 +7,7 @@
 [![Build, Test & Release](https://github.com/duanjiangDJ/HyperTask/actions/workflows/ci-release.yml/badge.svg)](https://github.com/duanjiangDJ/HyperTask/actions/workflows/ci-release.yml)
 [![Latest Release](https://img.shields.io/github/v/release/duanjiangDJ/HyperTask?style=flat-square&color=0078D4)](https://github.com/duanjiangDJ/HyperTask/releases/latest)
 [![Binary Size](https://img.shields.io/badge/standalone%20exe-533%20KB-2ea043?style=flat-square)](#benchmarks)
-[![Architectures](https://img.shields.io/badge/Windows-x64%20%7C%20ARM64-0078D4?style=flat-square)](https://github.com/duanjiangDJ/HyperTask/releases/latest)
+[![Architectures](https://img.shields.io/badge/Windows%207--11-x64%20%7C%20x86%20%7C%20ARM64-0078D4?style=flat-square)](https://github.com/duanjiangDJ/HyperTask/releases/latest)
 [![Runtime RAM](https://img.shields.io/badge/Private%20WS-~3.4%E2%80%934.4%20MB-2ea043?style=flat-square)](#benchmarks)
 [![Dependencies](https://img.shields.io/badge/external%20DLLs-0-blue?style=flat-square)](#architecture)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow?style=flat-square)](LICENSE)
@@ -18,7 +18,7 @@ English | [简体中文](README.zh-CN.md)
 
 ---
 
-HyperTask reimplements the Windows 11 Task Manager from scratch using **pure Win32 GDI + Windows NT Kernel APIs** (`NtQuerySystemInformation`, SMBIOS, raw PDH, TCP EStats, SCM, WTS) with **lazy hardware GPU Direct2D chart acceleration** (auto-falling back to CPU GDI on machines without a GPU). It ships as **direct single-file executables for both Windows x64 and native Windows ARM64** (~533 KB, zero external runtime DLLs), consuming roughly **22–27× less RAM and CPU** than the built-in Windows 11 Task Manager.
+HyperTask reimplements the Windows 11 Task Manager from scratch using **pure Win32 GDI + Windows NT Kernel APIs** (`NtQuerySystemInformation`, SMBIOS, raw PDH, TCP EStats, SCM, WTS) with **lazy hardware GPU Direct2D chart acceleration** (auto-falling back to CPU GDI on machines without a GPU). It ships as **direct single-file executables for Windows x64, 32-bit x86, and native ARM64** (~536 KB, zero external runtime DLLs), running out of the box on **every Windows 7 SP1 through Windows 11 PC** while consuming roughly **22–27× less RAM and CPU** than the built-in Windows 11 Task Manager.
 
 <p align="center">
   <img src="docs/screenshots/processes-en.png" alt="HyperTask Processes View (English)" width="49%" />
@@ -59,14 +59,14 @@ Measured on the same Windows 11 x64 system (Intel Core Ultra 7 255H, 16 logical 
 
 ### Steady-State Footprint & Disk Size
 
-| Metric | **HyperTask v1.3.0** | **Windows 11 `Taskmgr.exe`** | Ratio |
+| Metric | **HyperTask v1.4.0** | **Windows 11 `Taskmgr.exe`** | Ratio |
 | --- | :---: | :---: | :---: |
-| Standalone Executable Size (x64) | **533.0 KB** | 5,791.3 KB | **10.9× smaller** |
+| Standalone Executable Size (x64) | **536.5 KB** | 5,791.3 KB | **10.8× smaller** |
 | Loaded DLL Modules (Processes tab) | **63** (8 static OS DLLs) | 157 | **2.5× fewer** |
 | Steady-State CPU (Processes tab) | **0.21–0.24%** | 5.823% | **~24–27× lower** |
 | 165 Hz Smooth GPU Performance Tab | **2.44% CPU / 5.06 MB RAM** | 5.823% (1 FPS) / 93.75 MB | **2.4× CPU / 18.5× RAM** |
 | Private Working Set (Active / Minimized) | **3.4–4.4 MB / 0.29 MB** | 93.75 MB | **~21–27× lower** |
-| Native Architectures | **Windows x64 & ARM64** | x64 / ARM64 | Full parity |
+| Native Architectures & OS | **Win 7 SP1–11 (x64 / x86 / ARM64)** | Win 11 (x64 / ARM64) | Universal |
 
 ### 4-Stage Startup Readiness
 

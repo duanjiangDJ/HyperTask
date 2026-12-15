@@ -7,7 +7,7 @@
 [![Build, Test & Release](https://github.com/duanjiangDJ/HyperTask/actions/workflows/ci-release.yml/badge.svg)](https://github.com/duanjiangDJ/HyperTask/actions/workflows/ci-release.yml)
 [![Latest Release](https://img.shields.io/github/v/release/duanjiangDJ/HyperTask?style=flat-square&color=0078D4)](https://github.com/duanjiangDJ/HyperTask/releases/latest)
 [![Binary Size](https://img.shields.io/badge/单文件体积-533%20KB-2ea043?style=flat-square)](#实测性能对比)
-[![Architectures](https://img.shields.io/badge/原生架构-x64%20%7C%20ARM64-0078D4?style=flat-square)](https://github.com/duanjiangDJ/HyperTask/releases/latest)
+[![Architectures](https://img.shields.io/badge/全平台支持-Win7--11%20x64%20%7C%20x86%20%7C%20ARM64-0078D4?style=flat-square)](https://github.com/duanjiangDJ/HyperTask/releases/latest)
 [![Runtime RAM](https://img.shields.io/badge/专用工作集-~3.4%E2%80%934.4%20MB-2ea043?style=flat-square)](#实测性能对比)
 [![Dependencies](https://img.shields.io/badge/外部依赖%20DLL-0-blue?style=flat-square)](#技术架构与兼容性)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow?style=flat-square)](LICENSE)
@@ -18,7 +18,7 @@
 
 ---
 
-HyperTask 使用 **纯 Win32 GDI + Windows NT 内核 API**（`NtQuerySystemInformation`、SMBIOS、原始 PDH、TCP EStats、SCM、WTS）并结合 **延迟加载 GPU Direct2D 硬件平滑曲线渲染**（无 GPU 时自动无缝回退 CPU GDI）从零重制 Windows 11 任务管理器。直接提供 **Windows x64 与原生 Windows ARM64 单文件绿色可执行程序**（x64 仅 **533 KB**，零外部动态库依赖），稳态内存与 CPU 占用较 Windows 11 自带任务管理器降低约 **22–27 倍**（最小化态专用工作集仅 **0.29 MB**）。
+HyperTask 使用 **纯 Win32 GDI + Windows NT 内核 API**（`NtQuerySystemInformation`、SMBIOS、原始 PDH、TCP EStats、SCM、WTS）并结合 **延迟加载 GPU Direct2D 硬件平滑曲线渲染**（无 GPU 时自动无缝回退 CPU GDI）从零重制 Windows 11 任务管理器。直接提供 **Windows x64、32位 x86 与原生 ARM64 单文件绿色可执行程序**（x64 仅 **536 KB**，零外部动态库依赖，兼容 **Windows 7 SP1 至 Windows 11 任意 32/64 位与 ARM64 机器**），稳态内存与 CPU 占用较 Windows 11 自带任务管理器降低约 **22–27 倍**（最小化态专用工作集仅 **0.29 MB**）。
 
 <p align="center">
   <img src="docs/screenshots/processes-zh.png" alt="HyperTask 进程页面（简体中文）" width="49%" />
@@ -59,14 +59,14 @@ HyperTask 使用 **纯 Win32 GDI + Windows NT 内核 API**（`NtQuerySystemInfor
 
 ### 静态体积与稳态资源占用
 
-| 对比维度 | **HyperTask v1.3.0** | **Windows 11 原生 `Taskmgr.exe`** | 对比 |
+| 对比维度 | **HyperTask v1.4.0** | **Windows 11 原生 `Taskmgr.exe`** | 对比 |
 | --- | :---: | :---: | :---: |
-| 单文件 `.exe` 体积（x64） | **533.0 KB** | 5,791.3 KB | **缩小 10.9×** |
+| 单文件 `.exe` 体积（x64） | **536.5 KB** | 5,791.3 KB | **缩小 10.8×** |
 | 运行时加载模块数（进程页） | **63**（仅 8 个静态系统 DLL） | 157 | **减少 2.5×** |
 | 进程页稳态平均 CPU | **0.21–0.24%** | 5.823% | **降低 24–27×** |
 | 性能页 165 Hz GPU 平滑滚动 | **2.44% CPU / 5.06 MB 内存** | 5.823%（1 FPS）/ 93.75 MB | **CPU 低 2.4× / 内存低 18.5×** |
 | 专用工作集（活跃 / 最小化） | **3.4–4.4 MB / 0.29 MB** | 93.75 MB | **降低 21–27×** |
-| 原生支持架构 | **Windows x64 & ARM64** | x64 / ARM64 | 全架构覆盖 |
+| 原生支持架构与系统 | **Win 7 SP1–11（x64 / x86 / ARM64）** | Win 11（x64 / ARM64） | 全系统覆盖 |
 
 ### 四阶段启动就绪度实测
 

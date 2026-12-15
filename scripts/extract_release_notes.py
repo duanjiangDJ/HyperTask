@@ -24,15 +24,18 @@ def build_files_guide(tag: str) -> str:
         "### 发布文件说明 / Release Files\n\n"
         "| 文件名 / File | 架构 / Arch | 说明 / Description |\n"
         "| --- | :---: | --- |\n"
-        f"| `HyperTask-{vtag}-win-x64.exe` | **Windows x64** (Intel / AMD 64位) | "
-        "绿色单文件版，双击即可直接运行，零外部依赖，兼容 Windows 7/8/10/11 x64。<br>"
-        "Standalone single-file executable for 64-bit Intel/AMD PCs. Ready to run, zero external DLLs. |\n"
+        f"| `HyperTask-{vtag}-win-x64.exe` | **Windows x64** (64位 Intel / AMD) | "
+        "64 位绿色单文件版，兼容 **Windows 7 SP1 / 8 / 8.1 / 10 / 11 (x64)**，仅依赖 8 个系统原生 DLL，无需安装任何运行库或补丁。<br>"
+        "Standalone 64-bit single-file executable for **Windows 7 SP1 – 11 (x64)** Intel/AMD PCs. Zero external DLLs or UCRT updates required. |\n"
+        f"| `HyperTask-{vtag}-win-x86.exe` | **Windows x86** (32位通用兼容版) | "
+        "原生 32 位绿色单文件版（SSE2 通用指令集 + 系统原生 `msvcrt.dll`），兼容 **Windows 7 SP1 / 8 / 8.1 / 10 / 11 32位及 64位**老旧与轻量设备。<br>"
+        "Native 32-bit standalone executable (SSE2 baseline + inbox `msvcrt.dll`) for **Windows 7 SP1 – 11 (32-bit & 64-bit)** machines. |\n"
         f"| `HyperTask-{vtag}-win-arm64.exe` | **Windows ARM64** (Snapdragon / Apple Silicon 虚拟机等) | "
         "原生 ARM64 绿色单文件版（含 NEON SIMD 与 GPU 硬件加速），专为 Windows 11 ARM64 打造。<br>"
         "Native ARM64 single-file executable (with NEON SIMD & GPU acceleration) built for Windows 11 on ARM. |\n"
         "| `SHA256SUMS.txt` | **Checksum** | "
-        "上述全部可执行文件的 SHA-256 完整性校验值，用于验证下载未被篡改。<br>"
-        "SHA-256 integrity checksums for verifying downloaded binaries. |"
+        "上述全部 3 个可执行文件的 SHA-256 完整性校验值，用于验证下载未被篡改。<br>"
+        "SHA-256 integrity checksums for verifying all 3 downloaded binaries. |"
     )
 
 

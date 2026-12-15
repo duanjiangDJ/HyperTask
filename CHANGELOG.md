@@ -2,6 +2,26 @@
 
 All notable changes to **HyperTask** are documented in this file.
 
+## [1.4.0] - 2026-12-15
+
+### 中文更新日志
+
+#### 全版本 Windows 7 SP1 – Windows 11（32位 / 64位 / ARM64）开箱即用
+- **彻底修复 Windows 7 SP1 静态导入兼容性**：将唯一一个 Windows 8+ 静态导入函数 `KERNEL32.dll!SetProcessInformation`（用于 Win11 效率模式 EcoQoS）改为运行时 `GetProcAddress` 动态探测；在 Windows 7 上开启效率模式会自动优雅降级为低优先级（`IDLE_PRIORITY_CLASS`），不再弹出“无法定位程序输入点”错误。
+- **新增原生 32 位（`win-x86`）单文件版本**：基于 MSYS2 `MINGW32`（`msvcrt.dll`，免装任何 Win7 UCRT 补丁）与通用 SSE2 基线（`-march=pentium4 -msse2`）编译，并针对 32 位与 64 位 Windows NT 内核 ABI 精确对齐了 `SYSTEM_PROCESS_INFORMATION`（184B/256B）、`SYSTEM_THREAD_INFORMATION`（64B/80B）等核心结构体；CI 自动实跑全部 54 项 32 位单元测试。
+- **修复多架构 SxS 应用清单**：将 `assets/hypertask.manifest` 的 `processorArchitecture` 由 `amd64` 升级为通用通配符 `*`，确保 `x86`、`x64` 与 `ARM64` 三个架构在所有 Windows 7/8/8.1/10/11 机器上均能正常通过 Side-by-Side 加载器启动。
+- **严格 Win7 SP1+ 导入表 CI 门禁**：`x64` 与 `x86` CI 均强制拦截任何 Win8/Win10 专属 API 静态导入及 `ucrtbase` / `api-ms-win-crt-*` 外部运行库依赖，确保持续兼容每一台 Windows 7 SP1 及以上电脑。
+
+---
+
+### English Changelog
+
+#### Universal Windows 7 SP1 – Windows 11 (x86 / x64 / ARM64) Compatibility
+- **True Windows 7 SP1 Out-of-the-Box Support**: Converted the last remaining Win8+ static import (`KERNEL32.dll!SetProcessInformation`, used for Win11 EcoQoS Efficiency Mode) to lazy `GetProcAddress` resolution, gracefully falling back to `IDLE_PRIORITY_CLASS` on Windows 7 with zero missing-entry-point dialogs.
+- **Native 32-bit (`win-x86`) Standalone Build**: Added native 32-bit builds compiled with MSYS2 `MINGW32` (inbox `msvcrt.dll` — zero KB2999226/UCRT updates required on fresh Windows 7 SP1!) and universal SSE2 instruction baseline (`-march=pentium4 -msse2`). Aligned all Windows NT kernel structures (`SYSTEM_PROCESS_INFORMATION` 184B/256B, `SYSTEM_THREAD_INFORMATION` 64B/80B, `UNICODE_STRING`, `CLIENT_ID`) cleanly across 32-bit and 64-bit ABIs, verified by running all 54 unit tests natively as 32-bit in CI.
+- **Multi-Architecture SxS Manifest Fix**: Changed `assets/hypertask.manifest` `processorArchitecture` from `amd64` to `*`, fixing Side-by-Side loader compatibility across `x86`, `x64`, and `ARM64` builds.
+- **Strict Win7 SP1+ PE Import Gate in CI**: Both `build-x64` and `build-x86` CI jobs now fail automatically if any Win8/Win10-only API (`SetProcessInformation`, Win10 DPI APIs) or `ucrtbase` / `api-ms-win-crt-*` dependency enters the static import table.
+
 ## [1.3.0] - 2026-12-14
 
 ### 中文更新日志

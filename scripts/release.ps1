@@ -28,19 +28,19 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 powershell -ExecutionPolicy Bypass -File build.ps1 -Release -Tests
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-# 4. Run PE zero-external-DLL & Win7+ compatibility gate
+# 4. Run PE zero-external-DLL & strict Win7 SP1+ compatibility gate
 $imports = (& objdump -p build\HyperTask.exe | Select-String "DLL Name:") -join "`n"
-$forbidden = @("libwinpthread", "libstdc++", "libgcc", "d2d1", "dwrite", "dxgi", "gdiplus", "shell32", "pdh", "version", "wtsapi32", "powrprof")
+$forbidden = @("libwinpthread", "libstdc++", "libgcc", "ucrtbase", "api-ms-win-crt", "d2d1", "dwrite", "dxgi", "gdiplus", "shell32", "pdh", "version", "wtsapi32", "powrprof")
 foreach ($dll in $forbidden) {
     if ($imports -match [regex]::Escape($dll)) {
         throw "Forbidden static DLL import detected: $dll"
     }
 }
-$win10Only = (& objdump -p build\HyperTask.exe | Select-String "SetProcessDpiAwarenessContext|GetDpiForWindow|GetDpiForSystem|GetSystemMetricsForDpi")
-if ($win10Only) {
-    throw "Hard-imported Win10-only DPI API detected: $win10Only"
+$win8PlusOnly = (& objdump -p build\HyperTask.exe | Select-String "SetProcessInformation|SetProcessDpiAwarenessContext|GetDpiForWindow|GetDpiForSystem|GetSystemMetricsForDpi")
+if ($win8PlusOnly) {
+    throw "Hard-imported Win8/Win10-only API detected (breaks Windows 7 SP1 compatibility): $win8PlusOnly"
 }
-Write-Host "Pre-release checks passed for $tag!" -ForegroundColor Green
+Write-Host "Pre-release checks passed for $tag (Win7 SP1+ gate OK)!" -ForegroundColor Green
 
 if ($Push) {
     $dirty = git status --porcelain

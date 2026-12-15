@@ -57,7 +57,7 @@ jobs:
         run: |
           powershell -ExecutionPolicy Bypass -File build.ps1 -Release -Tests -Arch x64
 
-      - name: Verify x64 PE zero-external-DLL imports & Win7+ compatibility
+      - name: Verify x64 PE zero-external-DLL imports & strict Win7 SP1+ compatibility
         run: |
           $exe = Get-Item "build\HyperTask.exe"
           $sizeKb = [math]::Round($exe.Length / 1KB, 1)
@@ -66,18 +66,18 @@ jobs:
           $imports = (& objdump -p build\HyperTask.exe | Select-String "DLL Name:") -join "`n"
           Write-Host $imports
 
-          $forbidden = @("libwinpthread", "libstdc++", "libgcc", "d2d1", "dwrite", "dxgi", "gdiplus", "shell32", "pdh", "version", "wtsapi32", "powrprof")
+          $forbidden = @("libwinpthread", "libstdc++", "libgcc", "ucrtbase", "api-ms-win-crt", "d2d1", "dwrite", "dxgi", "gdiplus", "shell32", "pdh", "version", "wtsapi32", "powrprof")
           foreach ($dll in $forbidden) {
             if ($imports -match [regex]::Escape($dll)) {
               throw "Forbidden static DLL import detected (x64): $dll"
             }
           }
 
-          $win10Only = (& objdump -p build\HyperTask.exe | Select-String "SetProcessDpiAwarenessContext|GetDpiForWindow|GetDpiForSystem|GetSystemMetricsForDpi")
-          if ($win10Only) {
-            throw "Hard-imported Win10-only DPI API detected (breaks Win7/8/10-1507 compatibility): $win10Only"
+          $win8PlusOnly = (& objdump -p build\HyperTask.exe | Select-String "SetProcessInformation|SetProcessDpiAwarenessContext|GetDpiForWindow|GetDpiForSystem|GetSystemMetricsForDpi")
+          if ($win8PlusOnly) {
+            throw "Hard-imported Win8/Win10-only API detected (breaks Windows 7 SP1 compatibility): $win8PlusOnly"
           }
-          Write-Host "All x64 static import & compatibility gates passed!" -ForegroundColor Green
+          Write-Host "All x64 static import & Win7 SP1+ compatibility gates passed!" -ForegroundColor Green
 
       - name: Stage x64 binary artifact
         run: |
@@ -90,6 +90,81 @@ jobs:
         with:
           name: hypertask-win-x64
           path: dist/HyperTask-*-win-x64.exe
+
+  build-x86:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up MSYS2 MinGW32 toolchain (32-bit MSVCRT for universal Win7+ x86)
+        id: msys2
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW32
+          update: false
+          install: >-
+            mingw-w64-i686-gcc
+            mingw-w64-i686-binutils
+
+      - name: Add MinGW32 to PATH
+        run: |
+          $mingwBin = Join-Path "${{ steps.msys2.outputs.msys2-location }}" "mingw32\bin"
+          Write-Host "Using MinGW32 bin: $mingwBin"
+          $mingwBin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Build 32-bit x86 Release binary & run all 32-bit unit tests
+        run: |
+          powershell -ExecutionPolicy Bypass -File build.ps1 -Release -Tests -Arch x86 -OutExe "build/HyperTask-x86.exe"
+
+      - name: Verify 32-bit x86 PE machine type & strict Win7 SP1+ compatibility
+        run: |
+          $exe = Get-Item "build\HyperTask-x86.exe"
+          $sizeKb = [math]::Round($exe.Length / 1KB, 1)
+          Write-Host "HyperTask (x86 32-bit) size: $sizeKb KB"
+
+          $hdr = (& objdump -f build\HyperTask-x86.exe) -join "`n"
+          Write-Host $hdr
+          if ($hdr -notmatch "pei-i386") {
+            throw "Binary is NOT a 32-bit x86 PE executable! Header: $hdr"
+          }
+
+          $imports = (& objdump -p build\HyperTask-x86.exe | Select-String "DLL Name:") -join "`n"
+          Write-Host $imports
+
+          $forbidden = @("libwinpthread", "libstdc++", "libgcc", "ucrtbase", "api-ms-win-crt", "d2d1", "dwrite", "dxgi", "gdiplus", "shell32", "pdh", "version", "wtsapi32", "powrprof")
+          foreach ($dll in $forbidden) {
+            if ($imports -match [regex]::Escape($dll)) {
+              throw "Forbidden static DLL import detected (x86): $dll"
+            }
+          }
+
+          $win8PlusOnly = (& objdump -p build\HyperTask-x86.exe | Select-String "SetProcessInformation|SetProcessDpiAwarenessContext|GetDpiForWindow|GetDpiForSystem|GetSystemMetricsForDpi")
+          if ($win8PlusOnly) {
+            throw "Hard-imported Win8/Win10-only API detected (breaks Windows 7 SP1 x86 compatibility): $win8PlusOnly"
+          }
+          Write-Host "All 32-bit x86 architecture & Win7 SP1+ compatibility gates passed!" -ForegroundColor Green
+
+      - name: Stage x86 binary artifact
+        run: |
+          $tag = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME } else { "dev-$($env:GITHUB_SHA.Substring(0,7))" }
+          New-Item -ItemType Directory -Force -Path "dist" | Out-Null
+          Copy-Item "build\HyperTask-x86.exe" "dist\HyperTask-$tag-win-x86.exe" -Force
+
+      - name: Upload x86 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: hypertask-win-x86
+          path: dist/HyperTask-*-win-x86.exe
 
   build-arm64:
     runs-on: windows-latest
@@ -159,7 +234,7 @@ jobs:
           path: dist/HyperTask-*-win-arm64.exe
 
   release:
-    needs: [build-x64, build-arm64]
+    needs: [build-x64, build-x86, build-arm64]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: windows-latest
     defaults:
@@ -175,24 +250,28 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Download x64 & ARM64 binaries
+      - name: Download x64, x86 & ARM64 binaries
         uses: actions/download-artifact@v4
         with:
           path: dist
           merge-multiple: true
 
-      - name: Generate SHA256SUMS.txt & bilingual release notes (no zip archives)
+      - name: Generate SHA256SUMS.txt & bilingual release notes (direct standalone binaries only)
         run: |
           $tag = $env:GITHUB_REF_NAME
           $x64 = "dist\HyperTask-$tag-win-x64.exe"
+          $x86 = "dist\HyperTask-$tag-win-x86.exe"
           $arm64 = "dist\HyperTask-$tag-win-arm64.exe"
           if (-not (Test-Path $x64)) { throw "Missing $x64" }
+          if (-not (Test-Path $x86)) { throw "Missing $x86" }
           if (-not (Test-Path $arm64)) { throw "Missing $arm64" }
 
           $hX64 = (Get-FileHash $x64 -Algorithm SHA256).Hash.ToLower()
+          $hX86 = (Get-FileHash $x86 -Algorithm SHA256).Hash.ToLower()
           $hArm = (Get-FileHash $arm64 -Algorithm SHA256).Hash.ToLower()
           @(
             "$hX64  HyperTask-$tag-win-x64.exe"
+            "$hX86  HyperTask-$tag-win-x86.exe"
             "$hArm  HyperTask-$tag-win-arm64.exe"
           ) | Set-Content -Path "dist\SHA256SUMS.txt" -Encoding ascii
           Get-Content "dist\SHA256SUMS.txt"
@@ -201,7 +280,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-Content "dist\RELEASE_NOTES.md"
 
-      - name: Publish GitHub Release (direct standalone x64 & ARM64 binaries only)
+      - name: Publish GitHub Release (direct standalone x64, x86 & ARM64 binaries)
         uses: softprops/action-gh-release@v2
         with:
           name: "HyperTask ${{ github.ref_name }}"
@@ -209,5 +288,6 @@ jobs:
           generate_release_notes: false
           files: |
             dist/HyperTask-*-win-x64.exe
+            dist/HyperTask-*-win-x86.exe
             dist/HyperTask-*-win-arm64.exe
             dist/SHA256SUMS.txt

@@ -1,7 +1,7 @@
 param(
     [switch]$Release = $true,
     [switch]$Tests = $false,
-    [ValidateSet("x64", "arm64")]
+    [ValidateSet("x64", "x86", "arm64")]
     [string]$Arch = "x64",
     [string]$OutExe = ""
 )
@@ -15,11 +15,12 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 New-Item -ItemType Directory -Force -Path "build" | Out-Null
 
 $isArm64 = ($Arch -eq "arm64")
+$isX86 = ($Arch -eq "x86")
 $cxx = if ($isArm64) { "aarch64-w64-mingw32-clang++" } else { "g++" }
 $windresTool = if ($isArm64) { "aarch64-w64-mingw32-windres" } else { "windres" }
-$resOut = if ($isArm64) { "build/hypertask_arm64.res" } else { "build/hypertask.res" }
+$resOut = if ($isArm64) { "build/hypertask_arm64.res" } elseif ($isX86) { "build/hypertask_x86.res" } else { "build/hypertask.res" }
 if (-not $OutExe) {
-    $OutExe = if ($isArm64) { "build/HyperTask-arm64.exe" } else { "build/HyperTask.exe" }
+    $OutExe = if ($isArm64) { "build/HyperTask-arm64.exe" } elseif ($isX86) { "build/HyperTask-x86.exe" } else { "build/HyperTask.exe" }
 }
 
 # Compile custom branded HyperTask ICO + VS_VERSION_INFO + RT_MANIFEST resource
@@ -28,6 +29,9 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 $archFlags = if ($isArm64) {
     @()
+} elseif ($isX86) {
+    # Universal 32-bit x86 baseline (SSE2, every Win7+ 32-bit CPU from Pentium 4 / Core 2 / Atom / Athlon onward)
+    @("-march=pentium4", "-msse2", "-mtune=generic")
 } else {
     @("-march=x86-64", "-mtune=generic")
 }
@@ -81,9 +85,10 @@ $exeSizeKb = [math]::Round((Get-Item $OutExe).Length / 1KB, 1)
 Write-Host "Built $OutExe ($exeSizeKb KB)" -ForegroundColor Green
 
 if ($Tests -and -not $isArm64) {
-    Write-Host "[3/3] Compiling & running unit test suite..." -ForegroundColor Cyan
-    & $cxx @commonFlags @coreSources "tests/test_core.cpp" -o "build/test_core.exe" @libs
+    $testExe = if ($isX86) { "build/test_core_x86.exe" } else { "build/test_core.exe" }
+    Write-Host "[3/3] Compiling & running unit test suite ($Arch)..." -ForegroundColor Cyan
+    & $cxx @commonFlags @coreSources "tests/test_core.cpp" -o $testExe @libs
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-    & ".\build\test_core.exe"
+    & ".\$testExe"
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
