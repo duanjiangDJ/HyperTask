@@ -67,14 +67,26 @@ static void test_nt_engine_live() {
     CHECK(engine.sample_fast_tick(snap), "NtEngine Tier-1 fast tick (Class 252) succeeds");
     CHECK(engine.sample_system_only(snap), "NtEngine system-only minimized tick succeeds");
 
-    // Simulate holding F5 at ~30Hz (30ms repeat) for 450ms -> verify rolling >=350ms baseline avoids 0%/50%/100% quantization!
+    // Simulate holding F5 at ~30Hz (30ms repeat) for ~500ms -> verify rolling >=350ms baseline avoids 0%/50%/100% quantization!
+    LARGE_INTEGER qpc_freq{};
+    QueryPerformanceFrequency(&qpc_freq);
+    auto busy_spin_ms = [&](double ms) {
+        LARGE_INTEGER t0{}, t1{};
+        QueryPerformanceCounter(&t0);
+        const int64_t target_ticks = static_cast<int64_t>(ms * 0.001 * static_cast<double>(qpc_freq.QuadPart));
+        volatile uint64_t spin = 0;
+        do {
+            for (int s = 0; s < 4096; ++s) spin += static_cast<uint64_t>(s);
+            QueryPerformanceCounter(&t1);
+        } while ((t1.QuadPart - t0.QuadPart) < target_ticks);
+        (void)spin;
+    };
+
     int non_quantized_samples = 0;
     for (int k = 0; k < 16; ++k) {
-        Sleep(30);
-        // Generate small deterministic CPU work so at least one core has fractional load
-        volatile uint64_t spin = 0;
-        for (int s = 0; s < 150000; ++s) spin += static_cast<uint64_t>(s);
-        (void)spin;
+        Sleep(24);
+        // Generate deterministic ~20% duty-cycle CPU work (6ms out of ~30ms) independent of CPU clock speed
+        busy_spin_ms(6.0);
         engine.sample_system_only(snap);
         if (k >= 12) {
             for (uint32_t c = 0; c < snap.sys.logical_cores; ++c) {
@@ -91,10 +103,8 @@ static void test_nt_engine_live() {
     int nonzero_self_cpu_ticks = 0;
     uint64_t f5_allocs = 0;
     for (int k = 0; k < 14; ++k) {
-        Sleep(30);
-        volatile uint64_t work = 0;
-        for (int s = 0; s < 250000; ++s) work += static_cast<uint64_t>(s);
-        (void)work;
+        Sleep(25);
+        busy_spin_ms(5.0);
         engine.sample(snap);
         if (k >= 2) f5_allocs += snap.sys.heap_allocs_per_tick;
         if (k >= 6 && snap.sys.self_cpu_percent > 0.0f) {

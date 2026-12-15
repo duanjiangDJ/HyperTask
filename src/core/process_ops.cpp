@@ -781,6 +781,15 @@ std::wstring resolve_system_fallback_exe_w(const char* image_name) {
         std::wstring p = std::wstring(sys_dir) + L"\\" + name_w;
         if (try_path(p)) return p;
     }
+#if !defined(_WIN64)
+    // 32-bit x86 running under WoW64 on 64-bit Windows: bypass SysWOW64 redirection for 64-bit-only binaries (e.g. dwm.exe).
+    if (win_dir[0]) {
+        std::wstring p = std::wstring(win_dir) + L"\\Sysnative\\" + name_w;
+        if (try_path(p)) return p;
+        std::wstring wbem_nat = std::wstring(win_dir) + L"\\Sysnative\\wbem\\" + name_w;
+        if (try_path(wbem_nat)) return wbem_nat;
+    }
+#endif
     if (win_dir[0]) {
         std::wstring p = std::wstring(win_dir) + L"\\" + name_w;
         if (try_path(p)) return p;

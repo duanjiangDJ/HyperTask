@@ -1221,18 +1221,16 @@ void AppWindow::run_sampler_loop() {
     // Wave 0 (t = 0 ms): Prime PDH GPU/NPU T0 on a concurrent one-shot helper thread AND TCP EStats T0 immediately!
     struct PdhPrimeCtx {
         int64_t done_qpc = 0;
-    } pdh_ctx{};
-    HANDLE pdh_prime_thread = CreateThread(
-        nullptr, 0,
-        [](LPVOID p) -> DWORD {
+        static DWORD WINAPI thread_proc(LPVOID p) {
             auto* c = static_cast<PdhPrimeCtx*>(p);
             core::prime_pdh_gpu_baseline();
             LARGE_INTEGER q{};
             QueryPerformanceCounter(&q);
             c->done_qpc = q.QuadPart;
             return 0;
-        },
-        &pdh_ctx, 0, nullptr);
+        }
+    } pdh_ctx{};
+    HANDLE pdh_prime_thread = CreateThread(nullptr, 0, &PdhPrimeCtx::thread_proc, &pdh_ctx, 0, nullptr);
     core::prime_tcp_net_baseline();
 
     // Wave 1 (t ≈ 45 ms, while Win11 window pop-in & PDH T0 run concurrently):

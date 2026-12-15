@@ -1693,25 +1693,25 @@ void AppHistoryTracker::reset_baseline(const SystemSnapshot& snap) {
     update(snap);
 }
 
+static BOOL CALLBACK enum_visible_windows_proc(HWND hwnd, LPARAM lp) {
+    if (!IsWindowVisible(hwnd)) return TRUE;
+    if (GetWindow(hwnd, GW_OWNER) != nullptr) return TRUE;
+    wchar_t title[128]{};
+    // InternalGetWindowText reads directly from kernel WND without cross-process WM_GETTEXT overhead
+    const int len = InternalGetWindowText(hwnd, title, 128);
+    if (len <= 0) return TRUE;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+    if (pid > 4) {
+        auto* map = reinterpret_cast<std::unordered_map<uint32_t, std::string>*>(lp);
+        map->try_emplace(pid, wide_to_utf8(title, len));
+    }
+    return TRUE;
+}
+
 void ProcessMetaCache::refresh_visible_windows() {
     visible_window_titles_.clear();
-    EnumWindows(
-        [](HWND hwnd, LPARAM lp) -> BOOL {
-            if (!IsWindowVisible(hwnd)) return TRUE;
-            if (GetWindow(hwnd, GW_OWNER) != nullptr) return TRUE;
-            wchar_t title[128]{};
-            // InternalGetWindowText reads directly from kernel WND without cross-process WM_GETTEXT overhead
-            const int len = InternalGetWindowText(hwnd, title, 128);
-            if (len <= 0) return TRUE;
-            DWORD pid = 0;
-            GetWindowThreadProcessId(hwnd, &pid);
-            if (pid > 4) {
-                auto* map = reinterpret_cast<std::unordered_map<uint32_t, std::string>*>(lp);
-                map->try_emplace(pid, wide_to_utf8(title, len));
-            }
-            return TRUE;
-        },
-        reinterpret_cast<LPARAM>(&visible_window_titles_));
+    EnumWindows(&enum_visible_windows_proc, reinterpret_cast<LPARAM>(&visible_window_titles_));
 }
 
 ProcessCategory ProcessMetaCache::classify(const ProcessRecord& rec) const noexcept {
