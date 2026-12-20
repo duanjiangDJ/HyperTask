@@ -31,6 +31,15 @@
    ```
 4. 确认 GitHub Actions 三架构（`win-x64` / `win-x86` / `win-arm64`）与 Release 页面资产上线。
 
+## 更新日志写作规范
+
+参考 `deepseek-ai/deepseek-harness` 等人工维护项目的 Release 风格，保持简洁直白、面向用户：
+
+- 顶部提供中英跳转链接：`[中文](#cn-vX.Y.Z) | [English](#en-vX.Y.Z)`。
+- 中文使用 `<h3 id="cn-vX.Y.Z">新增功能</h3>`、`### 体验优化`、`### 问题修复`、`### 其他变更`；英文使用 `<h3 id="en-vX.Y.Z">New Features</h3>`、`### Improvements`、`### Bug Fixes`、`### Other Changes`（仅保留有内容的分类）。
+- 每条一句平实的完整话，直接说明对用户有什么变化；不要使用加粗前缀列表（`- **标题**：...`）、内部函数/结构体/编译参数名、破折号或“极致”“全面”“全链路”“彻底”“无缝”等夸大措辞。
+- 更新说明正文放在最前，文末由 `scripts/extract_release_notes.py` 自动追加精简的下载说明表、折叠版 SHA-256 与 `Full Changelog` 对比链接。
+
 ---
 
 ## Phase 1: Bug-Fix & Optimization Loop (Default)
@@ -51,3 +60,12 @@
 2. Add the bilingual entry to `CHANGELOG.md`.
 3. Bump version metadata, verify, commit, and push tag via `scripts/release.ps1 -Version X.Y.Z -Bump` then `-Push` (auto-reads Windows system HTTPS proxy).
 4. Verify all 3 CI architectures (`win-x64`, `win-x86`, `win-arm64`) and the live GitHub Release.
+
+## Release Note Style
+
+Follow plain, user-facing release notes modeled after human-maintained projects like `deepseek-ai/deepseek-harness`:
+
+- Start with `[中文](#cn-vX.Y.Z) | [English](#en-vX.Y.Z)`.
+- Group items under `<h3 id="cn-vX.Y.Z">新增功能</h3>` / `### 体验优化` / `### 问题修复` / `### 其他变更` and `<h3 id="en-vX.Y.Z">New Features</h3>` / `### Improvements` / `### Bug Fixes` / `### Other Changes` (omit empty sections).
+- Write one plain sentence per bullet focused on user-visible behavior. Avoid bold inline-header bullets, internal API/struct/compiler flag names, em dashes, and hype words.
+- Keep notes first; `scripts/extract_release_notes.py` appends a compact Downloads table, collapsible SHA-256 block, and `Full Changelog` link.

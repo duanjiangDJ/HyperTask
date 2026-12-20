@@ -4,122 +4,170 @@ All notable changes to **HyperTask** are documented in this file.
 
 ## [1.5.0] - 2026-12-20
 
-### 中文更新日志
+[中文](#cn-v1.5.0) | [English](#en-v1.5.0)
 
-#### 多硬件全面支持与真实动态盘符
-- **真实动态盘符与多块物理硬盘**：移除硬编码的 `磁盘 0 (C:)`，通过纯内核 `IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS` 与 `IOCTL_STORAGE_QUERY_PROPERTY` 自动识别全部物理硬盘的真实盘符（如 `磁盘 0 (C: D: E:)`）、型号、NVMe / SSD / HDD 介质类型与容量，并为每块盘维护独立的历史曲线与分区视图。
-- **多张网卡（WLAN / 以太网）**：支持同时枚举并监控所有活跃硬件网卡，按 `InterfaceLuid` 精确匹配 IPv4 / IPv6（纯 C++ 格式化，零 `ws2_32.dll` 静态依赖）及按 `InterfaceGuid` 精确匹配每个 WLAN 的 SSID。
-- **多张 GPU 与多路 CPU**：枚举全部物理显卡并过滤 Windows 内置软件渲染适配器（WARP / Basic Render Driver），每张 GPU 拥有独立的 2×2 引擎下拉配置；动态解析 `GetActiveProcessorCount` 与 `RelationGroup` / `RelationNumaNode` / `RelationProcessorPackage`，支持多插槽、NUMA 与超过 64 核组系统（`kTrackedCores` 扩展至 64）。
-- **可滚动性能硬件列表**：当存在多块硬盘、多张网卡、多张 GPU 或多路 CPU 时，左侧性能卡片列表自动支持鼠标滚轮平滑滚动与右侧细滚动条。
+<h3 id="cn-v1.5.0">新增功能</h3>
 
-#### 后台/最小化性能曲线失真修复与核心优化
-- **消除长时间不打开窗口后的性能曲线失真**：采样线程始终保持用户设定的真实刷新周期，并在最小化或切至其他标签页时保持 CPU / 内存 / 磁盘 / 网络 / GPU / NPU 全链路 1:1 锁步更新（仅跳过高开销的 per-PID GPU 聚合、CPU 主频轮询及 15 秒元数据刷新，最小化实测仅 **`0.02%` CPU**）；横轴时长随刷新速率动态显示（`30s` / `60s` / `120s`）。
-- **直连内核 `IOCTL_DISK_PERFORMANCE` 磁盘监控与零堆分配 PDH**：新增 10 µs 级多盘滚动基线监控，并将 `PdhGpuNpuMonitor` 热路径重构为无分配栈上累加器；实时同步盘符容量、网卡信息与累计流量。
-- **睡眠/休眠唤醒自动重锚定**：监听 `WM_POWERBROADCAST` 唤醒及超大时间间隔，自动重置采样基线并清空过期历史，彻底消除唤醒尖峰与水平假直线。
+- 性能页支持同时监控多块物理硬盘、多张网卡、多张 GPU 和多路 CPU。
+- 磁盘卡片和详情页现在会按真实分区动态显示盘符（如 `磁盘 0 (C: D: E:)`）、介质类型、型号和容量。
+- 每张网卡独立显示 IPv4 / IPv6 地址，每个 WLAN 各自显示对应的网络名称。
+- 每张物理 GPU 拥有独立的 2×2 引擎图表下拉选项，并自动过滤 Windows 软件渲染适配器。
+- 支持通过 `--tab=<0..7>` 或 `--tab <0..7>` 命令行参数启动到指定页面。
 
-#### 修复默认起始页（`StartPage`）失效 Bug
-- **不再被 Windows IFEO 启动来源参数覆盖**：在启用“设为默认任务管理器”时，Windows 传入的 `/1`、`Ctrl+Shift+Esc` 的 `/2`、任务栏右键的 `/4` 及 `/5../7` 不再被误判为标签页索引，确保冷启动严格遵循用户设置的默认起始页；新增明确的 `--tab=<0..7>` / `--tab <0..7>` 命令行参数，并在设置页切换起始页时给出即时提示。
+### 体验优化
 
----
+- 性能页左侧硬件列表在设备较多时支持滚轮滚动，并在右侧显示滚动条。
+- 曲线横轴时间标签会随刷新速度动态切换（`30s` / `60s` / `120s`）。
+- 切换默认起始页后，在设置页会显示即时提示。
+- 最小化或切换到其他页面时继续按设定频率记录硬件数据，同时跳过不必要的界面查询，最小化时 CPU 占用约 `0.02%`。
+- 优化磁盘监控和图形数据采样开销，盘符容量、网卡信息与累计流量持续保持同步。
 
-### English Changelog
+### 问题修复
 
-#### Multi-Device Hardware Support & Real Dynamic Drive Letters
-- **Real Drive Letters & Multi-Disk Monitoring**: Replaced the hardcoded `Disk 0 (C:)` label with live per-disk mapping via pure kernel `IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS` and `IOCTL_STORAGE_QUERY_PROPERTY`, automatically displaying exact drive letters (e.g. `Disk 0 (C: D: E:)`), hardware model, NVMe / SSD / HDD media type, capacity, and independent curves/volumes for every physical drive.
-- **Multi-NIC Support**: Enumerates and monitors all active hardware network adapters independently, matching exact IPv4 / IPv6 addresses per `InterfaceLuid` (pure C++ formatter, zero static `ws2_32.dll` dependency) and exact WLAN SSIDs per `InterfaceGuid`.
-- **Multi-GPU & Multi-CPU Support**: Enumerates all physical GPUs while filtering out Windows software render adapters (WARP / Basic Render Driver), with independent 2×2 engine dropdowns per GPU. Added lazy `GetActiveProcessorCount(ALL_PROCESSOR_GROUPS)` plus `RelationGroup` / `RelationNumaNode` / `RelationProcessorPackage` topology parsing for multi-socket, NUMA, and >64 logical core machines (`kTrackedCores` raised to 64).
-- **Scrollable Performance Card Rail**: Automatically enables smooth mouse-wheel scrolling and a subtle scrollbar when multiple disks, NICs, GPUs, or CPU sockets are present.
+- 修复窗口长时间隐藏或最小化后，再次打开性能页时曲线变成直线或不准确的问题。
+- 修复电脑从睡眠或休眠唤醒时，性能曲线出现异常尖峰或残留旧数据的问题。
+- 修复开启“设为默认任务管理器”后，通过 `Ctrl+Shift+Esc` 或任务栏右键打开时会覆盖“默认起始页”设置的问题。
 
-#### Background Graph Accuracy Fix & Kernel Disk Telemetry
-- **Fixed Stale/Flat Performance Curves After Being Minimized or Hidden**: Preserved the user's exact refresh cadence and 1:1 lockstep history updates across CPU, Memory, Disk, Network, GPU, and NPU even while minimized or on other tabs (skipping only expensive per-PID GPU aggregation, CPU MHz polling, and 15s metadata refreshes — measured at **`0.02%` CPU** minimized). Made chart X-axis duration labels dynamic (`30s` / `60s` / `120s`).
-- **Direct Kernel `IOCTL_DISK_PERFORMANCE` & Zero-Alloc PDH**: Added a 10 µs multi-disk rolling monitor and refactored `PdhGpuNpuMonitor` hot paths to zero-allocation stack accumulators. Synced cumulative network octets, NIC/IP changes, and volume usage continuously.
-- **Sleep/Resume Auto Re-Anchoring**: Handled `WM_POWERBROADCAST` resume events and large scheduling gaps by resetting baselines cleanly, eliminating stale plateaus and wake-up spikes.
+<h3 id="en-v1.5.0">New Features</h3>
 
-#### Fixed `StartPage` Override Under IFEO Replacement
-- **Ignored Windows Launch-Origin Flags**: Stopped interpreting Windows `Taskmgr.exe` internal launch-origin flags (`/1`, `/2` from `Ctrl+Shift+Esc`, `/4` from Taskbar, `/5../7`) forwarded via IFEO `--replaced` as tab indices, so `StartPage` is strictly respected on startup and active tabs are no longer hijacked on reactivation. Added explicit `--tab=<0..7>` / `--tab <0..7>` CLI flags and instant toast feedback in Settings.
+- Added Performance monitoring support for multiple physical disks, network adapters, GPUs, and CPU sockets.
+- Disk cards and details now display actual drive letters dynamically (e.g. `Disk 0 (C: D: E:)`), media type, model, and capacity.
+- Each network adapter displays its own IPv4 / IPv6 addresses, and each WLAN adapter shows its own SSID.
+- Each physical GPU keeps independent 2×2 engine chart selections, and Windows software render adapters are filtered out automatically.
+- Added `--tab=<0..7>` and `--tab <0..7>` command-line options to open a specific page on launch.
+
+### Improvements
+
+- Made the Performance hardware card list scrollable with a scrollbar when many devices are present.
+- Made chart X-axis duration labels follow the active refresh rate (`30s` / `60s` / `120s`).
+- Added toast feedback in Settings when changing the default start page.
+- Continued recording hardware history while minimized or on other tabs at the selected refresh rate while skipping unneeded UI work (~`0.02%` CPU when minimized).
+- Reduced overhead in disk and GPU/NPU telemetry while keeping drive usage, adapter details, and network totals in sync.
+
+### Bug Fixes
+
+- Fixed Performance graphs showing flat or stale curves after the window stayed minimized or hidden for a while.
+- Fixed wake-up spikes and leftover curve data after resuming from sleep or hibernation.
+- Fixed `Ctrl+Shift+Esc` and taskbar menu launches overriding the default start page setting when replacing Windows Task Manager.
 
 ## [1.4.0] - 2026-12-15
 
-### 中文更新日志
+[中文](#cn-v1.4.0) | [English](#en-v1.4.0)
 
-#### 全版本 Windows 7 SP1 – Windows 11（32位 / 64位 / ARM64）开箱即用
-- **彻底修复 Windows 7 SP1 静态导入兼容性**：将唯一一个 Windows 8+ 静态导入函数 `KERNEL32.dll!SetProcessInformation`（用于 Win11 效率模式 EcoQoS）改为运行时 `GetProcAddress` 动态探测；在 Windows 7 上开启效率模式会自动优雅降级为低优先级（`IDLE_PRIORITY_CLASS`），不再弹出“无法定位程序输入点”错误。
-- **新增原生 32 位（`win-x86`）单文件版本**：基于 MSYS2 `MINGW32`（`msvcrt.dll`，免装任何 Win7 UCRT 补丁）与通用 SSE2 基线（`-march=pentium4 -msse2`）编译，并针对 32 位与 64 位 Windows NT 内核 ABI 精确对齐了 `SYSTEM_PROCESS_INFORMATION`（184B/256B）、`SYSTEM_THREAD_INFORMATION`（64B/80B）等核心结构体；CI 自动实跑全部 54 项 32 位单元测试。
-- **修复多架构 SxS 应用清单**：将 `assets/hypertask.manifest` 的 `processorArchitecture` 由 `amd64` 升级为通用通配符 `*`，确保 `x86`、`x64` 与 `ARM64` 三个架构在所有 Windows 7/8/8.1/10/11 机器上均能正常通过 Side-by-Side 加载器启动。
-- **严格 Win7 SP1+ 导入表 CI 门禁**：`x64` 与 `x86` CI 均强制拦截任何 Win8/Win10 专属 API 静态导入及 `ucrtbase` / `api-ms-win-crt-*` 外部运行库依赖，确保持续兼容每一台 Windows 7 SP1 及以上电脑。
+<h3 id="cn-v1.4.0">新增功能</h3>
 
----
+- 新增原生 32 位（`win-x86`）单文件版本，无需安装额外运行库，可在 Windows 7 SP1 及以上 32 位和 64 位系统直接运行。
 
-### English Changelog
+### 问题修复
 
-#### Universal Windows 7 SP1 – Windows 11 (x86 / x64 / ARM64) Compatibility
-- **True Windows 7 SP1 Out-of-the-Box Support**: Converted the last remaining Win8+ static import (`KERNEL32.dll!SetProcessInformation`, used for Win11 EcoQoS Efficiency Mode) to lazy `GetProcAddress` resolution, gracefully falling back to `IDLE_PRIORITY_CLASS` on Windows 7 with zero missing-entry-point dialogs.
-- **Native 32-bit (`win-x86`) Standalone Build**: Added native 32-bit builds compiled with MSYS2 `MINGW32` (inbox `msvcrt.dll` — zero KB2999226/UCRT updates required on fresh Windows 7 SP1!) and universal SSE2 instruction baseline (`-march=pentium4 -msse2`). Aligned all Windows NT kernel structures (`SYSTEM_PROCESS_INFORMATION` 184B/256B, `SYSTEM_THREAD_INFORMATION` 64B/80B, `UNICODE_STRING`, `CLIENT_ID`) cleanly across 32-bit and 64-bit ABIs, verified by running all 54 unit tests natively as 32-bit in CI.
-- **Multi-Architecture SxS Manifest Fix**: Changed `assets/hypertask.manifest` `processorArchitecture` from `amd64` to `*`, fixing Side-by-Side loader compatibility across `x86`, `x64`, and `ARM64` builds.
-- **Strict Win7 SP1+ PE Import Gate in CI**: Both `build-x64` and `build-x86` CI jobs now fail automatically if any Win8/Win10-only API (`SetProcessInformation`, Win10 DPI APIs) or `ucrtbase` / `api-ms-win-crt-*` dependency enters the static import table.
+- 修复在 Windows 7 SP1 启动时提示缺少 `SetProcessInformation` 入口点的问题，在旧系统上开启效率模式时自动改为低优先级。
+- 修复应用清单架构限制为 `amd64`，导致 32 位和 ARM64 版本在某些系统无法正常启动的问题。
+- 修复 32 位系统下的进程列表结构对齐与图标读取问题。
+
+### 其他变更
+
+- 在 CI 中新增 32 位与 64 位 Windows 7 SP1 导入表检查，防止误引入较新系统独占的系统接口或外部运行库依赖。
+
+<h3 id="en-v1.4.0">New Features</h3>
+
+- Added a native 32-bit (`win-x86`) standalone build that runs on Windows 7 SP1 and later (32-bit and 64-bit) with no extra runtimes required.
+
+### Bug Fixes
+
+- Fixed the missing `SetProcessInformation` entry point error on Windows 7 SP1; Efficiency Mode now falls back to low priority on older systems.
+- Fixed the application manifest locking the architecture to `amd64`, which could block x86 and ARM64 builds from starting.
+- Fixed 32-bit kernel struct alignment and icon handling issues.
+
+### Other Changes
+
+- Added CI import checks for x86 and x64 builds to keep Windows 7 SP1 compatibility without extra runtime dependencies.
 
 ## [1.3.0] - 2026-12-14
 
-### 中文更新日志
+[中文](#cn-v1.3.0) | [English](#en-v1.3.0)
 
-#### 性能页按屏幕刷新率匀速平滑滚动（GPU 硬件加速 + CPU 自动回退）
-- **硬件 VBlank 锁相匀速滚动 + 全图线保单调三次贝塞尔平滑曲线**：性能页与摘要视图新增基于 `DwmFlush()` 的零待机 CPU VSync 节拍器，自动适配显示器真实刷新率（60 / 120 / 144 / 165 / 240 Hz），并将全部主图、虚线副曲线、逻辑处理器多核网格、磁盘主副双图、GPU 2×2 引擎图、NPU 图、左侧缩略图及摘要视图统一升级为 **Fritsch–Carlson 保单调三次贝塞尔曲线**（GPU 硬件原生 `AddBezier` 细分 + CPU 平滑细分，零过冲且严格保界），切离性能页或最小化时自动零开销挂起。
-- **GPU 硬件加速绘制 + 无 GPU 自动回退 CPU**：延迟动态加载系统内置 `d2d1.dll` 并严格请求硬件渲染目标（`D2D1_RENDER_TARGET_TYPE_HARDWARE` + `D2D1_PRESENT_OPTIONS_RETAIN_CONTENTS`），有独立/核显 GPU 时自动启用亚像素抗锯齿 GPU 绘制（165 Hz 下仅约 `2.4%` CPU、`5.06 MB` 专用工作集），无 GPU / 基础显示适配器 / 虚拟机环境自动无缝回退至纯 CPU Win32 GDI 脏矩形平滑绘制，确保所有 Windows 11 机器开箱即用。
-- **设置页开关（默认开启）**：在 **设置 → 外观与窗口** 新增 **性能图表平滑滚动** 开关（默认开启），并动态显示当前生效后端（GPU 硬件加速 / CPU 兼容模式）。
+<h3 id="cn-v1.3.0">新增功能</h3>
 
-#### 极致体积、启动、运行时优化与原生 Windows ARM64 支持
-- **新增原生 Windows ARM64 版本**：支持 ARM64 NEON 128 位硬件 SIMD 页面过渡混合（`blend_row_neon`），CI 自动编译并校验原生 `PE32+ ARM64` 单文件可执行程序。
-- **编译器与链接器深度裁剪**：新增 `-fno-threadsafe-statics -fmerge-all-constants -fno-ident -Wl,--strip-all -Wl,--build-id=none`（ARM64 额外启用 `-flto -Wl,--icf=all`），x64 单文件保持仅 **533 KB**（严格 8 个内置系统 DLL，零 `d2d1.dll` 静态导入）。
-- **直接分发单文件，不再提供压缩包**：Release 直接提供即下即用的 `x64` / `arm64` 单文件 `.exe` 与 `SHA256SUMS.txt` 校验文件。
+- 新增原生 Windows ARM64（`win-arm64`）单文件版本。
+- 性能页和摘要视图支持按显示器刷新率平滑滚动更新，并在“设置 → 外观与窗口”新增“性能图表平滑滚动”开关（默认开启）。
+- 有可用 GPU 时自动使用硬件加速绘制平滑曲线，无 GPU、虚拟机或远程桌面环境下自动回退到 CPU 绘制。
 
----
+### 体验优化
 
-### English Changelog
+- 性能页的全部主图、副图、多核网格、缩略图和摘要视图均改为平滑曲线，切离性能页或最小化时自动暂停绘制以节省资源。
+- 进一步精简编译体积，x64 单文件约 `533 KB`。
 
-#### Display-Refresh-Rate Smooth Scrolling Performance Graphs (GPU Accelerated + Auto CPU Fallback)
-- **Hardware VBlank Constant-Speed Scrolling & Monotone Cubic Bezier Splines on All Graphs**: Added a zero-idle-CPU `DwmFlush()` VSync pacer for Performance and Summary views locking onto the display's native refresh rate (60 / 120 / 144 / 165 / 240 Hz), and upgraded **every** curve (primary, dashed secondary, logical CPU core grid, Disk dual-chart, Network, GPU 2×2 engine quads, NPU, sidebar sparklines, and Summary views) to **Fritsch–Carlson shape-preserving monotone cubic Bezier splines** (hardware GPU `AddBezier` tessellation + smooth CPU subdivision, zero overshoot), suspending with 0% CPU when switching tabs or minimizing.
-- **Lazy Direct2D Hardware GPU Path with Automatic CPU GDI Fallback**: Lazily loads inbox `d2d1.dll` requesting strictly `D2D1_RENDER_TARGET_TYPE_HARDWARE` + `D2D1_PRESENT_OPTIONS_RETAIN_CONTENTS` (zero static `d2d1.dll` import; ~`2.4%` CPU & `5.06 MB` Private WS at 165 Hz on Intel Arc 140T GPU). On systems without a hardware GPU (Basic Display Adapter, Hyper-V VM, RDP, older drivers), it automatically falls back to pure CPU Win32 GDI dirty-rect smooth scrolling for 100% Windows 11 compatibility.
-- **Settings Toggle (Default ON)**: Added **Smooth performance graphs** in **Settings → Appearance & Window** (enabled by default, persisted to Registry, with live GPU/CPU backend status).
+### 其他变更
 
-#### Native Windows ARM64 Build & Standalone Direct Release Distribution
-- **Native Windows 11 ARM64 Binary**: Added ARM64 NEON 128-bit SIMD transition compositing (`blend_row_neon`) and automated `PE32+ ARM64` CI builds with `-flto -Wl,--icf=all` and strict zero-external-DLL verification.
-- **Further Size & Runtime Hardening**: Enabled `-fno-threadsafe-statics -fmerge-all-constants -fno-ident -Wl,--strip-all -Wl,--build-id=none` — keeping the standalone x64 executable at **533 KB** (strictly 8 built-in OS DLLs, `0.24%` CPU & `4.4 MB` Private WS on Processes tab, `0.29 MB` minimized).
-- **Direct Single-File Releases (No `.zip` Archives)**: Releases now ship ready-to-run standalone `win-x64.exe` and `win-arm64.exe` binaries directly alongside `SHA256SUMS.txt`.
+- Release 改为直接提供各架构单文件 `.exe` 和 `SHA256SUMS.txt`，不再打包 `.zip` 压缩包。
+
+<h3 id="en-v1.3.0">New Features</h3>
+
+- Added a native Windows ARM64 (`win-arm64`) standalone build.
+- Added display-refresh-rate smooth scrolling for Performance and Summary graphs, with a toggle in Settings → Appearance & Window (on by default).
+- Automatically uses GPU acceleration when available and falls back to CPU drawing on VMs, RDP, or systems without a hardware GPU.
+
+### Improvements
+
+- Updated all main, secondary, CPU core grid, sidebar thumbnail, and summary charts to draw smooth curves, pausing automatically when hidden or minimized.
+- Reduced executable size further; the standalone x64 binary is about `533 KB`.
+
+### Other Changes
+
+- Releases now ship standalone `.exe` binaries and `SHA256SUMS.txt` directly without `.zip` archives.
 
 ## [1.2.0] - 2026-12-14
 
-### True 30 Hz Sliding-Window GPU, NPU, Disk & Network Telemetry
-- **Raw PDH 24-Slot Rolling Baseline Ring (`PdhGpuNpuMonitor`)**: Replaced formatted PDH throttling (which caused flat horizontal stair-step plateaus on GPU 3D & Disk Active graphs when holding `F5`) with native `PdhGetRawCounterValue` + `PdhGetRawCounterArrayW` + `PdhCalculateCounterFromRawValue` over a 24-slot zero-allocation raw ring (`>=350 ms` sliding integration window). Every rapid `F5` tick (~30 Hz) now produces genuinely smooth, continuous Disk Active Time %, Disk Avg Response Time, GPU engine (`3D` / `Copy` / `Decode` / `Processing` / `Compute`), per-PID GPU%, and NPU% curves with exact 4-decimal parity against Windows PDH (`13/13` distinct transitions verified under 30 Hz F5!).
-- **4-Slot Staggered Sliding Anchor Ring for Per-PID TCP Network (`TcpPidNetMonitor`)**: Upgraded TCPv4 + TCPv6 EStats tracking to a 4-slot staggered sliding window (`150 ms` commit cadence, `>=300 ms` reference anchor) for continuous 30 Hz per-PID network updates without stair-steps or zero-dropouts.
+[中文](#cn-v1.2.0) | [English](#en-v1.2.0)
 
-### Static Size, Startup & Runtime Footprint Optimizations
-- **-128 KB (-19.7%) Smaller Standalone Executable (`650.5 KB` → `522.5 KB`)**: Added lean `-fno-exceptions -fno-rtti` C++ runtime overrides (`src/core/noexcept_runtime.cpp`) and inline `cpuid + xgetbv` AVX2 detection (`src/ui/renderer.cpp`), severing dead `libstdc++` demangler (`cp-demangle.o`), `libwinpthread`, `mingw_pformat`/`gdtoa`, and `libgcc` `cpuinfo.o` chains while preserving 100% compatibility and strictly 8 built-in OS DLL imports.
-- **Leaner Runtime & Minimized Footprint**: Halved `FlatPidMap` slot tables (`2048` → `1024`, L2-cache resident), shrank initial NT query buffer (`512 KB` → `384 KB`), and deferred `SystemBasicProcessInformation` (Class 252) allocation/probe until first use — cutting runtime modules to **63** (2.5× fewer than Win11 `Taskmgr.exe`), steady-state CPU to **0.215%** (27.1× lower), active Private Working Set to **3.44–4.21 MB**, and minimized Private Working Set to **0.29 MB**.
+<h3 id="cn-v1.2.0">体验优化</h3>
+
+- 长按 `F5` 高频刷新时，GPU、NPU、磁盘活动时间、响应时间和进程网络曲线更新更加连续，不再出现台阶状停滞。
+- 精简无用的运行时组件并缩小默认缓冲，单文件体积从约 `650 KB` 降至约 `522 KB`，进一步降低内存与 CPU 占用。
+
+<h3 id="en-v1.2.0">Improvements</h3>
+
+- Made GPU, NPU, disk activity, response time, and per-process network updates continuous when holding `F5` instead of stepping in flat plateaus.
+- Removed unused runtime components and trimmed default buffers, shrinking the standalone executable from ~`650 KB` to ~`522 KB` with lower CPU and memory usage.
 
 ## [1.1.0] - 2026-12-14
 
-### Performance & Telemetry Improvements
-- **All-Subsystem Rapid-Refresh (`F5`) Anti-Quantization**: Extended the `>=350 ms` rolling-window stabilization architecture from CPU to **every** hardware & per-process telemetry pipeline:
-  - **System Disk & Network Rates**: Replaced single-frame differentials in `NtEngine` with 24-slot zero-allocation rolling baseline rings (`>=350 ms` integration window), eliminating `0 -> spike -> 0` sawtooth artifacts during rapid `F5` refresh while preserving instant startup Wave 1 readouts.
-  - **Per-Process CPU% & Disk I/O**: Replaced the old `proc_dt_sec > 0.05` threshold (which dropped per-PID CPU% and Disk I/O to `0` when holding `F5`) with a 4-slot staggered zero-allocation anchor ring (`200 ms` commit cadence, `>=350 ms` reference baseline), keeping per-process CPU% and Disk I/O live, smooth, and zero-allocation at 30 Hz.
-  - **PDH Disk Active Time / Avg Response Time / GPU Engines / Per-PID GPU% / NPU**: Enforced a `>=350 ms` PDH collection interval after initial priming so holding `F5` never crushes WDDM/PhysicalDisk PDH counters into `0% / 100%` stepping or wastes CPU inside `pdh.dll`, while keeping all Performance charts advancing smoothly in lockstep.
-  - **Per-PID TCPv4+v6 Network (`EStats`)**: Fixed `<50 ms` zero-dropout under rapid `F5` by enforcing a `>=350 ms` steady-state EStats measurement window.
-  - **Wall-Clock Throttling for Metadata & CPU Frequency**: Switched slow NIC/SSID/volume refreshes from `sequence % 15` to a 15-second wall-clock interval (and CPU frequency polling to 250 ms) so holding `F5` never repeatedly loads `wlanapi.dll` or stalls on volume enumeration.
-- **Expanded Automated Test Coverage**: Added 5 rapid 30 Hz `F5` multi-subsystem regression tests (54 core unit tests total, verifying zero steady-state heap allocations, non-zero per-PID CPU retention, finite clamped Disk/GPU/NPU curves, and zero `wlanapi.dll` leaks).
+[中文](#cn-v1.1.0) | [English](#en-v1.1.0)
 
-### Release Automation
-- **Automated Version-Synced Release Pipeline**: Upgraded `.github/workflows/ci-release.yml` with PE `VS_VERSION_INFO` tag consistency checks, automatic per-version `CHANGELOG.md` release notes extraction (`scripts/extract_release_notes.py`) with inline SHA-256 checksums, and a local release helper (`scripts/release.ps1`).
+<h3 id="cn-v1.1.0">体验优化</h3>
+
+- 将高频刷新平滑采样扩展到磁盘、网络、GPU、NPU 以及单进程 CPU、磁盘和网络，减少按住 `F5` 时的锯齿波动和归零现象。
+- 网卡、Wi-Fi 名称、磁盘分区和 CPU 主频等低频信息改为按固定时间间隔刷新，避免高频刷新带来额外卡顿。
+
+### 其他变更
+
+- 补充高频刷新相关单元测试，并完善版本发布自动校验和更新日志提取流程。
+
+<h3 id="en-v1.1.0">Improvements</h3>
+
+- Extended smooth high-frequency refresh sampling to disk, network, GPU, NPU, and per-process CPU, disk, and network stats to prevent sawtooth spikes and zero dropouts when holding `F5`.
+- Throttled slow metadata refreshes such as NICs, Wi-Fi names, volumes, and CPU frequency to fixed time intervals to avoid stalls during rapid refreshes.
+
+### Other Changes
+
+- Added unit tests for rapid-refresh behavior and automated version checks and release-note extraction in the release workflow.
 
 ## [1.0.0] - 2026-12-13
 
-### Highlights
-- **Pure Native Win32 GDI + Windows NT Kernel Architecture**: Zero Direct2D, DirectWrite, DXGI, GDI+, WebView2, .NET, or external runtime DLL dependencies; standalone single-file portable executable (~500 KB) importing only 8 built-in OS DLLs.
-- **Full Windows 11 Task Manager Parity**:
-  - **Processes**: Native 16×16 app icons & localized MUI friendly names (`Desktop Window Manager` / `桌面窗口管理器`, `Windows Explorer` / `Windows 资源管理器`, etc.), collapsible multi-process & child-task groups in both Grouped and Flat modes, enlarged vector chevrons, per-PID CPU / Private Working Set / Disk I/O / TCPv4+v6 Network / PDH GPU%, independent left-column resizing, drag-and-drop column reordering, customizable columns, Values vs. Percentages display, Efficiency Mode (EcoQoS), Explorer Restart, Set Affinity, and Suspend/Resume.
-  - **Performance**: 3-line hardware cards for CPU, Memory (SMBIOS Type 17), Disk (Primary Active Time % + Secondary Read/Write Rate), Network (Wi-Fi SSID / Ethernet), GPU 0 (2×2 selectable PDH engine quads + VRAM), and NPU 0; Dual Summary Views (Overview & Single-Hardware Graph); interactive mouse-hover crosshair and live coordinate tooltips on every chart; 24-slot rolling CPU baseline eliminating 15.6 ms timer quantization under rapid F5 refresh.
-  - **App History, Startup Apps, Users, Details & Services**: Sortable columns across every table; Windows 11 style expandable Users tree matching Processes layout; native 16×16 icons & friendly names throughout.
-  - **Settings**: 6-section Fluent 2 layout with toggle switches, official IFEO one-click Windows Task Manager replacement (with clean instant restore), 4-language live switching (`zh-CN` / `zh-TW` / `en-US` / `ja-JP`, auto-following Windows UI language), 5 Fluent & Catppuccin themes, customizable default start page, customizable keyboard shortcuts, smooth zero-idle-RAM nonlinear animations, and Administrator privilege management.
-- **Ultra-Fast Startup & Low Footprint**:
-  - Parallel 3-wave startup sampling delivering live CPU/Memory/Disk/Network across all processes in ~100 ms and full GPU/NPU/hardware specs in ~500 ms.
-  - ~3.5–3.7 MB steady-state Private Working Set and ~0.23% idle CPU (~25× lower than built-in Windows 11 Task Manager).
-  - Universal `x86-64` baseline with runtime AVX2 dispatch and lazy Win10+ DPI/DWM API loading for broad Windows 7 / 8 / 10 / 11 compatibility.
+[中文](#cn-v1.0.0) | [English](#en-v1.0.0)
+
+<h3 id="cn-v1.0.0">新增功能</h3>
+
+- 首次发布 HyperTask，基于原生 Win32 编写的单文件任务管理器（约 `500 KB`），无需安装 .NET 或 WebView2 等额外运行库。
+- 进程页支持应用图标、本地化名称、可折叠进程组、CPU / 内存 / 磁盘 / 网络 / GPU 列、自定义列顺序与显隐、调整列宽、按值或百分比显示，以及效率模式、重启资源管理器、相关性设置和挂起/恢复。
+- 性能页支持 CPU、内存、磁盘、网络、GPU 和 NPU 卡片与图表，并提供概览与单硬件摘要视图以及鼠标悬停坐标提示。
+- 应用历史记录、启动应用、用户、详细信息和服务页面均支持按列排序，界面风格与进程页保持一致。
+- 设置页支持一键替换系统任务管理器并随时恢复、多语言切换（简体中文、繁体中文、English、日本語，默认跟随系统）、5 套主题、默认起始页、自定义快捷键、页面切换动画和管理员权限管理。
+
+<h3 id="en-v1.0.0">New Features</h3>
+
+- Initial release of HyperTask, a standalone native Win32 Task Manager (~`500 KB`) with no extra runtimes such as .NET or WebView2.
+- Processes tab includes app icons, localized friendly names, collapsible groups, CPU / Memory / Disk / Network / GPU columns, customizable column order and visibility, resizing, values vs. percentages display, Efficiency Mode, Explorer restart, affinity, and suspend/resume.
+- Performance tab covers CPU, Memory, Disk, Network, GPU, and NPU cards and charts, with overview and single-hardware summary views plus hover coordinate tooltips.
+- App History, Startup Apps, Users, Details, and Services tabs support column sorting and share a consistent layout with Processes.
+- Settings includes one-click Windows Task Manager replacement and restore, 4-language switching (`zh-CN`, `zh-TW`, `en-US`, `ja-JP`, following Windows by default), 5 themes, configurable start page, custom shortcuts, page transitions, and administrator controls.
