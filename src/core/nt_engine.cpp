@@ -534,11 +534,19 @@ struct NtEngine::Impl {
             const size_t ref_idx = pick_rolling_ref(disk_io_ring_, disk_io_head_, disk_io_count_, now_t, kMinDiskWindowUs);
             const auto& ref = disk_io_ring_[ref_idx];
             const double win_sec = (now_t > ref.qpc_us) ? static_cast<double>(now_t - ref.qpc_us) / 1'000'000.0 : 0.0;
-            if (win_sec > 0.005) {
+            if (win_sec > 0.005 && win_sec < 30.0) {
                 const uint64_t dr = (cur_r >= ref.a) ? (cur_r - ref.a) : 0ULL;
                 const uint64_t dw = (cur_w >= ref.b) ? (cur_w - ref.b) : 0ULL;
                 sys.disk_read_bps = static_cast<uint64_t>(static_cast<double>(dr) / win_sec);
                 sys.disk_write_bps = static_cast<uint64_t>(static_cast<double>(dw) / win_sec);
+            } else {
+                // Backward clock or huge suspend gap: re-anchor cleanly with zero spike
+                sys.disk_read_bps = 0;
+                sys.disk_write_bps = 0;
+                disk_io_ring_[0] = PairRawSnap{now_t, cur_r, cur_w};
+                disk_io_head_ = 0;
+                disk_io_count_ = 1;
+                return;
             }
 
             disk_io_head_ = (disk_io_head_ + 1) % kIoRingCap;
@@ -564,6 +572,9 @@ struct NtEngine::Impl {
             }
         }
 
+        sys.net_total_rx_bytes = total_rx;
+        sys.net_total_tx_bytes = total_tx;
+
         const uint64_t now_t = now_us();
         if (net_count_ == 0) {
             net_ring_[0] = PairRawSnap{now_t, total_rx, total_tx};
@@ -576,11 +587,19 @@ struct NtEngine::Impl {
         const size_t ref_idx = pick_rolling_ref(net_ring_, net_head_, net_count_, now_t, kMinNetWindowUs);
         const auto& ref = net_ring_[ref_idx];
         const double win_sec = (now_t > ref.qpc_us) ? static_cast<double>(now_t - ref.qpc_us) / 1'000'000.0 : 0.0;
-        if (win_sec > 0.005) {
+        if (win_sec > 0.005 && win_sec < 30.0) {
             const uint64_t drx = (total_rx >= ref.a) ? (total_rx - ref.a) : 0ULL;
             const uint64_t dtx = (total_tx >= ref.b) ? (total_tx - ref.b) : 0ULL;
             sys.net_recv_bps = static_cast<uint64_t>(static_cast<double>(drx) / win_sec);
             sys.net_send_bps = static_cast<uint64_t>(static_cast<double>(dtx) / win_sec);
+        } else {
+            // Backward clock or huge suspend gap: re-anchor cleanly with zero spike
+            sys.net_recv_bps = 0;
+            sys.net_send_bps = 0;
+            net_ring_[0] = PairRawSnap{now_t, total_rx, total_tx};
+            net_head_ = 0;
+            net_count_ = 1;
+            return;
         }
 
         net_head_ = (net_head_ + 1) % kIoRingCap;
@@ -594,6 +613,19 @@ NtEngine::~NtEngine() = default;
 
 uint32_t NtEngine::logical_cores() const noexcept {
     return impl_->logical_cores;
+}
+
+void NtEngine::reset_baselines() noexcept {
+    impl_->cpu_ring_head_ = 0;
+    impl_->cpu_ring_count_ = 0;
+    impl_->disk_io_head_ = 0;
+    impl_->disk_io_count_ = 0;
+    impl_->net_head_ = 0;
+    impl_->net_count_ = 0;
+    impl_->pid_anchor_head_ = 0;
+    impl_->pid_anchor_count_ = 0;
+    impl_->last_sys_qpc_us = 0;
+    impl_->last_proc_qpc_us = 0;
 }
 
 void NtEngine::mark_efficiency_pid(uint32_t pid, bool enabled) noexcept {

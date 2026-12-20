@@ -189,8 +189,44 @@ static void test_hardware_and_app_history() {
     if (hw.npu.available) {
         std::cout << "[INFO] NPU 0: " << hw.npu.name << " (Ver " << hw.npu.driver_version << ")\n";
     }
-    std::cout << "[INFO] Disk 0: " << hw.disk_hw.media_type << " | " << hw.disk_hw.model << "\n";
+    std::cout << "[INFO] Disk 0: " << hw.disk_hw.media_type << " | " << hw.disk_hw.model
+              << " | IOCTL=" << (hw.disk_hw.has_ioctl_rates ? "yes" : "no")
+              << " | Active=" << hw.disk_hw.active_percent << "% Resp=" << hw.disk_hw.avg_response_ms << "ms\n";
     std::cout << "[INFO] Net: " << hw.net.type_label << " | SSID=" << hw.net.ssid << " | " << hw.net.name << "\n";
+
+    // Regression: Reset baselines + clear histories cleanly zeroes everything and produces finite samples
+    engine.reset_baselines();
+    reset_hardware_baselines();
+    clear_perf_histories(snap, hw);
+    CHECK(snap.cpu_history.empty() && hw.disk_active_history.empty() &&
+          hw.disk_read_bps_history.empty() && hw.net_rx_bps_history.empty() &&
+          hw.gpu.util_history.empty(),
+          "reset_baselines + clear_perf_histories zeroes all Performance ring buffers");
+
+    // Regression: 1:1 lockstep history invariant across minimized/background (collect_pid_gpu=false, poll_cpu_freq=false)
+    // followed by foreground ticks (collect_pid_gpu=true, poll_cpu_freq=true)
+    bool lockstep_finite = true;
+    for (int step = 0; step < 6; ++step) {
+        const bool fg = (step >= 3);
+        Sleep(40);
+        engine.sample_system_only(snap);
+        update_hardware_dynamic(hw, snap, true, false, fg, fg);
+        if (!std::isfinite(hw.disk_hw.active_percent) || hw.disk_hw.active_percent < 0.0f || hw.disk_hw.active_percent > 100.0f ||
+            !std::isfinite(hw.disk_hw.avg_response_ms) || hw.disk_hw.avg_response_ms < 0.0f ||
+            !std::isfinite(hw.gpu.util_overall) || hw.gpu.util_overall < 0.0f || hw.gpu.util_overall > 100.0f) {
+            lockstep_finite = false;
+        }
+    }
+    CHECK(lockstep_finite, "IOCTL disk & PDH GPU stay finite/clamped across background->foreground transition");
+    const size_t expected_len = snap.cpu_history.size();
+    bool lockstep_ok = (expected_len == 6) &&
+                       (hw.disk_active_history.size() == expected_len) &&
+                       (hw.disk_read_bps_history.size() == expected_len) &&
+                       (hw.disk_write_bps_history.size() == expected_len) &&
+                       (hw.net_rx_bps_history.size() == expected_len) &&
+                       (!hw.gpu.available || hw.gpu.util_history.size() == expected_len);
+    CHECK(lockstep_ok, "All Performance charts stay 1:1 lockstepped during minimized/background sampling");
+    CHECK(hw.disk_hw.has_ioctl_rates, "Direct IOCTL_DISK_PERFORMANCE supplies live PhysicalDrive0 counters");
 
     // Verify AppHistoryTracker aggregation and baseline reset
     AppHistoryTracker hist;

@@ -86,33 +86,39 @@ void operator delete[](void* p, std::size_t, std::align_val_t) noexcept {
 }
 #endif
 
-extern "C" [[noreturn]] void __cxa_pure_virtual() {
+#if defined(__GNUC__) || defined(__clang__)
+#define HT_USED __attribute__((used))
+#else
+#define HT_USED
+#endif
+
+extern "C" HT_USED [[noreturn]] void __cxa_pure_virtual() {
     fatal_oom_or_contract();
 }
 
-extern "C" [[noreturn]] void __cxa_deleted_virtual() {
+extern "C" HT_USED [[noreturn]] void __cxa_deleted_virtual() {
     fatal_oom_or_contract();
 }
 
 #if defined(__GLIBCXX__)
 namespace __gnu_cxx {
-[[noreturn]] void __verbose_terminate_handler() {
+HT_USED [[noreturn]] void __verbose_terminate_handler() {
     fatal_oom_or_contract();
 }
 } // namespace __gnu_cxx
 
 namespace std {
-[[noreturn]] void __throw_bad_alloc() { fatal_oom_or_contract(); }
-[[noreturn]] void __throw_bad_array_new_length() { fatal_oom_or_contract(); }
-[[noreturn]] void __throw_length_error(const char*) { fatal_oom_or_contract(); }
-[[noreturn]] void __throw_logic_error(const char*) { fatal_oom_or_contract(); }
-[[noreturn]] void __throw_domain_error(const char*) { fatal_oom_or_contract(); }
-[[noreturn]] void __throw_invalid_argument(const char*) { fatal_oom_or_contract(); }
-[[noreturn]] void __throw_out_of_range(const char*) { fatal_oom_or_contract(); }
-[[noreturn]] void __throw_out_of_range_fmt(const char*, ...) { fatal_oom_or_contract(); }
-[[noreturn]] void __throw_runtime_error(const char*) { fatal_oom_or_contract(); }
-[[noreturn]] void __throw_overflow_error(const char*) { fatal_oom_or_contract(); }
-[[noreturn]] void __throw_underflow_error(const char*) { fatal_oom_or_contract(); }
-[[noreturn]] void __throw_bad_function_call() { fatal_oom_or_contract(); }
+HT_USED [[noreturn]] void __throw_bad_alloc() { fatal_oom_or_contract(); }
+HT_USED [[noreturn]] void __throw_bad_array_new_length() { fatal_oom_or_contract(); }
+HT_USED [[noreturn]] void __throw_length_error(const char*) { fatal_oom_or_contract(); }
+HT_USED [[noreturn]] void __throw_logic_error(const char*) { fatal_oom_or_contract(); }
+HT_USED [[noreturn]] void __throw_domain_error(const char*) { fatal_oom_or_contract(); }
+HT_USED [[noreturn]] void __throw_invalid_argument(const char*) { fatal_oom_or_contract(); }
+HT_USED [[noreturn]] void __throw_out_of_range(const char*) { fatal_oom_or_contract(); }
+HT_USED [[noreturn]] void __throw_out_of_range_fmt(const char*, ...) { fatal_oom_or_contract(); }
+HT_USED [[noreturn]] void __throw_runtime_error(const char*) { fatal_oom_or_contract(); }
+HT_USED [[noreturn]] void __throw_overflow_error(const char*) { fatal_oom_or_contract(); }
+HT_USED [[noreturn]] void __throw_underflow_error(const char*) { fatal_oom_or_contract(); }
+HT_USED [[noreturn]] void __throw_bad_function_call() { fatal_oom_or_contract(); }
 } // namespace std
 #endif

@@ -326,6 +326,7 @@ private:
     std::atomic<bool> paused_{false};
     std::atomic<uint32_t> refresh_ms_{1000};
     std::atomic<bool> window_minimized_{false};
+    std::atomic<bool> resume_reset_requested_{false};
     std::atomic<uint8_t> active_page_atomic_{0};
     std::atomic<uint8_t> summary_mode_atomic_{0};
     std::atomic<bool> gpu_col_visible_atomic_{true};

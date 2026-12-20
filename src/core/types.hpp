@@ -127,11 +127,13 @@ struct SystemTelemetry {
     uint32_t handle_count = 0;
     uint64_t uptime_seconds = 0;
 
-    // Aggregate Disk/IO & Network rates (bytes/sec)
+    // Aggregate Disk/IO & Network rates (bytes/sec) and cumulative NIC octets
     uint64_t disk_read_bps = 0;
     uint64_t disk_write_bps = 0;
     uint64_t net_recv_bps = 0;
     uint64_t net_send_bps = 0;
+    uint64_t net_total_rx_bytes = 0;
+    uint64_t net_total_tx_bytes = 0;
 
     // Self-instrumentation
     uint64_t self_working_set_bytes = 0;

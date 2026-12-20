@@ -55,8 +55,11 @@ struct DiskVolumeInfo {
 struct DiskHardwareInfo {
     std::string model;      // e.g. "UMIS RPJYJ1T24RL0541"
     std::string media_type; // e.g. "SSD (NVMe)" or "HDD"
-    float active_percent = 0.0f;    // Live PhysicalDisk(_Total)\% Disk Time (0..100%)
-    float avg_response_ms = 0.0f;   // Live Avg. Disk sec/Transfer (ms)
+    float active_percent = 0.0f;    // Live PhysicalDrive0 Active Time (0..100%)
+    float avg_response_ms = 0.0f;   // Live Avg. sec/Transfer (ms)
+    uint64_t read_bps = 0;          // Live exact physical disk read bytes/sec (IOCTL_DISK_PERFORMANCE)
+    uint64_t write_bps = 0;         // Live exact physical disk write bytes/sec (IOCTL_DISK_PERFORMANCE)
+    bool has_ioctl_rates = false;   // True when DiskPerfMonitor supplied exact hardware counters
 };
 
 struct NetAdapterInfo {
@@ -219,8 +222,15 @@ void init_hardware_specs(HardwareSpecs& specs);
 void prime_pdh_gpu_baseline();
 void prime_tcp_net_baseline();
 
-// Synchronously updates dynamic hardware metrics (CPU MHz, PDH GPU engines + per-PID GPU + VRAM, NPU, per-PID TCP net).
-void update_hardware_dynamic(HardwareSpecs& specs, const SystemSnapshot& snap, bool poll_pdh_and_freq, bool poll_proc_net = false);
+// Synchronously updates dynamic hardware metrics (IOCTL disk perf, CPU MHz, PDH GPU engines + VRAM, NPU, per-PID GPU/TCP net).
+void update_hardware_dynamic(HardwareSpecs& specs,
+                             const SystemSnapshot& snap,
+                             bool poll_pdh_and_freq = true,
+                             bool poll_proc_net = false,
+                             bool collect_pid_gpu = true,
+                             bool poll_cpu_freq = true);
+void reset_hardware_baselines() noexcept;
+void clear_perf_histories(SystemSnapshot& snap, HardwareSpecs& specs) noexcept;
 void apply_gpu_pid_util(SystemSnapshot& snap, const HardwareSpecs& specs) noexcept;
 void apply_net_pid_bps(SystemSnapshot& snap, const HardwareSpecs& specs) noexcept;
 

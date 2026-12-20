@@ -1654,7 +1654,12 @@ void Renderer::draw_area_chart(
             draw_text(y_max_label, RectF{rect.left, rect.top, rect.right, plot.top - 1.0f},
                       t.text_muted, FontStyle::MonoSmall, TextAlign::Right, true);
         }
-        draw_text(L"60s", RectF{rect.left, plot.bottom + 1.0f, rect.left + 80.0f, rect.bottom},
+        const int span_sec = hover
+            ? std::max(1, static_cast<int>(std::lround(static_cast<double>(cmd.visible_intervals) * std::max(0.1f, hover->tick_sec))))
+            : 60;
+        wchar_t span_lbl[24]{};
+        ht::win::fmt_w(span_lbl, 24, L"%ds", span_sec);
+        draw_text(span_lbl, RectF{rect.left, plot.bottom + 1.0f, rect.left + 80.0f, rect.bottom},
                   t.text_muted, FontStyle::MonoSmall, TextAlign::Left, true);
         draw_text(L"0", RectF{rect.right - 40.0f, plot.bottom + 1.0f, rect.right, rect.bottom},
                   t.text_muted, FontStyle::MonoSmall, TextAlign::Right, true);

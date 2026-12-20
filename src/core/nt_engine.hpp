@@ -29,6 +29,9 @@ public:
     // Minimal system-only tick when window is minimized or only Performance hardware stats are needed.
     bool sample_system_only(SystemSnapshot& out) noexcept;
 
+    // Resets rolling telemetry baselines (e.g. after sleep/hibernation or long suspend gaps).
+    void reset_baselines() noexcept;
+
     // Tracks/untracks EcoQoS Efficiency Mode PIDs so status column reflects real EcoQoS immediately.
     void mark_efficiency_pid(uint32_t pid, bool enabled) noexcept;
 

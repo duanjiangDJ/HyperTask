@@ -282,10 +282,14 @@ void copy_text_to_clipboard(HWND hwnd, const std::string& text) {
 
 void sync_hw_dynamic_fields(core::HardwareSpecs& dst, const core::HardwareSpecs& src) {
     dst.cpu.current_mhz = src.cpu.current_mhz;
+    dst.net.name = src.net.name;
+    dst.net.type_label = src.net.type_label;
+    dst.net.ssid = src.net.ssid;
+    dst.net.ipv4 = src.net.ipv4;
     dst.net.link_speed_bps = src.net.link_speed_bps;
     dst.net.total_rx_bytes = src.net.total_rx_bytes;
     dst.net.total_tx_bytes = src.net.total_tx_bytes;
-    if (!src.net.ssid.empty()) dst.net.ssid = src.net.ssid;
+    dst.volumes = src.volumes;
 
     dst.gpu.dedicated_used_bytes = src.gpu.dedicated_used_bytes;
     dst.gpu.shared_used_bytes = src.gpu.shared_used_bytes;
@@ -301,7 +305,14 @@ void sync_hw_dynamic_fields(core::HardwareSpecs& dst, const core::HardwareSpecs&
     dst.gpu.eng_decode_history = src.gpu.eng_decode_history;
     dst.gpu.eng_proc_history = src.gpu.eng_proc_history;
     dst.gpu.mem_history = src.gpu.mem_history;
-    dst.gpu.engines = src.gpu.engines;
+    if (dst.gpu.engines.size() == src.gpu.engines.size()) {
+        for (size_t i = 0; i < src.gpu.engines.size(); ++i) {
+            dst.gpu.engines[i].util_percent = src.gpu.engines[i].util_percent;
+            dst.gpu.engines[i].history = src.gpu.engines[i].history;
+        }
+    } else {
+        dst.gpu.engines = src.gpu.engines;
+    }
     dst.gpu_pid_util = src.gpu_pid_util;
     dst.net_pid_bps = src.net_pid_bps;
 
@@ -312,6 +323,9 @@ void sync_hw_dynamic_fields(core::HardwareSpecs& dst, const core::HardwareSpecs&
 
     dst.disk_hw.active_percent = src.disk_hw.active_percent;
     dst.disk_hw.avg_response_ms = src.disk_hw.avg_response_ms;
+    dst.disk_hw.read_bps = src.disk_hw.read_bps;
+    dst.disk_hw.write_bps = src.disk_hw.write_bps;
+    dst.disk_hw.has_ioctl_rates = src.disk_hw.has_ioctl_rates;
     dst.disk_active_history = src.disk_active_history;
     dst.disk_read_bps_history = src.disk_read_bps_history;
     dst.disk_write_bps_history = src.disk_write_bps_history;
@@ -891,7 +905,11 @@ LRESULT AppWindow::handle_message(UINT msg, WPARAM wp, LPARAM lp) {
                 core::NtEngine::trim_self_working_set();
                 return 0;
             }
-            window_minimized_.store(false, std::memory_order_relaxed);
+            const bool was_minimized = window_minimized_.exchange(false, std::memory_order_relaxed);
+            if (was_minimized) {
+                last_sample_qpc_ = 0;
+                trigger_immediate_sample();
+            }
             update_smooth_graph_pacer();
             const uint32_t w = LOWORD(lp);
             const uint32_t h = HIWORD(lp);
@@ -1050,6 +1068,14 @@ LRESULT AppWindow::handle_message(UINT msg, WPARAM wp, LPARAM lp) {
             on_char(static_cast<wchar_t>(wp));
             return 0;
 
+        case WM_POWERBROADCAST:
+            if (wp == PBT_APMRESUMEAUTOMATIC || wp == PBT_APMRESUMESUSPEND) {
+                resume_reset_requested_.store(true, std::memory_order_release);
+                last_sample_qpc_ = 0;
+                trigger_immediate_sample();
+            }
+            return TRUE;
+
         case WM_COMMAND:
             on_command(LOWORD(wp));
             return 0;
@@ -1116,6 +1142,7 @@ void AppWindow::remove_tray_icon() {
 
 void AppWindow::restore_from_tray() {
     window_minimized_.store(false, std::memory_order_relaxed);
+    last_sample_qpc_ = 0;
     ShowWindow(hwnd_, SW_RESTORE);
     SetForegroundWindow(hwnd_);
     trigger_immediate_sample();
@@ -1303,13 +1330,15 @@ void AppWindow::run_sampler_loop() {
         CloseHandle(pdh_prime_thread);
     }
 
-    uint32_t proc_gpu_div = 0;
+    LARGE_INTEGER last_loop_qpc{};
+    QueryPerformanceCounter(&last_loop_qpc);
     bool first_steady_tick = true;
     while (sampler_running_.load(std::memory_order_relaxed)) {
         const bool minimized = window_minimized_.load(std::memory_order_relaxed);
-        DWORD target_ms = minimized ? 2000u : refresh_ms_.load(std::memory_order_relaxed);
+        // Keep exact user refresh cadence even while minimized so Performance X-axis stays 1:1 true to time!
+        DWORD target_ms = refresh_ms_.load(std::memory_order_relaxed);
         if (first_steady_tick && !minimized) {
-            // One quick 250 ms convergence tick right after startup, then normal 1000 ms low-CPU cadence!
+            // One quick 250 ms convergence tick right after startup, then normal low-CPU cadence
             target_ms = std::min<DWORD>(target_ms, 250u);
             first_steady_tick = false;
         }
@@ -1319,7 +1348,29 @@ void AppWindow::run_sampler_loop() {
             Sleep(target_ms);
         }
         if (!sampler_running_.load(std::memory_order_relaxed)) break;
+
+        LARGE_INTEGER cur_loop_qpc{};
+        QueryPerformanceCounter(&cur_loop_qpc);
+        const double elapsed_sec = (cur_loop_qpc.QuadPart > last_loop_qpc.QuadPart)
+                                       ? (static_cast<double>(cur_loop_qpc.QuadPart - last_loop_qpc.QuadPart) / (anim_qpc_freq_ms_ * 1000.0))
+                                       : 0.0;
+        last_loop_qpc = cur_loop_qpc;
+
         if (paused_.load(std::memory_order_relaxed)) continue;
+
+        // Recover cleanly from sleep/hibernation or huge scheduling stalls (zero stale plateau or spike!)
+        const double max_gap_sec = std::max(6.0, (static_cast<double>(target_ms) / 1000.0) * 4.5);
+        if (resume_reset_requested_.exchange(false, std::memory_order_acq_rel) || elapsed_sec > max_gap_sec) {
+            engine_.reset_baselines();
+            core::reset_hardware_baselines();
+            core::clear_perf_histories(local_snap, local_hw);
+            engine_.sample_system_only(local_snap);
+            core::update_hardware_dynamic(local_hw, local_snap, true, false, false, false);
+            if (wake_event_) WaitForSingleObject(wake_event_, 120);
+            else Sleep(120);
+            QueryPerformanceCounter(&last_loop_qpc);
+            if (!sampler_running_.load(std::memory_order_relaxed)) break;
+        }
 
         const auto active_p = static_cast<NavPage>(active_page_atomic_.load(std::memory_order_relaxed));
         const bool in_summary = (summary_mode_atomic_.load(std::memory_order_relaxed) != 0);
@@ -1327,16 +1378,13 @@ void AppWindow::run_sampler_loop() {
         const bool need_proc_list = !minimized && !on_perf &&
                                     (active_p == NavPage::Processes || active_p == NavPage::Details ||
                                      active_p == NavPage::AppHistory || active_p == NavPage::Users);
-        // Throttle heavy PDH GPU wildcard query to every 3 ticks on Processes tab (cuts PDH CPU ~67%!), full rate on Performance!
-        bool need_pdh = false;
-        if (!minimized) {
-            if (on_perf) {
-                need_pdh = true;
-            } else if (active_p == NavPage::Processes && gpu_col_visible_atomic_.load(std::memory_order_relaxed)) {
-                need_pdh = ((proc_gpu_div++ % 3u) == 0u);
-            }
-        }
-        const bool need_proc_net = !minimized && need_proc_list && (active_p == NavPage::Processes && net_col_visible_atomic_.load(std::memory_order_relaxed));
+        // Always keep Disk Active, GPU (overall + engines + VRAM), and NPU 1:1 lockstepped with CPU/Mem/Net!
+        // Skip expensive per-PID GPU aggregation when minimized or on tabs without the GPU column.
+        const bool collect_pid_gpu = !minimized && active_p == NavPage::Processes &&
+                                     gpu_col_visible_atomic_.load(std::memory_order_relaxed);
+        const bool poll_cpu_freq = !minimized && on_perf;
+        const bool need_proc_net = !minimized && need_proc_list &&
+                                   (active_p == NavPage::Processes && net_col_visible_atomic_.load(std::memory_order_relaxed));
 
         bool ok = false;
         if (!need_proc_list) {
@@ -1346,7 +1394,7 @@ void AppWindow::run_sampler_loop() {
         }
 
         if (ok) {
-            core::update_hardware_dynamic(local_hw, local_snap, need_pdh, need_proc_net);
+            core::update_hardware_dynamic(local_hw, local_snap, true, need_proc_net, collect_pid_gpu, poll_cpu_freq);
             if (need_proc_list) {
                 core::apply_gpu_pid_util(local_snap, local_hw);
                 core::apply_net_pid_bps(local_snap, local_hw);
@@ -2751,6 +2799,8 @@ void AppWindow::on_left_down(float x, float y, bool double_click) {
                 } else {
                     paused_.store(false);
                     refresh_ms_.store(static_cast<uint32_t>(it->param));
+                    last_sample_qpc_ = 0;
+                    trigger_immediate_sample();
                     show_toast("更新间隔已设为 " + std::to_string(it->param) + " ms");
                 }
                 return;
@@ -4175,8 +4225,10 @@ void AppWindow::draw_perf_left_cards(const theme::SemanticTheme& t, RectF left_p
     draw_res_card(PerfResource::Memory, L(i18n::S::PerfMemory), m2, m3, snapshot_.mem_history, 100.0f, t.mem_color);
 
     char rb[24], wb[24];
-    core::ProcessModel::format_rate(snapshot_.sys.disk_read_bps, rb, sizeof(rb));
-    core::ProcessModel::format_rate(snapshot_.sys.disk_write_bps, wb, sizeof(wb));
+    const uint64_t disk_r = hw_specs_.disk_hw.has_ioctl_rates ? hw_specs_.disk_hw.read_bps : snapshot_.sys.disk_read_bps;
+    const uint64_t disk_w = hw_specs_.disk_hw.has_ioctl_rates ? hw_specs_.disk_hw.write_bps : snapshot_.sys.disk_write_bps;
+    core::ProcessModel::format_rate(disk_r, rb, sizeof(rb));
+    core::ProcessModel::format_rate(disk_w, wb, sizeof(wb));
     ht::win::fmt_a(m3, sizeof(m3), "%.0f%%  %s/%s", hw_specs_.disk_hw.active_percent, rb, wb);
     draw_res_card(PerfResource::Disk, L(i18n::S::PerfDisk0),
                   hw_specs_.disk_hw.media_type.empty() ? "SSD" : hw_specs_.disk_hw.media_type.c_str(),
@@ -4425,8 +4477,10 @@ void AppWindow::draw_perf_disk(const theme::SemanticTheme& t, RectF pane, bool c
     renderer_.draw_text(L(i18n::S::PerfDisk0), make_rect(pane.left, pane.top, pane.left + 132.0f, pane.top + 26.0f),
                         t.text_primary, compact_graph_only ? FontStyle::Heading : FontStyle::Title);
     char rb[32], wb[32], actb[32], respb[32];
-    core::ProcessModel::format_rate(snapshot_.sys.disk_read_bps, rb, sizeof(rb));
-    core::ProcessModel::format_rate(snapshot_.sys.disk_write_bps, wb, sizeof(wb));
+    const uint64_t disk_r = hw_specs_.disk_hw.has_ioctl_rates ? hw_specs_.disk_hw.read_bps : snapshot_.sys.disk_read_bps;
+    const uint64_t disk_w = hw_specs_.disk_hw.has_ioctl_rates ? hw_specs_.disk_hw.write_bps : snapshot_.sys.disk_write_bps;
+    core::ProcessModel::format_rate(disk_r, rb, sizeof(rb));
+    core::ProcessModel::format_rate(disk_w, wb, sizeof(wb));
     ht::win::fmt_a(actb, sizeof(actb), "%.0f%%", hw_specs_.disk_hw.active_percent);
     ht::win::fmt_a(respb, sizeof(respb), "%.1f ms", hw_specs_.disk_hw.avg_response_ms);
 

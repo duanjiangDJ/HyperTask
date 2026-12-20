@@ -384,10 +384,196 @@ void query_gpu_and_npu_registry(GpuInfo& gpu, NpuInfo& npu, uint64_t total_ram_b
     }
 }
 
-// Lightweight native PDH GPU, NPU & PhysicalDisk Telemetry (exact same Windows 11 counters as Taskmgr.exe, ZERO dxgi.dll!)
-// Uses PdhGetRawCounterValue / PdhGetRawCounterArrayW + 24-slot rolling raw baseline ring (>=350ms sliding window)
-// so Disk Active Time, Disk Response Time, GPU Engines, Per-PID GPU%, and NPU update smoothly on EVERY 30Hz F5 tick
-// with ZERO stair-step plateaus and ZERO 0%/100% quantization!
+// Direct 10us kernel PhysicalDrive0 monitor via IOCTL_DISK_PERFORMANCE (0x00070020).
+// Works for BOTH standard non-admin and admin users on Win7 SP1 - Win11 with zero PDH overhead!
+struct DiskPerfMonitor {
+    struct alignas(8) HT_DISK_PERFORMANCE {
+        LARGE_INTEGER BytesRead;
+        LARGE_INTEGER BytesWritten;
+        LARGE_INTEGER ReadTime;
+        LARGE_INTEGER WriteTime;
+        LARGE_INTEGER IdleTime;
+        DWORD ReadCount;
+        DWORD WriteCount;
+        DWORD QueueDepth;
+        DWORD SplitCount;
+        LARGE_INTEGER QueryTime;
+        DWORD StorageDeviceNumber;
+        WCHAR StorageManagerName[8];
+    };
+    static_assert(sizeof(HT_DISK_PERFORMANCE) >= 88, "HT_DISK_PERFORMANCE must match Win32 DISK_PERFORMANCE");
+
+    static constexpr DWORD kIoctlDiskPerformance = 0x00070020u;
+    static constexpr size_t kDiskRingCap = 24;
+    static constexpr uint64_t kMinDiskWindowUs = 350'000ULL;
+    static constexpr uint64_t kMaxGapUs = 30'000'000ULL;
+
+    struct Slot {
+        uint64_t qpc_us = 0;
+        HT_DISK_PERFORMANCE perf{};
+    };
+
+    HANDLE handle_ = INVALID_HANDLE_VALUE;
+    bool open_tried_ = false;
+    bool available_ = false;
+    double qpc_freq_us_ = 1.0;
+    std::array<Slot, kDiskRingCap> ring_{};
+    size_t head_ = 0;
+    size_t count_ = 0;
+
+    ~DiskPerfMonitor() {
+        if (handle_ != INVALID_HANDLE_VALUE) {
+            CloseHandle(handle_);
+            handle_ = INVALID_HANDLE_VALUE;
+        }
+    }
+
+    uint64_t now_us() const noexcept {
+        LARGE_INTEGER now{};
+        QueryPerformanceCounter(&now);
+        return static_cast<uint64_t>(static_cast<double>(now.QuadPart) / qpc_freq_us_);
+    }
+
+    void ensure_open() noexcept {
+        if (open_tried_) return;
+        open_tried_ = true;
+        LARGE_INTEGER f{};
+        QueryPerformanceFrequency(&f);
+        qpc_freq_us_ = f.QuadPart > 0 ? (static_cast<double>(f.QuadPart) / 1'000'000.0) : 1.0;
+
+        handle_ = CreateFileW(L"\\\\.\\PhysicalDrive0", 0,
+                              FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                              OPEN_EXISTING, 0, nullptr);
+        if (handle_ == INVALID_HANDLE_VALUE) {
+            available_ = false;
+            return;
+        }
+        BYTE buf[128]{};
+        DWORD ret = 0;
+        if (DeviceIoControl(handle_, kIoctlDiskPerformance, nullptr, 0, buf, sizeof(buf), &ret, nullptr) &&
+            ret >= 56) {
+            available_ = true;
+            Slot& s = ring_[0];
+            s.qpc_us = now_us();
+            std::memcpy(&s.perf, buf, std::min<size_t>(ret, sizeof(HT_DISK_PERFORMANCE)));
+            head_ = 0;
+            count_ = 1;
+        } else {
+            CloseHandle(handle_);
+            handle_ = INVALID_HANDLE_VALUE;
+            available_ = false;
+        }
+    }
+
+    bool available() noexcept {
+        ensure_open();
+        return available_;
+    }
+
+    void reset_baselines() noexcept {
+        head_ = 0;
+        count_ = 0;
+    }
+
+    bool poll(DiskHardwareInfo& disk_hw) noexcept {
+        ensure_open();
+        if (!available_ || handle_ == INVALID_HANDLE_VALUE) {
+            disk_hw.has_ioctl_rates = false;
+            return false;
+        }
+
+        BYTE buf[128]{};
+        DWORD ret = 0;
+        if (!DeviceIoControl(handle_, kIoctlDiskPerformance, nullptr, 0, buf, sizeof(buf), &ret, nullptr) ||
+            ret < 56) {
+            disk_hw.has_ioctl_rates = false;
+            return false;
+        }
+
+        HT_DISK_PERFORMANCE cur{};
+        std::memcpy(&cur, buf, std::min<size_t>(ret, sizeof(HT_DISK_PERFORMANCE)));
+        const uint64_t now_t = now_us();
+
+        if (count_ == 0) {
+            ring_[0] = Slot{now_t, cur};
+            head_ = 0;
+            count_ = 1;
+            disk_hw.has_ioctl_rates = true;
+            return true;
+        }
+
+        // Guard against clock rewind or huge suspend/hibernation gap
+        const uint64_t last_t = ring_[head_].qpc_us;
+        if (now_t < last_t || (now_t - last_t) > kMaxGapUs) {
+            ring_[0] = Slot{now_t, cur};
+            head_ = 0;
+            count_ = 1;
+            disk_hw.active_percent = 0.0f;
+            disk_hw.avg_response_ms = 0.0f;
+            disk_hw.read_bps = 0;
+            disk_hw.write_bps = 0;
+            disk_hw.has_ioctl_rates = true;
+            return true;
+        }
+
+        size_t ref_idx = (head_ + kDiskRingCap - (count_ - 1)) % kDiskRingCap;
+        for (size_t back = 0; back < count_; ++back) {
+            const size_t idx = (head_ + kDiskRingCap - back) % kDiskRingCap;
+            if (now_t >= ring_[idx].qpc_us && (now_t - ring_[idx].qpc_us) >= kMinDiskWindowUs) {
+                ref_idx = idx;
+                break;
+            }
+        }
+        const auto& ref = ring_[ref_idx];
+        const int64_t d_query = cur.QueryTime.QuadPart - ref.perf.QueryTime.QuadPart;
+        const int64_t d_idle = cur.IdleTime.QuadPart - ref.perf.IdleTime.QuadPart;
+        const double qpc_sec = (now_t > ref.qpc_us) ? (static_cast<double>(now_t - ref.qpc_us) / 1'000'000.0) : 0.0;
+
+        if (d_query > 0) {
+            const double idle_ratio = (d_idle >= 0) ? (static_cast<double>(d_idle) / static_cast<double>(d_query)) : 0.0;
+            disk_hw.active_percent = static_cast<float>(std::clamp((1.0 - idle_ratio) * 100.0, 0.0, 100.0));
+        }
+
+        const uint64_t d_read_cnt = static_cast<uint64_t>(cur.ReadCount - ref.perf.ReadCount);
+        const uint64_t d_write_cnt = static_cast<uint64_t>(cur.WriteCount - ref.perf.WriteCount);
+        const uint64_t d_ops = d_read_cnt + d_write_cnt;
+        if (d_ops > 0) {
+            const int64_t d_rt = (cur.ReadTime.QuadPart >= ref.perf.ReadTime.QuadPart)
+                                     ? (cur.ReadTime.QuadPart - ref.perf.ReadTime.QuadPart) : 0;
+            const int64_t d_wt = (cur.WriteTime.QuadPart >= ref.perf.WriteTime.QuadPart)
+                                     ? (cur.WriteTime.QuadPart - ref.perf.WriteTime.QuadPart) : 0;
+            const double avg_ms = (static_cast<double>(d_rt + d_wt) / 10000.0) / static_cast<double>(d_ops);
+            disk_hw.avg_response_ms = static_cast<float>(std::clamp(avg_ms, 0.0, 9999.0));
+        } else {
+            disk_hw.avg_response_ms = 0.0f;
+        }
+
+        const double dt_sec = (d_query > 0) ? (static_cast<double>(d_query) / 10'000'000.0) : qpc_sec;
+        if (dt_sec > 0.005 && dt_sec < 30.0) {
+            const uint64_t dr = (cur.BytesRead.QuadPart >= ref.perf.BytesRead.QuadPart)
+                                    ? static_cast<uint64_t>(cur.BytesRead.QuadPart - ref.perf.BytesRead.QuadPart) : 0ULL;
+            const uint64_t dw = (cur.BytesWritten.QuadPart >= ref.perf.BytesWritten.QuadPart)
+                                    ? static_cast<uint64_t>(cur.BytesWritten.QuadPart - ref.perf.BytesWritten.QuadPart) : 0ULL;
+            disk_hw.read_bps = static_cast<uint64_t>(static_cast<double>(dr) / dt_sec);
+            disk_hw.write_bps = static_cast<uint64_t>(static_cast<double>(dw) / dt_sec);
+        } else {
+            disk_hw.read_bps = 0;
+            disk_hw.write_bps = 0;
+        }
+
+        disk_hw.has_ioctl_rates = true;
+
+        head_ = (head_ + 1) % kDiskRingCap;
+        ring_[head_] = Slot{now_t, cur};
+        if (count_ < kDiskRingCap) ++count_;
+        return true;
+    }
+};
+
+DiskPerfMonitor g_disk_perf;
+
+// Lightweight native PDH GPU, NPU & fallback PhysicalDisk Telemetry (exact same Windows 11 counters as Taskmgr.exe, ZERO dxgi.dll!)
+// Uses zero-alloc stack/reusable-scratch parsing over a 24-slot rolling raw baseline ring (>=350ms sliding window).
 struct PdhGpuNpuMonitor {
     using FnOpenQueryW = PDH_STATUS(WINAPI*)(LPCWSTR, DWORD_PTR, PDH_HQUERY*);
     using FnAddCounterW = PDH_STATUS(WINAPI*)(PDH_HQUERY, LPCWSTR, DWORD_PTR, PDH_HCOUNTER*);
@@ -402,6 +588,23 @@ struct PdhGpuNpuMonitor {
         uint64_t hash = 0;
         int64_t first = 0;
         int64_t second = 0;
+    };
+
+    struct LuidMem {
+        uint64_t luid = 0;
+        uint64_t ded = 0;
+        uint64_t shr = 0;
+    };
+
+    struct EngAccum {
+        char key[32]{};
+        double sum = 0.0;
+    };
+
+    struct PidEngSample {
+        uint32_t pid = 0;
+        uint16_t eng_idx = 0;
+        double val = 0.0;
     };
 
     static constexpr size_t kPdhRingCap = 24;
@@ -429,13 +632,14 @@ struct PdhGpuNpuMonitor {
     PDH_HCOUNTER c_disk_active = nullptr;
     PDH_HCOUNTER c_disk_resp = nullptr;
     std::vector<BYTE> scratch;
+    std::vector<PidEngSample> pid_scratch_;
     std::array<PdhRawSlot, kPdhRingCap> ring_{};
     size_t ring_head_ = 0;
     size_t ring_count_ = 0;
     bool initialized = false;
     bool primed = false;
     uint64_t last_vram_qpc_us = 0;
-    std::string cached_gpu_luid;
+    uint64_t cached_gpu_luid_ = 0;
     double qpc_freq_us = 1.0;
 
     static uint64_t hash_wide(const wchar_t* s) noexcept {
@@ -452,6 +656,12 @@ struct PdhGpuNpuMonitor {
         LARGE_INTEGER now{};
         QueryPerformanceCounter(&now);
         return static_cast<uint64_t>(static_cast<double>(now.QuadPart) / qpc_freq_us);
+    }
+
+    void reset_baselines() noexcept {
+        ring_head_ = 0;
+        ring_count_ = 0;
+        last_vram_qpc_us = 0;
     }
 
     void capture_raw_slot(PdhRawSlot& dst, uint64_t ts_us, bool capture_gpu_items) {
@@ -514,8 +724,11 @@ struct PdhGpuNpuMonitor {
         p_add(query, L"\\GPU Engine(*)\\Utilization Percentage", 0, &c_engine);
         p_add(query, L"\\GPU Adapter Memory(*)\\Dedicated Usage", 0, &c_mem_ded);
         p_add(query, L"\\GPU Adapter Memory(*)\\Shared Usage", 0, &c_mem_shr);
-        p_add(query, L"\\PhysicalDisk(_Total)\\% Disk Time", 0, &c_disk_active);
-        p_add(query, L"\\PhysicalDisk(_Total)\\Avg. Disk sec/Transfer", 0, &c_disk_resp);
+        // Skip PhysicalDisk PDH counters when direct IOCTL_DISK_PERFORMANCE is available
+        if (!g_disk_perf.available()) {
+            p_add(query, L"\\PhysicalDisk(_Total)\\% Disk Time", 0, &c_disk_active);
+            p_add(query, L"\\PhysicalDisk(_Total)\\Avg. Disk sec/Transfer", 0, &c_disk_resp);
+        }
         if (p_collect(query) == ERROR_SUCCESS) {
             capture_raw_slot(ring_[0], now_us(), true);
             ring_head_ = 0;
@@ -524,14 +737,33 @@ struct PdhGpuNpuMonitor {
         }
     }
 
-    static std::string extract_luid_tag(const wchar_t* inst) {
-        if (!inst) return {};
+    static uint32_t parse_hex_u32(const wchar_t*& p) noexcept {
+        if (p[0] == L'0' && (p[1] == L'x' || p[1] == L'X')) p += 2;
+        uint32_t v = 0;
+        while (*p) {
+            wchar_t c = *p;
+            uint32_t d = 0;
+            if (c >= L'0' && c <= L'9') d = static_cast<uint32_t>(c - L'0');
+            else if (c >= L'a' && c <= L'f') d = static_cast<uint32_t>(c - L'a' + 10);
+            else if (c >= L'A' && c <= L'F') d = static_cast<uint32_t>(c - L'A' + 10);
+            else break;
+            v = (v << 4) | d;
+            ++p;
+        }
+        return v;
+    }
+
+    // Zero-alloc LUID parser: luid_0x00000000_0x0001285F_phys_0 -> packed uint64_t (high << 32 | low)
+    static uint64_t parse_luid_tag(const wchar_t* inst) noexcept {
+        if (!inst) return 0;
         const wchar_t* p = wcsstr(inst, L"luid_");
-        if (!p) return {};
-        // luid_0x00000000_0x0001285F_phys_0 -> capture up to _phys
-        const wchar_t* end = wcsstr(p, L"_phys");
-        if (!end) end = p + wcslen(p);
-        return wide_to_utf8(p, static_cast<int>(end - p));
+        if (!p) return 0;
+        p += 5;
+        const uint32_t hi = parse_hex_u32(p);
+        if (*p == L'_') ++p;
+        const uint32_t lo = parse_hex_u32(p);
+        const uint64_t packed = (static_cast<uint64_t>(hi) << 32) | static_cast<uint64_t>(lo);
+        return packed == 0 ? 0ULL : packed;
     }
 
     static std::string prettify_engine_label(const std::string& raw_key) {
@@ -566,14 +798,31 @@ struct PdhGpuNpuMonitor {
         return pid;
     }
 
-    static std::string extract_engtype_key(const wchar_t* inst) {
-        if (!inst) return {};
+    // Zero-alloc lowercase ASCII engine key parser directly into stack buffer
+    static size_t parse_engtype_key(const wchar_t* inst, char* out, size_t cap) noexcept {
+        if (!inst || cap < 2) return 0;
         const wchar_t* p = wcsstr(inst, L"engtype_");
-        if (!p) return {};
+        if (!p) return 0;
         p += 8;
-        std::string key = wide_to_utf8(p);
-        for (char& c : key) if (c >= 'A' && c <= 'Z') c |= 0x20;
-        return key;
+        size_t n = 0;
+        while (*p && n + 1 < cap) {
+            wchar_t c = *p++;
+            if (c >= L'A' && c <= L'Z') c = static_cast<wchar_t>(c | 0x20);
+            out[n++] = (c < 128) ? static_cast<char>(c) : '_';
+        }
+        out[n] = '\0';
+        return n;
+    }
+
+    static int find_or_add_eng_accum(EngAccum* arr, size_t& count, size_t cap, const char* key) noexcept {
+        for (size_t i = 0; i < count; ++i) {
+            if (std::strcmp(arr[i].key, key) == 0) return static_cast<int>(i);
+        }
+        if (count >= cap) return -1;
+        std::strncpy(arr[count].key, key, sizeof(arr[count].key) - 1);
+        arr[count].key[sizeof(arr[count].key) - 1] = '\0';
+        arr[count].sum = 0.0;
+        return static_cast<int>(count++);
     }
 
     void push_histories(GpuInfo& gpu, NpuInfo& npu) {
@@ -595,7 +844,9 @@ struct PdhGpuNpuMonitor {
         }
     }
 
-    void poll(GpuInfo& gpu, NpuInfo& npu, DiskHardwareInfo& disk_hw, std::unordered_map<uint32_t, float>& pid_util) {
+    void poll(GpuInfo& gpu, NpuInfo& npu, DiskHardwareInfo& disk_hw,
+              std::unordered_map<uint32_t, float>& pid_util,
+              bool collect_pid_util = true, bool use_pdh_disk = false) {
         ensure_init();
         if (!query || !primed || !p_collect || !p_get_arr) return;
 
@@ -605,6 +856,26 @@ struct PdhGpuNpuMonitor {
         }
 
         const uint64_t now_t = now_us();
+
+        // Guard against stale baseline after sleep/hibernation or >15s suspend gap
+        if (ring_count_ > 0) {
+            const uint64_t last_t = ring_[ring_head_].qpc_us;
+            if (now_t < last_t || (now_t - last_t) > 15'000'000ULL) {
+                capture_raw_slot(ring_[0], now_t, true);
+                ring_head_ = 0;
+                ring_count_ = 1;
+                gpu.util_overall = 0.0f;
+                gpu.util_3d = 0.0f;
+                gpu.util_copy = 0.0f;
+                gpu.util_video_decode = 0.0f;
+                gpu.util_video_proc = 0.0f;
+                if (npu.available) npu.util_percent = 0.0f;
+                if (collect_pid_util) pid_util.clear();
+                push_histories(gpu, npu);
+                return;
+            }
+        }
+
         // Pick newest raw baseline slot aged >=350ms (falling back to oldest during initial startup <350ms)
         constexpr uint64_t kMinPdhWindowUs = 350'000ULL;
         const PdhRawSlot* ref_slot = nullptr;
@@ -620,62 +891,65 @@ struct PdhGpuNpuMonitor {
             ref_slot = &ring_[ref_idx];
         }
 
-        // Write into next ring slot (never aliasing ref_slot since ring_count_==24 covers >=720ms at 30Hz)
         const size_t next_idx = (ring_count_ == 0) ? 0 : ((ring_head_ + 1) % kPdhRingCap);
         PdhRawSlot& cur_slot = ring_[next_idx];
         if (ref_slot == &cur_slot) {
-            // Defensive: if ring wrapped onto oldest fallback (<350ms), keep ref_slot intact by writing to a temp copy
             ref_slot = &ring_[ring_head_];
         }
 
-        // 0. Read live PhysicalDisk Active Time (%) and Avg Response Time (ms) via raw sliding window (true 30Hz smooth!)
         capture_raw_slot(cur_slot, now_t, false);
-        bool disk_active_ok = false;
-        bool disk_resp_ok = false;
-        if (ref_slot && p_calc_raw) {
-            if (c_disk_active && cur_slot.has_disk_active && ref_slot->has_disk_active) {
-                PDH_FMT_COUNTERVALUE cv{};
-                PDH_RAW_COUNTER r_cur = cur_slot.disk_active;
-                PDH_RAW_COUNTER r_ref = ref_slot->disk_active;
-                if (p_calc_raw(c_disk_active, PDH_FMT_DOUBLE, &r_cur, &r_ref, &cv) == ERROR_SUCCESS &&
-                    cv.CStatus == ERROR_SUCCESS && std::isfinite(cv.doubleValue)) {
-                    disk_hw.active_percent = static_cast<float>(std::clamp(cv.doubleValue, 0.0, 100.0));
-                    disk_active_ok = true;
+
+        // 0. Fallback PhysicalDisk Active Time (%) & Avg Response Time (ms) only when IOCTL_DISK_PERFORMANCE is unavailable
+        if (use_pdh_disk && (c_disk_active || c_disk_resp)) {
+            bool disk_active_ok = false;
+            bool disk_resp_ok = false;
+            if (ref_slot && p_calc_raw) {
+                if (c_disk_active && cur_slot.has_disk_active && ref_slot->has_disk_active) {
+                    PDH_FMT_COUNTERVALUE cv{};
+                    PDH_RAW_COUNTER r_cur = cur_slot.disk_active;
+                    PDH_RAW_COUNTER r_ref = ref_slot->disk_active;
+                    if (p_calc_raw(c_disk_active, PDH_FMT_DOUBLE, &r_cur, &r_ref, &cv) == ERROR_SUCCESS &&
+                        cv.CStatus == ERROR_SUCCESS && std::isfinite(cv.doubleValue)) {
+                        disk_hw.active_percent = static_cast<float>(std::clamp(cv.doubleValue, 0.0, 100.0));
+                        disk_active_ok = true;
+                    }
+                }
+                if (c_disk_resp && cur_slot.has_disk_resp && ref_slot->has_disk_resp) {
+                    PDH_FMT_COUNTERVALUE cv{};
+                    PDH_RAW_COUNTER r_cur = cur_slot.disk_resp;
+                    PDH_RAW_COUNTER r_ref = ref_slot->disk_resp;
+                    if (p_calc_raw(c_disk_resp, PDH_FMT_DOUBLE, &r_cur, &r_ref, &cv) == ERROR_SUCCESS &&
+                        cv.CStatus == ERROR_SUCCESS && std::isfinite(cv.doubleValue) && cv.doubleValue >= 0.0) {
+                        disk_hw.avg_response_ms = static_cast<float>(std::clamp(cv.doubleValue * 1000.0, 0.0, 9999.0));
+                        disk_resp_ok = true;
+                    }
                 }
             }
-            if (c_disk_resp && cur_slot.has_disk_resp && ref_slot->has_disk_resp) {
-                PDH_FMT_COUNTERVALUE cv{};
-                PDH_RAW_COUNTER r_cur = cur_slot.disk_resp;
-                PDH_RAW_COUNTER r_ref = ref_slot->disk_resp;
-                if (p_calc_raw(c_disk_resp, PDH_FMT_DOUBLE, &r_cur, &r_ref, &cv) == ERROR_SUCCESS &&
-                    cv.CStatus == ERROR_SUCCESS && std::isfinite(cv.doubleValue) && cv.doubleValue >= 0.0) {
-                    disk_hw.avg_response_ms = static_cast<float>(std::clamp(cv.doubleValue * 1000.0, 0.0, 9999.0));
-                    disk_resp_ok = true;
+            if (p_get_val) {
+                if (!disk_active_ok && c_disk_active) {
+                    PDH_FMT_COUNTERVALUE cv{};
+                    if (p_get_val(c_disk_active, PDH_FMT_DOUBLE, nullptr, &cv) == ERROR_SUCCESS &&
+                        cv.CStatus == ERROR_SUCCESS && std::isfinite(cv.doubleValue)) {
+                        disk_hw.active_percent = static_cast<float>(std::clamp(cv.doubleValue, 0.0, 100.0));
+                    }
                 }
-            }
-        }
-        if (p_get_val) {
-            if (!disk_active_ok && c_disk_active) {
-                PDH_FMT_COUNTERVALUE cv{};
-                if (p_get_val(c_disk_active, PDH_FMT_DOUBLE, nullptr, &cv) == ERROR_SUCCESS &&
-                    cv.CStatus == ERROR_SUCCESS && std::isfinite(cv.doubleValue)) {
-                    disk_hw.active_percent = static_cast<float>(std::clamp(cv.doubleValue, 0.0, 100.0));
-                }
-            }
-            if (!disk_resp_ok && c_disk_resp) {
-                PDH_FMT_COUNTERVALUE cv{};
-                if (p_get_val(c_disk_resp, PDH_FMT_DOUBLE, nullptr, &cv) == ERROR_SUCCESS &&
-                    cv.CStatus == ERROR_SUCCESS && std::isfinite(cv.doubleValue) && cv.doubleValue >= 0.0) {
-                    disk_hw.avg_response_ms = static_cast<float>(std::clamp(cv.doubleValue * 1000.0, 0.0, 9999.0));
+                if (!disk_resp_ok && c_disk_resp) {
+                    PDH_FMT_COUNTERVALUE cv{};
+                    if (p_get_val(c_disk_resp, PDH_FMT_DOUBLE, nullptr, &cv) == ERROR_SUCCESS &&
+                        cv.CStatus == ERROR_SUCCESS && std::isfinite(cv.doubleValue) && cv.doubleValue >= 0.0) {
+                        disk_hw.avg_response_ms = static_cast<float>(std::clamp(cv.doubleValue * 1000.0, 0.0, 9999.0));
+                    }
                 }
             }
         }
 
-        // 1. Read Dedicated & Shared GPU Adapter Memory per LUID (instantaneous gauge; refresh at >=180ms to save F5 CPU)
-        struct AdapterMem { uint64_t ded = 0; uint64_t shr = 0; };
-        std::unordered_map<std::string, AdapterMem> mem_by_luid;
-        const bool refresh_vram = (cached_gpu_luid.empty() || now_t < last_vram_qpc_us || (now_t - last_vram_qpc_us) >= 180'000ULL);
+        // 1. Read Dedicated & Shared GPU Adapter Memory per LUID (zero-alloc stack table, refresh at >=180ms)
+        const bool refresh_vram = (cached_gpu_luid_ == 0 || now_t < last_vram_qpc_us || (now_t - last_vram_qpc_us) >= 180'000ULL);
         if (refresh_vram) {
+            constexpr size_t kMaxLuids = 16;
+            LuidMem mem_arr[kMaxLuids]{};
+            size_t mem_cnt = 0;
+
             auto read_mem_counter = [&](PDH_HCOUNTER hc, bool is_ded) {
                 if (!hc) return;
                 DWORD buf_sz = 0, item_cnt = 0;
@@ -686,53 +960,63 @@ struct PdhGpuNpuMonitor {
                 if (p_get_arr(hc, PDH_FMT_LARGE, &buf_sz, &item_cnt, items) == ERROR_SUCCESS) {
                     for (DWORD i = 0; i < item_cnt; ++i) {
                         if (items[i].FmtValue.CStatus != ERROR_SUCCESS) continue;
-                        std::string luid = extract_luid_tag(items[i].szName);
-                        if (luid.empty()) continue;
+                        const uint64_t luid = parse_luid_tag(items[i].szName);
+                        if (luid == 0) continue;
+                        size_t slot = mem_cnt;
+                        for (size_t j = 0; j < mem_cnt; ++j) {
+                            if (mem_arr[j].luid == luid) { slot = j; break; }
+                        }
+                        if (slot == mem_cnt) {
+                            if (mem_cnt >= kMaxLuids) continue;
+                            mem_arr[mem_cnt].luid = luid;
+                            ++mem_cnt;
+                        }
                         const uint64_t v = items[i].FmtValue.largeValue > 0 ? static_cast<uint64_t>(items[i].FmtValue.largeValue) : 0ULL;
-                        if (is_ded) mem_by_luid[luid].ded = v;
-                        else mem_by_luid[luid].shr = v;
+                        if (is_ded) mem_arr[slot].ded = v;
+                        else mem_arr[slot].shr = v;
                     }
                 }
             };
             read_mem_counter(c_mem_ded, true);
             read_mem_counter(c_mem_shr, false);
 
-            std::string best_luid;
+            size_t best_idx = mem_cnt;
             uint64_t best_mem = 0;
-            for (const auto& kv : mem_by_luid) {
-                const uint64_t tot = kv.second.ded + kv.second.shr;
-                if (best_luid.empty() || tot > best_mem) {
+            for (size_t i = 0; i < mem_cnt; ++i) {
+                const uint64_t tot = mem_arr[i].ded + mem_arr[i].shr;
+                if (best_idx == mem_cnt || tot > best_mem) {
                     best_mem = tot;
-                    best_luid = kv.first;
+                    best_idx = i;
                 }
             }
-            if (!best_luid.empty()) {
-                cached_gpu_luid = best_luid;
-                const auto& m = mem_by_luid[best_luid];
-                gpu.dedicated_used_bytes = m.ded;
-                gpu.shared_used_bytes = m.shr;
+            if (best_idx < mem_cnt) {
+                cached_gpu_luid_ = mem_arr[best_idx].luid;
+                gpu.dedicated_used_bytes = mem_arr[best_idx].ded;
+                gpu.shared_used_bytes = mem_arr[best_idx].shr;
                 const bool use_dedicated = (gpu.dedicated_total_bytes >= 512ULL * 1024ULL * 1024ULL) &&
                                            (gpu.dedicated_used_bytes > 32ULL * 1024ULL * 1024ULL || gpu.shared_used_bytes == 0);
                 const uint64_t denom = use_dedicated ? gpu.dedicated_total_bytes : gpu.shared_total_bytes;
                 const uint64_t numer = use_dedicated ? gpu.dedicated_used_bytes : gpu.shared_used_bytes;
                 gpu.mem_usage_percent = denom > 0 ? static_cast<float>(std::clamp(static_cast<double>(numer) / static_cast<double>(denom) * 100.0, 0.0, 100.0)) : 0.0f;
             }
-            if (npu.available && !mem_by_luid.empty()) {
+            if (npu.available && mem_cnt > 0) {
                 uint64_t npu_shr = 0;
-                for (const auto& kv : mem_by_luid) {
-                    if (kv.first != cached_gpu_luid) npu_shr = std::max(npu_shr, kv.second.shr);
+                for (size_t i = 0; i < mem_cnt; ++i) {
+                    if (mem_arr[i].luid != cached_gpu_luid_) npu_shr = std::max(npu_shr, mem_arr[i].shr);
                 }
                 npu.shared_used_bytes = npu_shr;
             }
             last_vram_qpc_us = now_t;
         }
-        const std::string& gpu_luid = cached_gpu_luid;
+        const uint64_t gpu_luid = cached_gpu_luid_;
 
-        // 2. Discover ALL GPU engine types + compute true 30Hz sliding-window utilization from raw PDH counters!
-        std::unordered_map<std::string, double> eng_sums;
-        std::unordered_map<uint32_t, std::unordered_map<std::string, double>> pid_eng_sums;
+        // 2. Discover ALL GPU engine types + compute zero-alloc sliding-window utilization from raw PDH counters
+        constexpr size_t kMaxEngines = 32;
+        EngAccum eng_sums[kMaxEngines]{};
+        size_t eng_sum_cnt = 0;
         double u_npu = 0.0;
         bool raw_gpu_ok = false;
+        if (collect_pid_util) pid_scratch_.clear();
 
         if (c_engine && p_get_raw_arr && ref_slot) {
             DWORD buf_sz = 0, item_cnt = 0;
@@ -754,7 +1038,6 @@ struct PdhGpuNpuMonitor {
                         if (rv.FirstValue > 0) {
                             const uint64_t h = hash_wide(name);
                             cur_slot.gpu_entries.push_back(GpuRawEntry{h, rv.FirstValue, rv.SecondValue});
-                            // Binary-search ref_vec (sorted by hash) for exact >=350ms sliding-window delta
                             auto it = std::lower_bound(ref_vec.begin(), ref_vec.end(), h,
                                                        [](const GpuRawEntry& e, uint64_t key) { return e.hash < key; });
                             if (it != ref_vec.end() && it->hash == h &&
@@ -767,19 +1050,20 @@ struct PdhGpuNpuMonitor {
                             }
                         }
 
-                        std::string luid = extract_luid_tag(name);
-                        std::string ekey = extract_engtype_key(name);
-                        if (ekey.empty()) continue;
-
-                        if (!gpu_luid.empty() && luid != gpu_luid) {
+                        char ekey[32]{};
+                        if (parse_engtype_key(name, ekey, sizeof(ekey)) == 0) continue;
+                        const uint64_t luid = parse_luid_tag(name);
+                        if (gpu_luid != 0 && luid != gpu_luid) {
                             u_npu += val;
                             continue;
                         }
-                        eng_sums[ekey] += val;
-                        if (val > 0.01) {
+                        const int eidx = find_or_add_eng_accum(eng_sums, eng_sum_cnt, kMaxEngines, ekey);
+                        if (eidx < 0) continue;
+                        eng_sums[eidx].sum += val;
+                        if (collect_pid_util && val > 0.01) {
                             const uint32_t pid = extract_pid_tag(name);
                             if (pid > 4) {
-                                pid_eng_sums[pid][ekey] += val;
+                                pid_scratch_.push_back(PidEngSample{pid, static_cast<uint16_t>(eidx), val});
                             }
                         }
                     }
@@ -804,19 +1088,20 @@ struct PdhGpuNpuMonitor {
                         const double raw_v = items[i].FmtValue.doubleValue;
                         const double val = (std::isfinite(raw_v) && raw_v > 0.001) ? raw_v : 0.0;
 
-                        std::string luid = extract_luid_tag(name);
-                        std::string ekey = extract_engtype_key(name);
-                        if (ekey.empty()) continue;
-
-                        if (!gpu_luid.empty() && luid != gpu_luid) {
+                        char ekey[32]{};
+                        if (parse_engtype_key(name, ekey, sizeof(ekey)) == 0) continue;
+                        const uint64_t luid = parse_luid_tag(name);
+                        if (gpu_luid != 0 && luid != gpu_luid) {
                             u_npu += val;
                             continue;
                         }
-                        eng_sums[ekey] += val;
-                        if (val > 0.01) {
+                        const int eidx = find_or_add_eng_accum(eng_sums, eng_sum_cnt, kMaxEngines, ekey);
+                        if (eidx < 0) continue;
+                        eng_sums[eidx].sum += val;
+                        if (collect_pid_util && val > 0.01) {
                             const uint32_t pid = extract_pid_tag(name);
                             if (pid > 4) {
-                                pid_eng_sums[pid][ekey] += val;
+                                pid_scratch_.push_back(PidEngSample{pid, static_cast<uint16_t>(eidx), val});
                             }
                         }
                     }
@@ -824,17 +1109,23 @@ struct PdhGpuNpuMonitor {
             }
         }
 
-        // Commit current raw snapshot into 24-slot rolling ring
         ring_head_ = next_idx;
         if (ring_count_ < kPdhRingCap) ++ring_count_;
 
-        auto find_or_add_engine = [&](const std::string& key) -> GpuEngineSeries& {
+        auto find_eng_sum = [&](const char* key) -> double {
+            for (size_t i = 0; i < eng_sum_cnt; ++i) {
+                if (std::strcmp(eng_sums[i].key, key) == 0) return eng_sums[i].sum;
+            }
+            return -1.0;
+        };
+
+        auto find_or_add_engine = [&](const char* key) -> GpuEngineSeries& {
             for (auto& e : gpu.engines) {
                 if (e.key == key) return e;
             }
             GpuEngineSeries s{};
             s.key = key;
-            s.label = prettify_engine_label(key);
+            s.label = prettify_engine_label(s.key);
             gpu.engines.push_back(std::move(s));
             return gpu.engines.back();
         };
@@ -842,26 +1133,26 @@ struct PdhGpuNpuMonitor {
         if (gpu.engines.empty()) {
             const char* kCanonical[] = {"3d", "copy", "videodecode", "videoprocessing"};
             for (const char* k : kCanonical) {
-                if (eng_sums.empty() || eng_sums.find(k) != eng_sums.end()) {
+                if (eng_sum_cnt == 0 || find_eng_sum(k) >= 0.0) {
                     find_or_add_engine(k);
                 }
             }
         }
-        for (const auto& kv : eng_sums) {
-            find_or_add_engine(kv.first);
+        for (size_t i = 0; i < eng_sum_cnt; ++i) {
+            find_or_add_engine(eng_sums[i].key);
         }
 
         float overall = 0.0f;
         for (auto& e : gpu.engines) {
-            auto it = eng_sums.find(e.key);
-            const float pct = (it != eng_sums.end()) ? static_cast<float>(std::clamp(it->second, 0.0, 100.0)) : 0.0f;
+            const double sv = find_eng_sum(e.key.c_str());
+            const float pct = (sv >= 0.0) ? static_cast<float>(std::clamp(sv, 0.0, 100.0)) : 0.0f;
             e.util_percent = pct;
             if (pct > overall) overall = pct;
         }
 
         auto get_eng = [&](const char* k) -> float {
-            auto it = eng_sums.find(k);
-            return (it != eng_sums.end()) ? static_cast<float>(std::clamp(it->second, 0.0, 100.0)) : 0.0f;
+            const double sv = find_eng_sum(k);
+            return (sv >= 0.0) ? static_cast<float>(std::clamp(sv, 0.0, 100.0)) : 0.0f;
         };
 
         gpu.util_3d = get_eng("3d");
@@ -870,14 +1161,31 @@ struct PdhGpuNpuMonitor {
         gpu.util_video_proc = get_eng("videoprocessing");
         gpu.util_overall = overall;
 
-        pid_util.clear();
-        for (const auto& pkv : pid_eng_sums) {
-            double best = 0.0;
-            for (const auto& ekv : pkv.second) {
-                if (ekv.second > best) best = ekv.second;
-            }
-            if (best >= 0.05) {
-                pid_util[pkv.first] = static_cast<float>(std::clamp(best, 0.0, 100.0));
+        if (collect_pid_util) {
+            pid_util.clear();
+            if (!pid_scratch_.empty()) {
+                std::sort(pid_scratch_.begin(), pid_scratch_.end(),
+                          [](const PidEngSample& a, const PidEngSample& b) {
+                              if (a.pid != b.pid) return a.pid < b.pid;
+                              return a.eng_idx < b.eng_idx;
+                          });
+                size_t i = 0;
+                while (i < pid_scratch_.size()) {
+                    const uint32_t pid = pid_scratch_[i].pid;
+                    double best = 0.0;
+                    while (i < pid_scratch_.size() && pid_scratch_[i].pid == pid) {
+                        const uint16_t eidx = pid_scratch_[i].eng_idx;
+                        double sum = 0.0;
+                        while (i < pid_scratch_.size() && pid_scratch_[i].pid == pid && pid_scratch_[i].eng_idx == eidx) {
+                            sum += pid_scratch_[i].val;
+                            ++i;
+                        }
+                        if (sum > best) best = sum;
+                    }
+                    if (best >= 0.05) {
+                        pid_util[pid] = static_cast<float>(std::clamp(best, 0.0, 100.0));
+                    }
+                }
             }
         }
 
@@ -947,6 +1255,12 @@ struct TcpPidNetMonitor {
     static bool is_v6_loopback(const UCHAR addr[16]) noexcept {
         for (int i = 0; i < 15; ++i) if (addr[i] != 0) return false;
         return addr[15] == 1;
+    }
+
+    void reset_baselines() noexcept {
+        anchor_head_ = 0;
+        anchor_count_ = 0;
+        enabled_conns.clear();
     }
 
     void poll(std::unordered_map<uint32_t, uint64_t>& out_pid_bps) {
@@ -1189,6 +1503,11 @@ void query_disk_volumes(std::vector<DiskVolumeInfo>& vols) {
 }
 
 void query_net_adapter(NetAdapterInfo& net) {
+    std::string new_name;
+    std::string new_type;
+    uint64_t new_speed = 0;
+    uint64_t new_rx = 0;
+    uint64_t new_tx = 0;
     PMIB_IF_TABLE2 table = nullptr;
     if (GetIfTable2(&table) == NO_ERROR && table) {
         uint64_t best_octets = 0;
@@ -1199,47 +1518,56 @@ void query_net_adapter(NetAdapterInfo& net) {
             if (row.InterfaceAndOperStatusFlags.FilterInterface) continue;
             if (!row.InterfaceAndOperStatusFlags.HardwareInterface) continue;
             const uint64_t oct = row.InOctets + row.OutOctets;
-            if (net.name.empty() || oct >= best_octets) {
+            if (new_name.empty() || oct >= best_octets) {
                 best_octets = oct;
-                net.name = wide_to_utf8(row.Description);
-                net.type_label = (row.Type == IF_TYPE_IEEE80211) ? "Wi-Fi" : "Ethernet";
-                net.link_speed_bps = std::max(row.ReceiveLinkSpeed, row.TransmitLinkSpeed);
-                net.total_rx_bytes = row.InOctets;
-                net.total_tx_bytes = row.OutOctets;
+                new_name = wide_to_utf8(row.Description);
+                new_type = (row.Type == IF_TYPE_IEEE80211) ? "Wi-Fi" : "Ethernet";
+                new_speed = std::max(row.ReceiveLinkSpeed, row.TransmitLinkSpeed);
+                new_rx = row.InOctets;
+                new_tx = row.OutOctets;
             }
         }
         FreeMibTable(table);
     }
+    if (!new_name.empty()) {
+        net.name = std::move(new_name);
+        net.type_label = std::move(new_type);
+        net.link_speed_bps = new_speed;
+        net.total_rx_bytes = new_rx;
+        net.total_tx_bytes = new_tx;
+    }
 
     if (net.type_label == "Wi-Fi") {
         query_wifi_ssid(net.ssid);
+    } else {
+        net.ssid.clear();
     }
 
-    if (net.ipv4.empty() || net.ipv4 == "—") {
-        ULONG sz = 16384;
-        std::vector<BYTE> buf(sz);
-        if (GetAdaptersAddresses(AF_INET, GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER,
-                                 nullptr, reinterpret_cast<PIP_ADAPTER_ADDRESSES>(buf.data()), &sz) == ERROR_SUCCESS) {
-            for (auto* a = reinterpret_cast<PIP_ADAPTER_ADDRESSES>(buf.data()); a; a = a->Next) {
-                if (a->OperStatus != IfOperStatusUp) continue;
-                if (a->IfType == IF_TYPE_SOFTWARE_LOOPBACK || a->IfType == IF_TYPE_TUNNEL) continue;
-                for (auto* u = a->FirstUnicastAddress; u; u = u->Next) {
-                    if (u->Address.lpSockaddr && u->Address.lpSockaddr->sa_family == AF_INET) {
-                        char ip[32]{};
-                        const auto* sin = reinterpret_cast<const sockaddr_in*>(u->Address.lpSockaddr);
-                        const auto* b = reinterpret_cast<const uint8_t*>(&sin->sin_addr);
-                        ht::win::fmt_a(ip, sizeof(ip), "%u.%u.%u.%u", b[0], b[1], b[2], b[3]);
-                        net.ipv4 = ip;
-                        break;
-                    }
+    std::string new_ipv4;
+    ULONG sz = 16384;
+    std::vector<BYTE> buf(sz);
+    if (GetAdaptersAddresses(AF_INET, GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER,
+                             nullptr, reinterpret_cast<PIP_ADAPTER_ADDRESSES>(buf.data()), &sz) == ERROR_SUCCESS) {
+        for (auto* a = reinterpret_cast<PIP_ADAPTER_ADDRESSES>(buf.data()); a; a = a->Next) {
+            if (a->OperStatus != IfOperStatusUp) continue;
+            if (a->IfType == IF_TYPE_SOFTWARE_LOOPBACK || a->IfType == IF_TYPE_TUNNEL) continue;
+            for (auto* u = a->FirstUnicastAddress; u; u = u->Next) {
+                if (u->Address.lpSockaddr && u->Address.lpSockaddr->sa_family == AF_INET) {
+                    char ip[32]{};
+                    const auto* sin = reinterpret_cast<const sockaddr_in*>(u->Address.lpSockaddr);
+                    const auto* b = reinterpret_cast<const uint8_t*>(&sin->sin_addr);
+                    ht::win::fmt_a(ip, sizeof(ip), "%u.%u.%u.%u", b[0], b[1], b[2], b[3]);
+                    new_ipv4 = ip;
+                    break;
                 }
-                if (!net.ipv4.empty()) break;
             }
+            if (!new_ipv4.empty()) break;
         }
     }
+    net.ipv4 = new_ipv4.empty() ? "—" : std::move(new_ipv4);
+
     if (net.name.empty()) net.name = "无活动硬件网卡";
     if (net.type_label.empty()) net.type_label = "Network";
-    if (net.ipv4.empty()) net.ipv4 = "—";
 }
 
 bool read_startup_approved_enabled(HKEY root, const wchar_t* value_name) {
@@ -1380,25 +1708,67 @@ void init_hardware_specs(HardwareSpecs& specs) {
     query_gpu_and_npu_registry(specs.gpu, specs.npu, ms.ullTotalPhys);
 }
 
-void update_hardware_dynamic(HardwareSpecs& specs, const SystemSnapshot& snap, bool poll_pdh_and_freq, bool poll_proc_net) {
+void reset_hardware_baselines() noexcept {
+    g_disk_perf.reset_baselines();
+    g_pdh_gpu.reset_baselines();
+    g_tcp_net.reset_baselines();
+}
+
+void clear_perf_histories(SystemSnapshot& snap, HardwareSpecs& specs) noexcept {
+    snap.cpu_history.clear();
+    snap.kernel_history.clear();
+    snap.mem_history.clear();
+    snap.disk_mbps_history.clear();
+    snap.net_mbps_history.clear();
+
+    specs.disk_active_history.clear();
+    specs.disk_read_bps_history.clear();
+    specs.disk_write_bps_history.clear();
+    specs.net_rx_bps_history.clear();
+    specs.net_tx_bps_history.clear();
+    for (auto& ch : specs.core_histories) ch.clear();
+
+    specs.gpu.util_history.clear();
+    specs.gpu.eng_3d_history.clear();
+    specs.gpu.eng_copy_history.clear();
+    specs.gpu.eng_decode_history.clear();
+    specs.gpu.eng_proc_history.clear();
+    specs.gpu.mem_history.clear();
+    for (auto& e : specs.gpu.engines) e.history.clear();
+
+    specs.npu.util_history.clear();
+    specs.npu.mem_history.clear();
+}
+
+void update_hardware_dynamic(HardwareSpecs& specs, const SystemSnapshot& snap,
+                             bool poll_pdh_and_freq, bool poll_proc_net,
+                             bool collect_pid_gpu, bool poll_cpu_freq) {
     static uint64_t last_freq_ms = 0;
     static uint64_t last_meta_ms = GetTickCount64();
     const uint64_t now_ms = GetTickCount64();
 
+    // Direct 10us IOCTL_DISK_PERFORMANCE runs every tick (accurate even while minimized!)
+    const bool disk_ioctl_ok = g_disk_perf.poll(specs.disk_hw);
+
+    if (poll_cpu_freq && (last_freq_ms == 0 || (now_ms - last_freq_ms) >= 250ULL)) {
+        update_cpu_live_mhz(specs.cpu);
+        last_freq_ms = now_ms;
+    }
     if (poll_pdh_and_freq) {
-        if (last_freq_ms == 0 || (now_ms - last_freq_ms) >= 250ULL) {
-            update_cpu_live_mhz(specs.cpu);
-            last_freq_ms = now_ms;
-        }
-        g_pdh_gpu.poll(specs.gpu, specs.npu, specs.disk_hw, specs.gpu_pid_util);
+        g_pdh_gpu.poll(specs.gpu, specs.npu, specs.disk_hw, specs.gpu_pid_util, collect_pid_gpu, !disk_ioctl_ok);
     }
     if (poll_proc_net) {
         g_tcp_net.poll(specs.net_pid_bps);
     }
 
+    if (snap.sys.net_total_rx_bytes > 0 || snap.sys.net_total_tx_bytes > 0) {
+        specs.net.total_rx_bytes = snap.sys.net_total_rx_bytes;
+        specs.net.total_tx_bytes = snap.sys.net_total_tx_bytes;
+    }
+
     specs.disk_active_history.push(specs.disk_hw.active_percent);
-    specs.disk_read_bps_history.push(static_cast<float>(snap.sys.disk_read_bps));
-    specs.disk_write_bps_history.push(static_cast<float>(snap.sys.disk_write_bps));
+    specs.disk_read_bps_history.push(static_cast<float>(specs.disk_hw.has_ioctl_rates ? specs.disk_hw.read_bps : snap.sys.disk_read_bps));
+    specs.disk_write_bps_history.push(static_cast<float>(specs.disk_hw.has_ioctl_rates ? specs.disk_hw.write_bps : snap.sys.disk_write_bps));
     specs.net_rx_bps_history.push(static_cast<float>(snap.sys.net_recv_bps) * 8.0f);
     specs.net_tx_bps_history.push(static_cast<float>(snap.sys.net_send_bps) * 8.0f);
 
@@ -1407,8 +1777,8 @@ void update_hardware_dynamic(HardwareSpecs& specs, const SystemSnapshot& snap, b
         specs.core_histories[i].push(snap.sys.core_cpu_percent[i]);
     }
 
-    // Wall-clock 15s refresh (instead of tick-count % 15) so holding F5 never spams wlanapi.dll / volume queries!
-    if (poll_pdh_and_freq && (now_ms - last_meta_ms) >= 15000ULL) {
+    // Wall-clock 15s metadata refresh ONLY in foreground (avoids loading wlanapi.dll while minimized)
+    if (poll_cpu_freq && (now_ms - last_meta_ms) >= 15000ULL) {
         last_meta_ms = now_ms;
         query_net_adapter(specs.net);
         query_disk_volumes(specs.volumes);
