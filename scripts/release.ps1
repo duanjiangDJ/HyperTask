@@ -59,8 +59,18 @@ python scripts/extract_release_notes.py --version $tag --changelog CHANGELOG.md 
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 # 3. Delegate full Release build + unit tests + strict Win7 SP1+ PE gate to scripts/verify.ps1
-powershell -ExecutionPolicy Bypass -File scripts/verify.ps1 -Arch x64
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+$running = Get-Process HyperTask -ErrorAction SilentlyContinue
+if ($running) {
+    $tempExe = "build/HyperTask-verify.exe"
+    Write-Host "HyperTask.exe is currently running (PID=$($running.Id -join ',')); verifying via $tempExe..." -ForegroundColor Yellow
+    powershell -ExecutionPolicy Bypass -File scripts/verify.ps1 -Arch x64 -OutExe $tempExe
+    $ec = $LASTEXITCODE
+    Remove-Item $tempExe -Force -ErrorAction SilentlyContinue
+    if ($ec -ne 0) { exit $ec }
+} else {
+    powershell -ExecutionPolicy Bypass -File scripts/verify.ps1 -Arch x64
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+}
 
 Write-Host "Pre-release checks passed for $tag (Win7 SP1+ gate OK)!" -ForegroundColor Green
 

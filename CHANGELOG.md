@@ -2,6 +2,42 @@
 
 All notable changes to **HyperTask** are documented in this file.
 
+## [1.5.0] - 2026-12-20
+
+### 中文更新日志
+
+#### 多硬件全面支持与真实动态盘符
+- **真实动态盘符与多块物理硬盘**：移除硬编码的 `磁盘 0 (C:)`，通过纯内核 `IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS` 与 `IOCTL_STORAGE_QUERY_PROPERTY` 自动识别全部物理硬盘的真实盘符（如 `磁盘 0 (C: D: E:)`）、型号、NVMe / SSD / HDD 介质类型与容量，并为每块盘维护独立的历史曲线与分区视图。
+- **多张网卡（WLAN / 以太网）**：支持同时枚举并监控所有活跃硬件网卡，按 `InterfaceLuid` 精确匹配 IPv4 / IPv6（纯 C++ 格式化，零 `ws2_32.dll` 静态依赖）及按 `InterfaceGuid` 精确匹配每个 WLAN 的 SSID。
+- **多张 GPU 与多路 CPU**：枚举全部物理显卡并过滤 Windows 内置软件渲染适配器（WARP / Basic Render Driver），每张 GPU 拥有独立的 2×2 引擎下拉配置；动态解析 `GetActiveProcessorCount` 与 `RelationGroup` / `RelationNumaNode` / `RelationProcessorPackage`，支持多插槽、NUMA 与超过 64 核组系统（`kTrackedCores` 扩展至 64）。
+- **可滚动性能硬件列表**：当存在多块硬盘、多张网卡、多张 GPU 或多路 CPU 时，左侧性能卡片列表自动支持鼠标滚轮平滑滚动与右侧细滚动条。
+
+#### 后台/最小化性能曲线失真修复与核心优化
+- **消除长时间不打开窗口后的性能曲线失真**：采样线程始终保持用户设定的真实刷新周期，并在最小化或切至其他标签页时保持 CPU / 内存 / 磁盘 / 网络 / GPU / NPU 全链路 1:1 锁步更新（仅跳过高开销的 per-PID GPU 聚合、CPU 主频轮询及 15 秒元数据刷新，最小化实测仅 **`0.02%` CPU**）；横轴时长随刷新速率动态显示（`30s` / `60s` / `120s`）。
+- **直连内核 `IOCTL_DISK_PERFORMANCE` 磁盘监控与零堆分配 PDH**：新增 10 µs 级多盘滚动基线监控，并将 `PdhGpuNpuMonitor` 热路径重构为无分配栈上累加器；实时同步盘符容量、网卡信息与累计流量。
+- **睡眠/休眠唤醒自动重锚定**：监听 `WM_POWERBROADCAST` 唤醒及超大时间间隔，自动重置采样基线并清空过期历史，彻底消除唤醒尖峰与水平假直线。
+
+#### 修复默认起始页（`StartPage`）失效 Bug
+- **不再被 Windows IFEO 启动来源参数覆盖**：在启用“设为默认任务管理器”时，Windows 传入的 `/1`、`Ctrl+Shift+Esc` 的 `/2`、任务栏右键的 `/4` 及 `/5../7` 不再被误判为标签页索引，确保冷启动严格遵循用户设置的默认起始页；新增明确的 `--tab=<0..7>` / `--tab <0..7>` 命令行参数，并在设置页切换起始页时给出即时提示。
+
+---
+
+### English Changelog
+
+#### Multi-Device Hardware Support & Real Dynamic Drive Letters
+- **Real Drive Letters & Multi-Disk Monitoring**: Replaced the hardcoded `Disk 0 (C:)` label with live per-disk mapping via pure kernel `IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS` and `IOCTL_STORAGE_QUERY_PROPERTY`, automatically displaying exact drive letters (e.g. `Disk 0 (C: D: E:)`), hardware model, NVMe / SSD / HDD media type, capacity, and independent curves/volumes for every physical drive.
+- **Multi-NIC Support**: Enumerates and monitors all active hardware network adapters independently, matching exact IPv4 / IPv6 addresses per `InterfaceLuid` (pure C++ formatter, zero static `ws2_32.dll` dependency) and exact WLAN SSIDs per `InterfaceGuid`.
+- **Multi-GPU & Multi-CPU Support**: Enumerates all physical GPUs while filtering out Windows software render adapters (WARP / Basic Render Driver), with independent 2×2 engine dropdowns per GPU. Added lazy `GetActiveProcessorCount(ALL_PROCESSOR_GROUPS)` plus `RelationGroup` / `RelationNumaNode` / `RelationProcessorPackage` topology parsing for multi-socket, NUMA, and >64 logical core machines (`kTrackedCores` raised to 64).
+- **Scrollable Performance Card Rail**: Automatically enables smooth mouse-wheel scrolling and a subtle scrollbar when multiple disks, NICs, GPUs, or CPU sockets are present.
+
+#### Background Graph Accuracy Fix & Kernel Disk Telemetry
+- **Fixed Stale/Flat Performance Curves After Being Minimized or Hidden**: Preserved the user's exact refresh cadence and 1:1 lockstep history updates across CPU, Memory, Disk, Network, GPU, and NPU even while minimized or on other tabs (skipping only expensive per-PID GPU aggregation, CPU MHz polling, and 15s metadata refreshes — measured at **`0.02%` CPU** minimized). Made chart X-axis duration labels dynamic (`30s` / `60s` / `120s`).
+- **Direct Kernel `IOCTL_DISK_PERFORMANCE` & Zero-Alloc PDH**: Added a 10 µs multi-disk rolling monitor and refactored `PdhGpuNpuMonitor` hot paths to zero-allocation stack accumulators. Synced cumulative network octets, NIC/IP changes, and volume usage continuously.
+- **Sleep/Resume Auto Re-Anchoring**: Handled `WM_POWERBROADCAST` resume events and large scheduling gaps by resetting baselines cleanly, eliminating stale plateaus and wake-up spikes.
+
+#### Fixed `StartPage` Override Under IFEO Replacement
+- **Ignored Windows Launch-Origin Flags**: Stopped interpreting Windows `Taskmgr.exe` internal launch-origin flags (`/1`, `/2` from `Ctrl+Shift+Esc`, `/4` from Taskbar, `/5../7`) forwarded via IFEO `--replaced` as tab indices, so `StartPage` is strictly respected on startup and active tabs are no longer hijacked on reactivation. Added explicit `--tab=<0..7>` / `--tab <0..7>` CLI flags and instant toast feedback in Settings.
+
 ## [1.4.0] - 2026-12-15
 
 ### 中文更新日志

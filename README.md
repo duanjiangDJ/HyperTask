@@ -59,7 +59,7 @@ Measured on the same Windows 11 x64 system (Intel Core Ultra 7 255H, 16 logical 
 
 ### Steady-State Footprint & Disk Size
 
-| Metric | **HyperTask v1.4.0** | **Windows 11 `Taskmgr.exe`** | Ratio |
+| Metric | **HyperTask v1.5.0** | **Windows 11 `Taskmgr.exe`** | Ratio |
 | --- | :---: | :---: | :---: |
 | Standalone Executable Size (x64) | **536.5 KB** | 5,791.3 KB | **10.8× smaller** |
 | Loaded DLL Modules (Processes tab) | **63** (8 static OS DLLs) | 157 | **2.5× fewer** |

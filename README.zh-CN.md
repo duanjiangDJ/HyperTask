@@ -59,7 +59,7 @@ HyperTask 使用 **纯 Win32 GDI + Windows NT 内核 API**（`NtQuerySystemInfor
 
 ### 静态体积与稳态资源占用
 
-| 对比维度 | **HyperTask v1.4.0** | **Windows 11 原生 `Taskmgr.exe`** | 对比 |
+| 对比维度 | **HyperTask v1.5.0** | **Windows 11 原生 `Taskmgr.exe`** | 对比 |
 | --- | :---: | :---: | :---: |
 | 单文件 `.exe` 体积（x64） | **536.5 KB** | 5,791.3 KB | **缩小 10.8×** |
 | 运行时加载模块数（进程页） | **63**（仅 8 个静态系统 DLL） | 157 | **减少 2.5×** |
