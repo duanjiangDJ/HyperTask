@@ -280,39 +280,109 @@ void copy_text_to_clipboard(HWND hwnd, const std::string& text) {
     CloseClipboard();
 }
 
+static void sync_gpu_info_dynamic(core::GpuInfo& dst, const core::GpuInfo& src) {
+    dst.available = src.available;
+    dst.gpu_index = src.gpu_index;
+    dst.luid = src.luid;
+    dst.dedicated_used_bytes = src.dedicated_used_bytes;
+    dst.shared_used_bytes = src.shared_used_bytes;
+    dst.util_overall = src.util_overall;
+    dst.util_3d = src.util_3d;
+    dst.util_copy = src.util_copy;
+    dst.util_video_decode = src.util_video_decode;
+    dst.util_video_proc = src.util_video_proc;
+    dst.mem_usage_percent = src.mem_usage_percent;
+    dst.util_history = src.util_history;
+    dst.eng_3d_history = src.eng_3d_history;
+    dst.eng_copy_history = src.eng_copy_history;
+    dst.eng_decode_history = src.eng_decode_history;
+    dst.eng_proc_history = src.eng_proc_history;
+    dst.mem_history = src.mem_history;
+    if (dst.engines.size() == src.engines.size()) {
+        for (size_t i = 0; i < src.engines.size(); ++i) {
+            dst.engines[i].util_percent = src.engines[i].util_percent;
+            dst.engines[i].history = src.engines[i].history;
+        }
+    } else {
+        dst.engines = src.engines;
+    }
+}
+
 void sync_hw_dynamic_fields(core::HardwareSpecs& dst, const core::HardwareSpecs& src) {
     dst.cpu.current_mhz = src.cpu.current_mhz;
+    if (dst.cpu.socket_list.size() == src.cpu.socket_list.size()) {
+        for (size_t i = 0; i < src.cpu.socket_list.size(); ++i) {
+            dst.cpu.socket_list[i].current_mhz = src.cpu.socket_list[i].current_mhz;
+            dst.cpu.socket_list[i].util_percent = src.cpu.socket_list[i].util_percent;
+            dst.cpu.socket_list[i].kernel_percent = src.cpu.socket_list[i].kernel_percent;
+            dst.cpu.socket_list[i].util_history = src.cpu.socket_list[i].util_history;
+            dst.cpu.socket_list[i].kernel_history = src.cpu.socket_list[i].kernel_history;
+        }
+    } else {
+        dst.cpu.socket_list = src.cpu.socket_list;
+    }
+
+    if (dst.disks.size() == src.disks.size()) {
+        for (size_t i = 0; i < src.disks.size(); ++i) {
+            dst.disks[i].disk_index = src.disks[i].disk_index;
+            dst.disks[i].drive_letters = src.disks[i].drive_letters;
+            dst.disks[i].active_percent = src.disks[i].active_percent;
+            dst.disks[i].avg_response_ms = src.disks[i].avg_response_ms;
+            dst.disks[i].read_bps = src.disks[i].read_bps;
+            dst.disks[i].write_bps = src.disks[i].write_bps;
+            dst.disks[i].has_ioctl_rates = src.disks[i].has_ioctl_rates;
+            dst.disks[i].volumes = src.disks[i].volumes;
+            dst.disks[i].active_history = src.disks[i].active_history;
+            dst.disks[i].read_bps_history = src.disks[i].read_bps_history;
+            dst.disks[i].write_bps_history = src.disks[i].write_bps_history;
+        }
+    } else {
+        dst.disks = src.disks;
+    }
+
+    if (dst.nics.size() == src.nics.size()) {
+        for (size_t i = 0; i < src.nics.size(); ++i) {
+            dst.nics[i].luid_value = src.nics[i].luid_value;
+            dst.nics[i].name = src.nics[i].name;
+            dst.nics[i].alias = src.nics[i].alias;
+            dst.nics[i].type_label = src.nics[i].type_label;
+            dst.nics[i].ssid = src.nics[i].ssid;
+            dst.nics[i].ipv4 = src.nics[i].ipv4;
+            dst.nics[i].ipv6 = src.nics[i].ipv6;
+            dst.nics[i].link_speed_bps = src.nics[i].link_speed_bps;
+            dst.nics[i].total_rx_bytes = src.nics[i].total_rx_bytes;
+            dst.nics[i].total_tx_bytes = src.nics[i].total_tx_bytes;
+            dst.nics[i].rx_bps = src.nics[i].rx_bps;
+            dst.nics[i].tx_bps = src.nics[i].tx_bps;
+            dst.nics[i].rx_bits_history = src.nics[i].rx_bits_history;
+            dst.nics[i].tx_bits_history = src.nics[i].tx_bits_history;
+        }
+    } else {
+        dst.nics = src.nics;
+    }
+
+    if (dst.gpus.size() == src.gpus.size()) {
+        for (size_t i = 0; i < src.gpus.size(); ++i) {
+            sync_gpu_info_dynamic(dst.gpus[i], src.gpus[i]);
+        }
+    } else {
+        dst.gpus = src.gpus;
+    }
+
     dst.net.name = src.net.name;
+    dst.net.alias = src.net.alias;
     dst.net.type_label = src.net.type_label;
     dst.net.ssid = src.net.ssid;
     dst.net.ipv4 = src.net.ipv4;
+    dst.net.ipv6 = src.net.ipv6;
     dst.net.link_speed_bps = src.net.link_speed_bps;
     dst.net.total_rx_bytes = src.net.total_rx_bytes;
     dst.net.total_tx_bytes = src.net.total_tx_bytes;
+    dst.net.rx_bps = src.net.rx_bps;
+    dst.net.tx_bps = src.net.tx_bps;
     dst.volumes = src.volumes;
 
-    dst.gpu.dedicated_used_bytes = src.gpu.dedicated_used_bytes;
-    dst.gpu.shared_used_bytes = src.gpu.shared_used_bytes;
-    dst.gpu.util_overall = src.gpu.util_overall;
-    dst.gpu.util_3d = src.gpu.util_3d;
-    dst.gpu.util_copy = src.gpu.util_copy;
-    dst.gpu.util_video_decode = src.gpu.util_video_decode;
-    dst.gpu.util_video_proc = src.gpu.util_video_proc;
-    dst.gpu.mem_usage_percent = src.gpu.mem_usage_percent;
-    dst.gpu.util_history = src.gpu.util_history;
-    dst.gpu.eng_3d_history = src.gpu.eng_3d_history;
-    dst.gpu.eng_copy_history = src.gpu.eng_copy_history;
-    dst.gpu.eng_decode_history = src.gpu.eng_decode_history;
-    dst.gpu.eng_proc_history = src.gpu.eng_proc_history;
-    dst.gpu.mem_history = src.gpu.mem_history;
-    if (dst.gpu.engines.size() == src.gpu.engines.size()) {
-        for (size_t i = 0; i < src.gpu.engines.size(); ++i) {
-            dst.gpu.engines[i].util_percent = src.gpu.engines[i].util_percent;
-            dst.gpu.engines[i].history = src.gpu.engines[i].history;
-        }
-    } else {
-        dst.gpu.engines = src.gpu.engines;
-    }
+    sync_gpu_info_dynamic(dst.gpu, src.gpu);
     dst.gpu_pid_util = src.gpu_pid_util;
     dst.net_pid_bps = src.net_pid_bps;
 
@@ -321,6 +391,8 @@ void sync_hw_dynamic_fields(core::HardwareSpecs& dst, const core::HardwareSpecs&
     dst.npu.util_history = src.npu.util_history;
     dst.npu.mem_history = src.npu.mem_history;
 
+    dst.disk_hw.disk_index = src.disk_hw.disk_index;
+    dst.disk_hw.drive_letters = src.disk_hw.drive_letters;
     dst.disk_hw.active_percent = src.disk_hw.active_percent;
     dst.disk_hw.avg_response_ms = src.disk_hw.avg_response_ms;
     dst.disk_hw.read_bps = src.disk_hw.read_bps;
@@ -1183,13 +1255,17 @@ void AppWindow::set_summary_mode(SummaryMode mode) {
         const float s = renderer_.dpi_scale();
         int target_w = 0, target_h = 0;
         if (mode == SummaryMode::Overview) {
-            const int card_count = 4 + (hw_specs_.gpu.available ? 1 : 0) + (hw_specs_.npu.available ? 1 : 0);
+            const int cpu_cards = std::max(1, static_cast<int>(hw_specs_.cpu.socket_list.size()));
+            const int disk_cards = std::max(1, static_cast<int>(hw_specs_.disks.size()));
+            const int nic_cards = std::max(1, static_cast<int>(hw_specs_.nics.size()));
+            const int gpu_cards = static_cast<int>(hw_specs_.gpus.size());
+            const int card_count = cpu_cards + 1 + disk_cards + nic_cards + gpu_cards + (hw_specs_.npu.available ? 1 : 0);
             target_w = static_cast<int>(std::lround(330.0f * s));
-            target_h = static_cast<int>(std::lround((kSummaryBarHeight + 16.0f + card_count * 78.0f) * s));
+            target_h = static_cast<int>(std::lround(std::min(720.0f, kSummaryBarHeight + 16.0f + card_count * 70.0f) * s));
         } else {
             // Single-Hardware Live Graph Summary View (exact Win11 TaskMgr graph-only compact mode!)
             target_w = static_cast<int>(std::lround(460.0f * s));
-            target_h = static_cast<int>(std::lround((perf_res_ == PerfResource::Gpu0 ? 370.0f : 310.0f) * s));
+            target_h = static_cast<int>(std::lround((perf_sel_.kind == PerfKind::Gpu ? 370.0f : 310.0f) * s));
         }
         SetWindowPos(hwnd_, always_on_top_ ? HWND_TOPMOST : HWND_NOTOPMOST,
                      cur_rc.left, cur_rc.top, target_w, target_h, SWP_NOACTIVATE);
@@ -1709,7 +1785,7 @@ void AppWindow::start_page_transition(NavPage old_page, NavPage new_page) {
     update_smooth_graph_pacer();
 }
 
-void AppWindow::start_perf_transition(PerfResource old_res, PerfResource new_res) {
+void AppWindow::start_perf_transition(PerfSelection old_res, PerfSelection new_res) {
     if (!hwnd_ || !animations_enabled_ || summary_mode_ != SummaryMode::None || rail_anim_active_ || old_res == new_res) {
         finish_page_transition();
         return;
@@ -1723,7 +1799,9 @@ void AppWindow::start_perf_transition(PerfResource old_res, PerfResource new_res
     anim_kind_ = TransitionKind::PerfHardware;
     anim_duration_ms_ = kPerfAnimDurationMs;
     anim_region_ = right_pane;
-    anim_direction_ = (static_cast<int>(new_res) > static_cast<int>(old_res)) ? 1 : -1;
+    const int old_k = pack_perf_sel(old_res);
+    const int new_k = pack_perf_sel(new_res);
+    anim_direction_ = (new_k > old_k) ? 1 : -1;
 
     LARGE_INTEGER now{};
     QueryPerformanceCounter(&now);
@@ -2616,19 +2694,19 @@ void AppWindow::on_left_down(float x, float y, bool double_click) {
             case HitPerfSelect: {
                 pressed_hit_kind_ = 0;
                 pressed_hit_param_ = -1;
-                const auto next_res = static_cast<PerfResource>(it->param);
+                const PerfSelection next_res = unpack_perf_sel(it->param);
                 if (double_click) {
-                    perf_res_ = next_res;
+                    perf_sel_ = next_res;
                     if (summary_mode_ == SummaryMode::None) {
                         set_summary_mode(SummaryMode::Overview);
                     } else {
                         set_summary_mode(SummaryMode::None);
                     }
                 } else {
-                    const auto old_res = perf_res_;
+                    const PerfSelection old_res = perf_sel_;
                     if (old_res != next_res) {
                         start_perf_transition(old_res, next_res);
-                        perf_res_ = next_res;
+                        perf_sel_ = next_res;
                     }
                     InvalidateRect(hwnd_, nullptr, FALSE);
                 }
@@ -2854,7 +2932,7 @@ void AppWindow::on_right_down(float x, float y) {
         }
         if (it->kind == HitPerfSelect || it->kind == HitPerfPaneArea) {
             if (it->kind == HitPerfSelect) {
-                perf_res_ = static_cast<PerfResource>(it->param);
+                perf_sel_ = unpack_perf_sel(it->param);
                 InvalidateRect(hwnd_, nullptr, FALSE);
             }
             show_perf_context_menu();
@@ -2869,8 +2947,10 @@ void AppWindow::show_gpu_engine_menu(int slot_idx) {
     HMENU menu = CreatePopupMenu();
     if (!menu) return;
 
-    const auto& engs = hw_specs_.gpu.engines;
-    const int cur_idx = gpu_quad_slots_[slot_idx];
+    const size_t gi = hw_specs_.gpus.empty() ? 0 : std::clamp<size_t>(static_cast<size_t>(std::max(0, perf_sel_.index)), 0, hw_specs_.gpus.size() - 1);
+    const auto& engs = hw_specs_.gpus.empty() ? hw_specs_.gpu.engines : hw_specs_.gpus[gi].engines;
+    const size_t gs = std::min<size_t>(gi, gpu_quad_slots_.size() - 1);
+    const int cur_idx = gpu_quad_slots_[gs][static_cast<size_t>(slot_idx)];
     for (size_t i = 0; i < engs.size() && i < 40; ++i) {
         wchar_t wlbl[96]{};
         MultiByteToWideChar(CP_UTF8, 0, engs[i].label.c_str(), -1, wlbl, 96);
@@ -2948,7 +3028,7 @@ void AppWindow::show_perf_context_menu() {
     if (summary_mode_ != SummaryMode::None) {
         AppendMenuW(menu, MF_STRING, CmdPerfExitSummary, L"退出摘要视图");
     }
-    if (perf_res_ == PerfResource::Cpu) {
+    if (perf_sel_.kind == PerfKind::Cpu) {
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(menu, MF_STRING | (cpu_logical_grid_ ? MF_CHECKED : MF_UNCHECKED),
                     CmdPerfToggleCpuGrid, L"将图形更改为：逻辑处理器");
@@ -3058,9 +3138,12 @@ void AppWindow::on_command(UINT cmd_id) {
 
     if (cmd_id >= CmdGpuEngineBase && cmd_id < CmdGpuEngineBase + 50) {
         const int eng_idx = static_cast<int>(cmd_id - CmdGpuEngineBase);
+        const size_t gi = hw_specs_.gpus.empty() ? 0 : std::clamp<size_t>(static_cast<size_t>(std::max(0, perf_sel_.index)), 0, hw_specs_.gpus.size() - 1);
+        const auto& engs = hw_specs_.gpus.empty() ? hw_specs_.gpu.engines : hw_specs_.gpus[gi].engines;
+        const size_t gs = std::min<size_t>(gi, gpu_quad_slots_.size() - 1);
         if (gpu_menu_target_slot_ >= 0 && gpu_menu_target_slot_ < 4 &&
-            static_cast<size_t>(eng_idx) < hw_specs_.gpu.engines.size()) {
-            gpu_quad_slots_[gpu_menu_target_slot_] = eng_idx;
+            static_cast<size_t>(eng_idx) < engs.size()) {
+            gpu_quad_slots_[gs][static_cast<size_t>(gpu_menu_target_slot_)] = eng_idx;
             InvalidateRect(hwnd_, nullptr, FALSE);
         }
         return;
@@ -3167,6 +3250,17 @@ void AppWindow::on_command(UINT cmd_id) {
 }
 
 void AppWindow::on_mouse_wheel(int delta, bool shift_down) {
+    const bool scroll_perf_cards = (summary_mode_ == SummaryMode::Overview) ||
+                                   (summary_mode_ == SummaryMode::None && page_ == NavPage::Performance &&
+                                    point_in_rect(hover_x_, hover_y_, perf_left_pane_rect_));
+    if (scroll_perf_cards) {
+        if (perf_cards_max_scroll_ > 0.0f) {
+            perf_cards_scroll_y_ -= (static_cast<float>(delta) / 120.0f) * 68.0f;
+            perf_cards_scroll_y_ = std::clamp(perf_cards_scroll_y_, 0.0f, perf_cards_max_scroll_);
+            InvalidateRect(hwnd_, nullptr, FALSE);
+        }
+        return;
+    }
     if (summary_mode_ != SummaryMode::None) return;
 
     if (shift_down && max_scroll_x_ > 0.0f) {
@@ -3274,7 +3368,7 @@ void AppWindow::on_key_down(WPARAM vk) {
             switch_page(static_cast<NavPage>(vk - '1'));
             return;
         }
-        if (mods == 0 && vk == 'G' && page_ == NavPage::Performance && perf_res_ == PerfResource::Cpu) {
+        if (mods == 0 && vk == 'G' && page_ == NavPage::Performance && perf_sel_.kind == PerfKind::Cpu) {
             cpu_logical_grid_ = !cpu_logical_grid_;
             InvalidateRect(hwnd_, nullptr, FALSE);
             return;
@@ -3772,13 +3866,13 @@ void AppWindow::draw_summary_view(const theme::SemanticTheme& t, float w, float 
         renderer_.draw_card(body, t, 8.0f);
         add_hit(body, HitPerfPaneArea);
         const RectF inner = make_rect(body.left + 12.0f, body.top + 8.0f, body.right - 12.0f, body.bottom - 8.0f);
-        switch (perf_res_) {
-            case PerfResource::Cpu: draw_perf_cpu(t, inner, true); break;
-            case PerfResource::Memory: draw_perf_memory(t, inner, true); break;
-            case PerfResource::Disk: draw_perf_disk(t, inner, true); break;
-            case PerfResource::Network: draw_perf_network(t, inner, true); break;
-            case PerfResource::Gpu0: draw_perf_gpu(t, inner, true); break;
-            case PerfResource::Npu0: draw_perf_npu(t, inner, true); break;
+        switch (perf_sel_.kind) {
+            case PerfKind::Cpu: draw_perf_cpu(t, inner, true, perf_sel_.index); break;
+            case PerfKind::Memory: draw_perf_memory(t, inner, true); break;
+            case PerfKind::Disk: draw_perf_disk(t, inner, true, perf_sel_.index); break;
+            case PerfKind::Network: draw_perf_network(t, inner, true, perf_sel_.index); break;
+            case PerfKind::Gpu: draw_perf_gpu(t, inner, true, perf_sel_.index); break;
+            case PerfKind::Npu: draw_perf_npu(t, inner, true); break;
         }
     }
 }
@@ -4161,57 +4255,90 @@ void AppWindow::draw_processes_page(const theme::SemanticTheme& t, RectF area) {
 // PAGE 2: PERFORMANCE (3-Line Cards + Zero-Void Detail Pane + GPU Engine Dropdowns)
 // =================================================================================================
 void AppWindow::draw_perf_left_cards(const theme::SemanticTheme& t, RectF left_pane) {
-    const int card_count = 4 + (hw_specs_.gpu.available ? 1 : 0) + (hw_specs_.npu.available ? 1 : 0);
+    perf_left_pane_rect_ = left_pane;
+
+    const int cpu_cards = std::max(1, static_cast<int>(hw_specs_.cpu.socket_list.size()));
+    const int disk_cards = std::max(1, static_cast<int>(hw_specs_.disks.size()));
+    const int nic_cards = std::max(1, static_cast<int>(hw_specs_.nics.size()));
+    const int gpu_cards = static_cast<int>(hw_specs_.gpus.size());
+    const int card_count = cpu_cards + 1 + disk_cards + nic_cards + gpu_cards + (hw_specs_.npu.available ? 1 : 0);
+
     const float gap = std::clamp(left_pane.height() * 0.009f, 4.0f, 7.0f);
-    const float card_h = std::clamp((left_pane.height() - gap * static_cast<float>(std::max(1, card_count - 1))) /
-                                        static_cast<float>(std::max(1, card_count)),
-                                    56.0f, 72.0f);
-    const float mg_w = std::clamp(left_pane.width() * 0.21f, 38.0f, 54.0f);
+    // Keep cards readable and enable smooth vertical scrolling when many disks/NICs/GPUs/CPUs exist
+    const float raw_fit_h = (left_pane.height() - gap * static_cast<float>(std::max(1, card_count - 1))) /
+                            static_cast<float>(std::max(1, card_count));
+    const float card_h = std::clamp(raw_fit_h, 58.0f, 72.0f);
+    const float total_h = static_cast<float>(card_count) * card_h + static_cast<float>(std::max(0, card_count - 1)) * gap;
+    perf_cards_max_scroll_ = std::max(0.0f, total_h - left_pane.height());
+    perf_cards_scroll_y_ = std::clamp(perf_cards_scroll_y_, 0.0f, perf_cards_max_scroll_);
+
+    const bool has_scroll = (perf_cards_max_scroll_ > 1.0f);
+    const float card_right = has_scroll ? (left_pane.right - 7.0f) : left_pane.right;
+    const float mg_w = std::clamp((card_right - left_pane.left) * 0.21f, 38.0f, 54.0f);
     const float mg_pad_y = std::clamp(card_h * 0.13f, 7.0f, 10.0f);
-    float y = left_pane.top;
+    float y = left_pane.top - perf_cards_scroll_y_;
 
-    auto draw_res_card = [&](PerfResource id, const wchar_t* line1_type, const char* line2_model, const char* line3_metric,
+    renderer_.push_clip(left_pane);
+
+    auto draw_res_card = [&](PerfSelection sel, const wchar_t* line1_type, const char* line2_model, const char* line3_metric,
                              const core::RingBuffer<float, core::kHistoryCapacity>& hist, float max_v, theme::Color col) {
-        if (y + card_h > left_pane.bottom + 4.0f) return;
-        const RectF r = make_rect(left_pane.left, y, left_pane.right, y + card_h);
-        const bool active = (perf_res_ == id);
-        const bool hov = point_in_rect(hover_x_, hover_y_, r);
-        const bool prs = is_pressed(HitPerfSelect, static_cast<int>(id));
+        if (y + card_h >= left_pane.top - 2.0f && y <= left_pane.bottom + 2.0f) {
+            const RectF r = make_rect(left_pane.left, y, card_right, y + card_h);
+            const int packed = pack_perf_sel(sel);
+            const bool active = (perf_sel_ == sel);
+            const bool hov = point_in_rect(hover_x_, hover_y_, left_pane) && point_in_rect(hover_x_, hover_y_, r);
+            const bool prs = is_pressed(HitPerfSelect, packed);
 
-        const theme::Color sel_bg = theme::blend_over(t.surface_selected, t.surface_card);
-        const theme::Color hov_bg = theme::blend_over(t.surface_hover, t.surface_card);
-        const theme::Color prs_bg = theme::blend_over(theme::with_alpha(col, 0.12f), t.surface_card);
-        const theme::Color card_bg = prs ? prs_bg : (active ? sel_bg : (hov ? hov_bg : t.surface_card));
+            const theme::Color sel_bg = theme::blend_over(t.surface_selected, t.surface_card);
+            const theme::Color hov_bg = theme::blend_over(t.surface_hover, t.surface_card);
+            const theme::Color prs_bg = theme::blend_over(theme::with_alpha(col, 0.12f), t.surface_card);
+            const theme::Color card_bg = prs ? prs_bg : (active ? sel_bg : (hov ? hov_bg : t.surface_card));
 
-        renderer_.fill_rounded_rect(r, 8.0f, card_bg);
-        renderer_.stroke_rounded_rect(r, 8.0f, (active || prs) ? col : (hov ? theme::blend_over(theme::with_alpha(col, 0.42f), t.border_subtle) : t.border_subtle), (active || prs) ? 1.35f : 1.0f);
-        if (active) {
-            renderer_.fill_rounded_rect(make_rect(r.left + 2.0f, r.top + 10.0f, r.left + 5.2f, r.bottom - 10.0f), 2.0f, col);
+            renderer_.fill_rounded_rect(r, 8.0f, card_bg);
+            renderer_.stroke_rounded_rect(r, 8.0f, (active || prs) ? col : (hov ? theme::blend_over(theme::with_alpha(col, 0.42f), t.border_subtle) : t.border_subtle), (active || prs) ? 1.35f : 1.0f);
+            if (active) {
+                renderer_.fill_rounded_rect(make_rect(r.left + 2.0f, r.top + 10.0f, r.left + 5.2f, r.bottom - 10.0f), 2.0f, col);
+            }
+
+            const RectF mg = make_rect(r.left + 9.0f, r.top + mg_pad_y, r.left + 9.0f + mg_w, r.bottom - mg_pad_y);
+            renderer_.draw_sparkline(mg, hist, max_v, col);
+
+            const float tx = mg.right + 7.0f;
+            const float tr = r.right - 6.0f;
+            const float l1_h = card_h * 0.31f;
+            const float l2_h = card_h * 0.28f;
+            renderer_.draw_text(line1_type, make_rect(tx, r.top + 4.0f, tr, r.top + 4.0f + l1_h), t.text_primary, FontStyle::BodyMedium);
+            renderer_.draw_text_utf8(line2_model, make_rect(tx, r.top + 4.0f + l1_h, tr, r.top + 4.0f + l1_h + l2_h), t.text_secondary, FontStyle::Small);
+            renderer_.draw_text_utf8(line3_metric, make_rect(tx, r.top + 4.0f + l1_h + l2_h, tr, r.bottom - 3.0f), t.text_muted, FontStyle::MonoSmall);
+
+            const RectF hit_r = make_rect(r.left, std::max(r.top, left_pane.top), r.right, std::min(r.bottom, left_pane.bottom));
+            add_hit(hit_r, HitPerfSelect, packed);
         }
-
-        const RectF mg = make_rect(r.left + 9.0f, r.top + mg_pad_y, r.left + 9.0f + mg_w, r.bottom - mg_pad_y);
-        renderer_.draw_sparkline(mg, hist, max_v, col);
-
-        const float tx = mg.right + 7.0f;
-        const float tr = r.right - 6.0f;
-        const float l1_h = card_h * 0.31f;
-        const float l2_h = card_h * 0.28f;
-        renderer_.draw_text(line1_type, make_rect(tx, r.top + 4.0f, tr, r.top + 4.0f + l1_h), t.text_primary, FontStyle::BodyMedium);
-        renderer_.draw_text_utf8(line2_model, make_rect(tx, r.top + 4.0f + l1_h, tr, r.top + 4.0f + l1_h + l2_h), t.text_secondary, FontStyle::Small);
-        renderer_.draw_text_utf8(line3_metric, make_rect(tx, r.top + 4.0f + l1_h + l2_h, tr, r.bottom - 3.0f), t.text_muted, FontStyle::MonoSmall);
-
-        add_hit(r, HitPerfSelect, static_cast<int>(id));
         y += card_h + gap;
     };
 
     char m2[96], m3[96];
+    wchar_t tbuf[96];
 
-    ht::win::fmt_a(m3, sizeof(m3), "%.0f%%  %.2f GHz", snapshot_.sys.total_cpu_percent,
-                  static_cast<double>(hw_specs_.cpu.current_mhz) / 1000.0);
-    draw_res_card(PerfResource::Cpu, L"CPU",
-                  hw_specs_.cpu.short_name.empty() ? hw_specs_.cpu.brand_name.c_str() : hw_specs_.cpu.short_name.c_str(),
-                  m3, snapshot_.cpu_history, 100.0f, t.cpu_color);
+    // 1. CPU(s)
+    if (hw_specs_.cpu.socket_list.size() > 1) {
+        for (size_t si = 0; si < hw_specs_.cpu.socket_list.size(); ++si) {
+            const auto& sock = hw_specs_.cpu.socket_list[si];
+            ht::win::fmt_w(tbuf, 96, L"CPU %u", sock.socket_index);
+            ht::win::fmt_a(m3, sizeof(m3), "%.0f%%  %.2f GHz", sock.util_percent, static_cast<double>(sock.current_mhz) / 1000.0);
+            draw_res_card({PerfKind::Cpu, static_cast<int>(si)}, tbuf,
+                          sock.short_name.empty() ? sock.brand_name.c_str() : sock.short_name.c_str(),
+                          m3, sock.util_history, 100.0f, t.cpu_color);
+        }
+    } else {
+        ht::win::fmt_a(m3, sizeof(m3), "%.0f%%  %.2f GHz", snapshot_.sys.total_cpu_percent,
+                      static_cast<double>(hw_specs_.cpu.current_mhz) / 1000.0);
+        draw_res_card({PerfKind::Cpu, 0}, L"CPU",
+                      hw_specs_.cpu.short_name.empty() ? hw_specs_.cpu.brand_name.c_str() : hw_specs_.cpu.short_name.c_str(),
+                      m3, snapshot_.cpu_history, 100.0f, t.cpu_color);
+    }
 
+    // 2. Memory
     const double u_gb = static_cast<double>(snapshot_.sys.mem_used_bytes) / (1024.0 * 1024.0 * 1024.0);
     const double t_gb = std::max(0.1, static_cast<double>(snapshot_.sys.mem_total_bytes) / (1024.0 * 1024.0 * 1024.0));
     if (hw_specs_.ram_hw.speed_mts > 0) {
@@ -4222,41 +4349,85 @@ void AppWindow::draw_perf_left_cards(const theme::SemanticTheme& t, RectF left_p
         ht::win::fmt_a(m2, sizeof(m2), "%s", hw_specs_.ram_hw.mem_type.empty() ? "物理内存" : hw_specs_.ram_hw.mem_type.c_str());
     }
     ht::win::fmt_a(m3, sizeof(m3), "%.1f/%.1f GB (%.0f%%)", u_gb, t_gb, snapshot_.sys.mem_load_percent);
-    draw_res_card(PerfResource::Memory, L(i18n::S::PerfMemory), m2, m3, snapshot_.mem_history, 100.0f, t.mem_color);
+    draw_res_card({PerfKind::Memory, 0}, L(i18n::S::PerfMemory), m2, m3, snapshot_.mem_history, 100.0f, t.mem_color);
 
-    char rb[24], wb[24];
-    const uint64_t disk_r = hw_specs_.disk_hw.has_ioctl_rates ? hw_specs_.disk_hw.read_bps : snapshot_.sys.disk_read_bps;
-    const uint64_t disk_w = hw_specs_.disk_hw.has_ioctl_rates ? hw_specs_.disk_hw.write_bps : snapshot_.sys.disk_write_bps;
-    core::ProcessModel::format_rate(disk_r, rb, sizeof(rb));
-    core::ProcessModel::format_rate(disk_w, wb, sizeof(wb));
-    ht::win::fmt_a(m3, sizeof(m3), "%.0f%%  %s/%s", hw_specs_.disk_hw.active_percent, rb, wb);
-    draw_res_card(PerfResource::Disk, L(i18n::S::PerfDisk0),
-                  hw_specs_.disk_hw.media_type.empty() ? "SSD" : hw_specs_.disk_hw.media_type.c_str(),
-                  m3, hw_specs_.disk_active_history, 100.0f, t.disk_color);
-
-    const auto n_scale = auto_scale_net_bps(hw_specs_.net_rx_bps_history, hw_specs_.net_tx_bps_history);
-    char rx[24], tx[24];
-    format_mbps(snapshot_.sys.net_recv_bps, rx, sizeof(rx));
-    format_mbps(snapshot_.sys.net_send_bps, tx, sizeof(tx));
-    const char* net_line2 = (!hw_specs_.net.ssid.empty()) ? hw_specs_.net.ssid.c_str()
-                                                          : (hw_specs_.net.name.empty() ? "—" : hw_specs_.net.name.c_str());
-    ht::win::fmt_a(m3, sizeof(m3), "收 %s  发 %s", rx, tx);
-    draw_res_card(PerfResource::Network, hw_specs_.net.type_label == "Wi-Fi" ? L"WLAN" : L(i18n::S::PerfEthernet),
-                  net_line2, m3, hw_specs_.net_rx_bps_history, n_scale.ceiling, t.net_color);
-
-    if (hw_specs_.gpu.available) {
-        const auto& g = hw_specs_.gpu;
-        const double vram_gb = static_cast<double>(g.dedicated_used_bytes + g.shared_used_bytes) / (1024.0 * 1024.0 * 1024.0);
-        ht::win::fmt_a(m3, sizeof(m3), "%.0f%%  (显存 %.1f GB)", g.util_overall, vram_gb);
-        draw_res_card(PerfResource::Gpu0, L"GPU 0", g.name.c_str(), m3, g.util_history, 100.0f, t.gpu_color);
+    // 3. Disk(s) with real dynamic drive letters per physical drive!
+    const size_t dcnt = std::max<size_t>(1, hw_specs_.disks.size());
+    for (size_t di = 0; di < dcnt; ++di) {
+        const auto& d = hw_specs_.disks.empty() ? hw_specs_.disk_hw : hw_specs_.disks[di];
+        wchar_t wletters[64]{};
+        if (!d.drive_letters.empty()) {
+            MultiByteToWideChar(CP_UTF8, 0, d.drive_letters.c_str(), -1, wletters, 64);
+            ht::win::fmt_w(tbuf, 96, L"%ls %u (%ls)", L(i18n::S::PerfDisk), d.disk_index, wletters);
+        } else {
+            ht::win::fmt_w(tbuf, 96, L"%ls %u", L(i18n::S::PerfDisk), d.disk_index);
+        }
+        char rb[24], wb[24];
+        const uint64_t disk_r = d.has_ioctl_rates ? d.read_bps : snapshot_.sys.disk_read_bps;
+        const uint64_t disk_w = d.has_ioctl_rates ? d.write_bps : snapshot_.sys.disk_write_bps;
+        core::ProcessModel::format_rate(disk_r, rb, sizeof(rb));
+        core::ProcessModel::format_rate(disk_w, wb, sizeof(wb));
+        ht::win::fmt_a(m3, sizeof(m3), "%.0f%%  %s/%s", d.active_percent, rb, wb);
+        const auto& dhist = hw_specs_.disks.empty() ? hw_specs_.disk_active_history : d.active_history;
+        draw_res_card({PerfKind::Disk, static_cast<int>(di)}, tbuf,
+                      d.media_type.empty() ? "SSD" : d.media_type.c_str(),
+                      m3, dhist, 100.0f, t.disk_color);
     }
 
+    // 4. Network Adapter(s)
+    int wifi_seen = 0, eth_seen = 0;
+    const size_t ncnt = std::max<size_t>(1, hw_specs_.nics.size());
+    for (size_t ni = 0; ni < ncnt; ++ni) {
+        const auto& n = hw_specs_.nics.empty() ? hw_specs_.net : hw_specs_.nics[ni];
+        const bool is_wifi = (n.type_label == "Wi-Fi");
+        if (is_wifi) {
+            ++wifi_seen;
+            if (wifi_seen == 1) ht::win::fmt_w(tbuf, 96, L"WLAN");
+            else ht::win::fmt_w(tbuf, 96, L"WLAN %d", wifi_seen);
+        } else {
+            ++eth_seen;
+            if (eth_seen == 1) ht::win::fmt_w(tbuf, 96, L"%ls", L(i18n::S::PerfEthernet));
+            else ht::win::fmt_w(tbuf, 96, L"%ls %d", L(i18n::S::PerfEthernet), eth_seen);
+        }
+        const auto& rx_h = hw_specs_.nics.empty() ? hw_specs_.net_rx_bps_history : n.rx_bits_history;
+        const auto& tx_h = hw_specs_.nics.empty() ? hw_specs_.net_tx_bps_history : n.tx_bits_history;
+        const auto n_scale = auto_scale_net_bps(rx_h, tx_h);
+        const uint64_t rxb = hw_specs_.nics.empty() ? snapshot_.sys.net_recv_bps : (n.luid_value ? n.rx_bps : snapshot_.sys.net_recv_bps);
+        const uint64_t txb = hw_specs_.nics.empty() ? snapshot_.sys.net_send_bps : (n.luid_value ? n.tx_bps : snapshot_.sys.net_send_bps);
+        char rx[24], tx[24];
+        format_mbps(rxb, rx, sizeof(rx));
+        format_mbps(txb, tx, sizeof(tx));
+        const char* net_line2 = (!n.ssid.empty()) ? n.ssid.c_str() : (n.name.empty() ? "—" : n.name.c_str());
+        ht::win::fmt_a(m3, sizeof(m3), "收 %s  发 %s", rx, tx);
+        draw_res_card({PerfKind::Network, static_cast<int>(ni)}, tbuf, net_line2, m3, rx_h, n_scale.ceiling, t.net_color);
+    }
+
+    // 5. GPU(s)
+    for (size_t gi = 0; gi < hw_specs_.gpus.size(); ++gi) {
+        const auto& g = hw_specs_.gpus[gi];
+        ht::win::fmt_w(tbuf, 96, L"GPU %u", g.gpu_index);
+        const double vram_gb = static_cast<double>(g.dedicated_used_bytes + g.shared_used_bytes) / (1024.0 * 1024.0 * 1024.0);
+        ht::win::fmt_a(m3, sizeof(m3), "%.0f%%  (显存 %.1f GB)", g.util_overall, vram_gb);
+        draw_res_card({PerfKind::Gpu, static_cast<int>(gi)}, tbuf, g.name.c_str(), m3, g.util_history, 100.0f, t.gpu_color);
+    }
+
+    // 6. NPU
     if (hw_specs_.npu.available) {
         const auto& n = hw_specs_.npu;
         const double sh_mb = static_cast<double>(n.shared_used_bytes) / (1024.0 * 1024.0);
         if (sh_mb >= 1024.0) ht::win::fmt_a(m3, sizeof(m3), "%.0f%%  (%.1f GB)", n.util_percent, sh_mb / 1024.0);
         else ht::win::fmt_a(m3, sizeof(m3), "%.0f%%  (%.0f MB)", n.util_percent, sh_mb);
-        draw_res_card(PerfResource::Npu0, L"NPU 0", n.name.c_str(), m3, n.util_history, 100.0f, t.npu_color);
+        draw_res_card({PerfKind::Npu, 0}, L"NPU 0", n.name.c_str(), m3, n.util_history, 100.0f, t.npu_color);
+    }
+
+    renderer_.pop_clip();
+
+    if (has_scroll) {
+        const float track_h = left_pane.height();
+        const float thumb_h = std::max(24.0f, track_h * (track_h / total_h));
+        const float thumb_y = left_pane.top + (track_h - thumb_h) * (perf_cards_scroll_y_ / perf_cards_max_scroll_);
+        renderer_.fill_rounded_rect(make_rect(left_pane.right - 3.5f, thumb_y, left_pane.right - 0.5f, thumb_y + thumb_h),
+                                    2.0f, theme::with_alpha(t.text_muted, 0.45f));
     }
 }
 
@@ -4274,29 +4445,42 @@ void AppWindow::draw_performance_page(const theme::SemanticTheme& t, RectF area)
     const float pad_x = std::clamp(right_pane.width() * 0.024f, 10.0f, 18.0f);
     const float pad_y = std::clamp(right_pane.height() * 0.018f, 8.0f, 12.0f);
     const RectF inner = make_rect(right_pane.left + pad_x, right_pane.top + pad_y, right_pane.right - pad_x, right_pane.bottom - pad_y);
-    switch (perf_res_) {
-        case PerfResource::Cpu: draw_perf_cpu(t, inner, false); break;
-        case PerfResource::Memory: draw_perf_memory(t, inner, false); break;
-        case PerfResource::Disk: draw_perf_disk(t, inner, false); break;
-        case PerfResource::Network: draw_perf_network(t, inner, false); break;
-        case PerfResource::Gpu0: draw_perf_gpu(t, inner, false); break;
-        case PerfResource::Npu0: draw_perf_npu(t, inner, false); break;
+    switch (perf_sel_.kind) {
+        case PerfKind::Cpu: draw_perf_cpu(t, inner, false, perf_sel_.index); break;
+        case PerfKind::Memory: draw_perf_memory(t, inner, false); break;
+        case PerfKind::Disk: draw_perf_disk(t, inner, false, perf_sel_.index); break;
+        case PerfKind::Network: draw_perf_network(t, inner, false, perf_sel_.index); break;
+        case PerfKind::Gpu: draw_perf_gpu(t, inner, false, perf_sel_.index); break;
+        case PerfKind::Npu: draw_perf_npu(t, inner, false); break;
     }
 }
 
-void AppWindow::draw_perf_cpu(const theme::SemanticTheme& t, RectF pane, bool compact_graph_only) {
+void AppWindow::draw_perf_cpu(const theme::SemanticTheme& t, RectF pane, bool compact_graph_only, int socket_idx) {
+    const bool multi_sock = (hw_specs_.cpu.socket_list.size() > 1);
+    const size_t si = multi_sock ? std::clamp<size_t>(static_cast<size_t>(std::max(0, socket_idx)), 0, hw_specs_.cpu.socket_list.size() - 1) : 0;
+    const auto* sock = multi_sock ? &hw_specs_.cpu.socket_list[si] : nullptr;
+    const float disp_util = sock ? sock->util_percent : snapshot_.sys.total_cpu_percent;
+    const float disp_kern = sock ? sock->kernel_percent : snapshot_.sys.kernel_cpu_percent;
+    const uint32_t disp_mhz = sock ? sock->current_mhz : hw_specs_.cpu.current_mhz;
+    const std::string& disp_brand = sock ? sock->brand_name : hw_specs_.cpu.brand_name;
+    const auto& disp_hist = sock ? sock->util_history : snapshot_.cpu_history;
+    const auto& disp_khist = sock ? sock->kernel_history : snapshot_.kernel_history;
+
+    wchar_t cpu_title[32];
+    if (multi_sock) ht::win::fmt_w(cpu_title, 32, L"CPU %u", sock->socket_index);
+    else ht::win::fmt_w(cpu_title, 32, L"CPU");
+
     char sub[64];
-    ht::win::fmt_a(sub, sizeof(sub), "%.1f%%  %.2f GHz", snapshot_.sys.total_cpu_percent,
-                  static_cast<double>(hw_specs_.cpu.current_mhz) / 1000.0);
-    renderer_.draw_text(L"CPU", make_rect(pane.left, pane.top, pane.left + 64.0f, pane.top + 26.0f),
+    ht::win::fmt_a(sub, sizeof(sub), "%.1f%%  %.2f GHz", disp_util, static_cast<double>(disp_mhz) / 1000.0);
+    renderer_.draw_text(cpu_title, make_rect(pane.left, pane.top, pane.left + 84.0f, pane.top + 26.0f),
                         t.text_primary, compact_graph_only ? FontStyle::Heading : FontStyle::Title);
     if (compact_graph_only) {
-        renderer_.draw_text_utf8(sub, make_rect(pane.left + 64.0f, pane.top + 2.0f, pane.right, pane.top + 24.0f),
+        renderer_.draw_text_utf8(sub, make_rect(pane.left + 72.0f, pane.top + 2.0f, pane.right, pane.top + 24.0f),
                                  t.cpu_color, FontStyle::Heading, TextAlign::Right);
     } else {
         const wchar_t* tog_lbl = cpu_logical_grid_ ? L(i18n::S::PerfToggleOverall) : L(i18n::S::PerfToggleLogical);
         const float tog_w = measure_button_w(theme::lucide::IconId::Count, tog_lbl, 110.0f);
-        renderer_.draw_text_utf8(hw_specs_.cpu.brand_name, make_rect(pane.left + 68.0f, pane.top + 4.0f, pane.right - tog_w - 10.0f, pane.top + 26.0f),
+        renderer_.draw_text_utf8(disp_brand, make_rect(pane.left + 86.0f, pane.top + 4.0f, pane.right - tog_w - 10.0f, pane.top + 26.0f),
                                  t.text_secondary, FontStyle::Heading, TextAlign::Right);
         const RectF tog = make_rect(pane.right - tog_w, pane.top + 1.0f, pane.right, pane.top + 27.0f);
         draw_action_button(t, tog, theme::lucide::IconId::Count, tog_lbl, t.accent, HitCpuGraphToggle, true, 0, cpu_logical_grid_);
@@ -4310,19 +4494,31 @@ void AppWindow::draw_perf_cpu(const theme::SemanticTheme& t, RectF pane, bool co
         Renderer::ChartHoverSpec hv{hover_x_, hover_y_, tick_sec, Renderer::ChartValueUnit::Percent, 1.0f, L(i18n::S::PerfUtilization), L(i18n::S::PerfKernelTime)};
         renderer_.draw_text(L"% 利用率 (实线: 总计 · 虚线: 内核时间)",
                             make_rect(chart_r.left, chart_r.top, chart_r.right - 46.0f, chart_r.top + 16.0f), t.text_muted, FontStyle::Small);
-        renderer_.draw_area_chart(chart_r, snapshot_.cpu_history, &snapshot_.kernel_history, 100.0f,
+        renderer_.draw_area_chart(chart_r, disp_hist, &disp_khist, 100.0f,
                                   t.cpu_color, t.cpu_kernel_color, t, true, L"100%", true, &hv);
     } else {
-        const uint32_t cores = std::min<uint32_t>(snapshot_.sys.logical_cores, static_cast<uint32_t>(core::HardwareSpecs::kTrackedCores));
-        const uint32_t cols = (cores <= 4) ? 2 : ((cores <= 16) ? 4 : 8);
-        const uint32_t rows = (cores + cols - 1) / cols;
+        std::vector<uint32_t> show_cores;
+        if (sock && !sock->core_indices.empty()) {
+            for (uint32_t ci : sock->core_indices) {
+                if (ci < static_cast<uint32_t>(core::HardwareSpecs::kTrackedCores) && ci < snapshot_.sys.logical_cores) {
+                    show_cores.push_back(ci);
+                }
+            }
+        } else {
+            const uint32_t cores = std::min<uint32_t>(snapshot_.sys.logical_cores, static_cast<uint32_t>(core::HardwareSpecs::kTrackedCores));
+            for (uint32_t c = 0; c < cores; ++c) show_cores.push_back(c);
+        }
+        const uint32_t ncores = std::max<uint32_t>(1, static_cast<uint32_t>(show_cores.size()));
+        const uint32_t cols = (ncores <= 4) ? 2 : ((ncores <= 16) ? 4 : 8);
+        const uint32_t rows = (ncores + cols - 1) / cols;
         const float gap = 6.0f;
         const float cw = (chart_r.width() - gap * static_cast<float>(cols - 1)) / static_cast<float>(cols);
         const float ch = (chart_r.height() - gap * static_cast<float>(rows - 1)) / static_cast<float>(rows);
         Renderer::ChartHoverSpec hv{hover_x_, hover_y_, tick_sec, Renderer::ChartValueUnit::Percent, 1.0f, nullptr, nullptr};
-        for (uint32_t c = 0; c < cores; ++c) {
-            const float x0 = chart_r.left + static_cast<float>(c % cols) * (cw + gap);
-            const float y0 = chart_r.top + static_cast<float>(c / cols) * (ch + gap);
+        for (uint32_t k = 0; k < show_cores.size(); ++k) {
+            const uint32_t c = show_cores[k];
+            const float x0 = chart_r.left + static_cast<float>(k % cols) * (cw + gap);
+            const float y0 = chart_r.top + static_cast<float>(k / cols) * (ch + gap);
             const RectF cell = make_rect(x0, y0, x0 + cw, y0 + ch);
             renderer_.draw_mini_core_graph(cell, hw_specs_.core_histories[c], t.cpu_color, t, &hv);
             char lbl[24];
@@ -4344,9 +4540,9 @@ void AppWindow::draw_perf_cpu(const theme::SemanticTheme& t, RectF pane, bool co
     };
 
     char b[48];
-    ht::win::fmt_a(b, sizeof(b), "%.1f%%", snapshot_.sys.total_cpu_percent); draw_metric(pane.left, bot_y, L(i18n::S::PerfUtilization), b, t.cpu_color);
-    ht::win::fmt_a(b, sizeof(b), "%.2f GHz", static_cast<double>(hw_specs_.cpu.current_mhz) / 1000.0); draw_metric(pane.left + col_step, bot_y, L(i18n::S::PerfSpeed), b, t.text_primary);
-    ht::win::fmt_a(b, sizeof(b), "%.1f%%", snapshot_.sys.kernel_cpu_percent); draw_metric(pane.left + col_step * 2.0f, bot_y, L(i18n::S::PerfKernelTime), b, t.cpu_kernel_color);
+    ht::win::fmt_a(b, sizeof(b), "%.1f%%", disp_util); draw_metric(pane.left, bot_y, L(i18n::S::PerfUtilization), b, t.cpu_color);
+    ht::win::fmt_a(b, sizeof(b), "%.2f GHz", static_cast<double>(disp_mhz) / 1000.0); draw_metric(pane.left + col_step, bot_y, L(i18n::S::PerfSpeed), b, t.text_primary);
+    ht::win::fmt_a(b, sizeof(b), "%.1f%%", disp_kern); draw_metric(pane.left + col_step * 2.0f, bot_y, L(i18n::S::PerfKernelTime), b, t.cpu_kernel_color);
     ht::win::fmt_a(b, sizeof(b), "%u", snapshot_.sys.process_count); draw_metric(pane.left, bot_y + row_step, L(i18n::S::PerfProcesses), b, t.text_primary);
     ht::win::fmt_a(b, sizeof(b), "%u", snapshot_.sys.thread_count); draw_metric(pane.left + col_step, bot_y + row_step, L(i18n::S::PerfThreads), b, t.text_primary);
     ht::win::fmt_a(b, sizeof(b), "%u", snapshot_.sys.handle_count); draw_metric(pane.left + col_step * 2.0f, bot_y + row_step, L(i18n::S::PerfHandles), b, t.text_primary);
@@ -4357,18 +4553,21 @@ void AppWindow::draw_perf_cpu(const theme::SemanticTheme& t, RectF pane, bool co
     renderer_.draw_line(split_x - 8.0f, bot_y, split_x - 8.0f, pane.bottom, t.border_subtle, 1.0f);
     const float spec_x = split_x + 4.0f;
     const float spec_w = std::max(100.0f, pane.right - spec_x);
-    const float spec_step = std::clamp((pane.bottom - bot_y) / 8.0f, 17.5f, 20.5f);
+    const float spec_step = std::clamp((pane.bottom - bot_y) / (hw_specs_.cpu.numa_nodes > 1 ? 9.0f : 8.0f), 16.0f, 20.5f);
     float sy = bot_y;
     auto draw_spec = [&](const wchar_t* k, const char* v) {
-        if (sy + 17.0f > pane.bottom + 2.0f) return;
-        renderer_.draw_text(k, make_rect(spec_x, sy, spec_x + spec_w * 0.56f, sy + 17.0f), t.text_muted, FontStyle::Small);
-        renderer_.draw_text_utf8(v, make_rect(spec_x + spec_w * 0.36f, sy, pane.right, sy + 17.0f), t.text_primary, FontStyle::MonoSmall, TextAlign::Right);
+        if (sy + 16.0f > pane.bottom + 2.0f) return;
+        renderer_.draw_text(k, make_rect(spec_x, sy, spec_x + spec_w * 0.56f, sy + 16.0f), t.text_muted, FontStyle::Small);
+        renderer_.draw_text_utf8(v, make_rect(spec_x + spec_w * 0.36f, sy, pane.right, sy + 16.0f), t.text_primary, FontStyle::MonoSmall, TextAlign::Right);
         sy += spec_step;
     };
-    ht::win::fmt_a(b, sizeof(b), "%.2f GHz", static_cast<double>(hw_specs_.cpu.base_mhz) / 1000.0); draw_spec(L(i18n::S::PerfBaseSpeed), b);
+    ht::win::fmt_a(b, sizeof(b), "%.2f GHz", static_cast<double>(sock ? sock->base_mhz : hw_specs_.cpu.base_mhz) / 1000.0); draw_spec(L(i18n::S::PerfBaseSpeed), b);
     ht::win::fmt_a(b, sizeof(b), "%u", hw_specs_.cpu.sockets); draw_spec(L(i18n::S::PerfSockets), b);
-    ht::win::fmt_a(b, sizeof(b), "%u", hw_specs_.cpu.physical_cores); draw_spec(L(i18n::S::PerfCores), b);
-    ht::win::fmt_a(b, sizeof(b), "%u", hw_specs_.cpu.logical_cores); draw_spec(L(i18n::S::PerfLogicalProcs), b);
+    if (hw_specs_.cpu.numa_nodes > 1) {
+        ht::win::fmt_a(b, sizeof(b), "%u", hw_specs_.cpu.numa_nodes); draw_spec(L"NUMA:", b);
+    }
+    ht::win::fmt_a(b, sizeof(b), "%u", sock ? sock->physical_cores : hw_specs_.cpu.physical_cores); draw_spec(L(i18n::S::PerfCores), b);
+    ht::win::fmt_a(b, sizeof(b), "%u", sock ? sock->logical_cores : hw_specs_.cpu.logical_cores); draw_spec(L(i18n::S::PerfLogicalProcs), b);
     draw_spec(L(i18n::S::PerfVirtualization), hw_specs_.cpu.virtualization_enabled ? "Enabled" : "Disabled");
     format_cache_kb(hw_specs_.cpu.l1_cache_bytes, b, sizeof(b)); draw_spec(L"L1 缓存:", b);
     format_cache_kb(hw_specs_.cpu.l2_cache_bytes, b, sizeof(b)); draw_spec(L"L2 缓存:", b);
@@ -4473,27 +4672,43 @@ void AppWindow::draw_perf_memory(const theme::SemanticTheme& t, RectF pane, bool
     ht::win::fmt_a(b1, sizeof(b1), "%u KB", hw_specs_.page_size_bytes / 1024u); spec(L(i18n::S::PerfMemPageSize), b1);
 }
 
-void AppWindow::draw_perf_disk(const theme::SemanticTheme& t, RectF pane, bool compact_graph_only) {
-    renderer_.draw_text(L(i18n::S::PerfDisk0), make_rect(pane.left, pane.top, pane.left + 132.0f, pane.top + 26.0f),
+void AppWindow::draw_perf_disk(const theme::SemanticTheme& t, RectF pane, bool compact_graph_only, int disk_idx) {
+    const size_t di = hw_specs_.disks.empty() ? 0 : std::clamp<size_t>(static_cast<size_t>(std::max(0, disk_idx)), 0, hw_specs_.disks.size() - 1);
+    const auto& d = hw_specs_.disks.empty() ? hw_specs_.disk_hw : hw_specs_.disks[di];
+    const auto& dvols = hw_specs_.disks.empty() ? hw_specs_.volumes : d.volumes;
+    const auto& act_h = hw_specs_.disks.empty() ? hw_specs_.disk_active_history : d.active_history;
+    const auto& rd_h = hw_specs_.disks.empty() ? hw_specs_.disk_read_bps_history : d.read_bps_history;
+    const auto& wr_h = hw_specs_.disks.empty() ? hw_specs_.disk_write_bps_history : d.write_bps_history;
+
+    wchar_t title_w[96];
+    if (!d.drive_letters.empty()) {
+        wchar_t wl[64]{};
+        MultiByteToWideChar(CP_UTF8, 0, d.drive_letters.c_str(), -1, wl, 64);
+        ht::win::fmt_w(title_w, 96, L"%ls %u (%ls)", L(i18n::S::PerfDisk), d.disk_index, wl);
+    } else {
+        ht::win::fmt_w(title_w, 96, L"%ls %u", L(i18n::S::PerfDisk), d.disk_index);
+    }
+    const float title_w_px = std::min(pane.width() * 0.52f, std::max(150.0f, std::ceil(renderer_.measure_text_width(title_w, compact_graph_only ? FontStyle::Heading : FontStyle::Title)) + 8.0f));
+    renderer_.draw_text(title_w, make_rect(pane.left, pane.top, pane.left + title_w_px, pane.top + 26.0f),
                         t.text_primary, compact_graph_only ? FontStyle::Heading : FontStyle::Title);
     char rb[32], wb[32], actb[32], respb[32];
-    const uint64_t disk_r = hw_specs_.disk_hw.has_ioctl_rates ? hw_specs_.disk_hw.read_bps : snapshot_.sys.disk_read_bps;
-    const uint64_t disk_w = hw_specs_.disk_hw.has_ioctl_rates ? hw_specs_.disk_hw.write_bps : snapshot_.sys.disk_write_bps;
+    const uint64_t disk_r = d.has_ioctl_rates ? d.read_bps : snapshot_.sys.disk_read_bps;
+    const uint64_t disk_w = d.has_ioctl_rates ? d.write_bps : snapshot_.sys.disk_write_bps;
     core::ProcessModel::format_rate(disk_r, rb, sizeof(rb));
     core::ProcessModel::format_rate(disk_w, wb, sizeof(wb));
-    ht::win::fmt_a(actb, sizeof(actb), "%.0f%%", hw_specs_.disk_hw.active_percent);
-    ht::win::fmt_a(respb, sizeof(respb), "%.1f ms", hw_specs_.disk_hw.avg_response_ms);
+    ht::win::fmt_a(actb, sizeof(actb), "%.0f%%", d.active_percent);
+    ht::win::fmt_a(respb, sizeof(respb), "%.1f ms", d.avg_response_ms);
 
     if (compact_graph_only) {
         char sub[80];
-        ht::win::fmt_a(sub, sizeof(sub), "%.0f%%  ·  %s / %s", hw_specs_.disk_hw.active_percent, rb, wb);
-        renderer_.draw_text_utf8(sub, make_rect(pane.left + 124.0f, pane.top + 2.0f, pane.right, pane.top + 26.0f),
+        ht::win::fmt_a(sub, sizeof(sub), "%.0f%%  ·  %s / %s", d.active_percent, rb, wb);
+        renderer_.draw_text_utf8(sub, make_rect(pane.left + title_w_px, pane.top + 2.0f, pane.right, pane.top + 26.0f),
                                  t.disk_color, FontStyle::Mono, TextAlign::Right);
     } else {
-        const std::string right_hdr = hw_specs_.disk_hw.model.empty()
-                                          ? (hw_specs_.disk_hw.media_type + " · " + std::to_string(hw_specs_.volumes.size()) + " 个卷")
-                                          : hw_specs_.disk_hw.model;
-        renderer_.draw_text_utf8(right_hdr, make_rect(pane.left + 135.0f, pane.top + 4.0f, pane.right, pane.top + 26.0f),
+        const std::string right_hdr = d.model.empty()
+                                          ? (d.media_type + " · " + std::to_string(dvols.size()) + " 个卷")
+                                          : d.model;
+        renderer_.draw_text_utf8(right_hdr, make_rect(pane.left + title_w_px + 4.0f, pane.top + 4.0f, pane.right, pane.top + 26.0f),
                                  t.text_secondary, FontStyle::Heading, TextAlign::Right);
     }
 
@@ -4502,23 +4717,21 @@ void AppWindow::draw_perf_disk(const theme::SemanticTheme& t, RectF pane, bool c
     const float charts_top = pane.top + 30.0f;
     const float charts_h = std::max(120.0f, (compact_graph_only ? pane.bottom : (bot_y - 10.0f)) - charts_top);
 
-    // Primary chart (top ~56%): Disk Active Time % (0..100%)
-    const float main_h = compact_graph_only ? (charts_h * 0.56f) : (charts_h * 0.56f);
+    const float main_h = charts_h * 0.56f;
     const RectF main_r = make_rect(pane.left, charts_top, pane.right, charts_top + main_h);
     Renderer::ChartHoverSpec act_hv{hover_x_, hover_y_, tick_sec, Renderer::ChartValueUnit::Percent, 1.0f, L(i18n::S::PerfDiskActiveTime), nullptr};
     renderer_.draw_text(L(i18n::S::PerfDiskActiveTime),
                         make_rect(main_r.left, main_r.top, main_r.right - 56.0f, main_r.top + 16.0f), t.text_muted, FontStyle::Small);
-    renderer_.draw_area_chart(main_r, hw_specs_.disk_active_history, nullptr, 100.0f,
+    renderer_.draw_area_chart(main_r, act_h, nullptr, 100.0f,
                               t.disk_color, t.disk_color, t, true, L"100%", true, &act_hv);
 
-    // Secondary chart (bottom ~44%): Read (solid) & Write (dashed) transfer rate with dynamic scaling
     const float sub_top = charts_top + main_h + 6.0f;
     const RectF sub_r = make_rect(pane.left, sub_top, pane.right, charts_top + charts_h);
-    const auto scale = auto_scale_disk_bps(hw_specs_.disk_read_bps_history, hw_specs_.disk_write_bps_history);
+    const auto scale = auto_scale_disk_bps(rd_h, wr_h);
     Renderer::ChartHoverSpec rate_hv{hover_x_, hover_y_, tick_sec, Renderer::ChartValueUnit::DiskBytesPerSec, 1.0f, L(i18n::S::PerfDiskRead), L(i18n::S::PerfDiskWrite)};
     renderer_.draw_text(L(i18n::S::PerfDiskTransferRate),
                         make_rect(sub_r.left, sub_r.top, sub_r.right - 74.0f, sub_r.top + 16.0f), t.text_muted, FontStyle::Small);
-    renderer_.draw_area_chart(sub_r, hw_specs_.disk_read_bps_history, &hw_specs_.disk_write_bps_history,
+    renderer_.draw_area_chart(sub_r, rd_h, &wr_h,
                               scale.ceiling, t.disk_color, t.warn, t, true, scale.label, true, &rate_hv);
 
     if (compact_graph_only) return;
@@ -4537,11 +4750,17 @@ void AppWindow::draw_perf_disk(const theme::SemanticTheme& t, RectF pane, bool c
     draw_dm(pane.left + col_w, bot_y + row_step, L(i18n::S::PerfDiskWrite), wb, t.warn);
 
     renderer_.draw_line(split_x - 8.0f, bot_y, split_x - 8.0f, pane.bottom, t.border_subtle, 1.0f);
-    char hdr_vol[64];
-    ht::win::fmt_a(hdr_vol, sizeof(hdr_vol), "%s  ·  Volumes", hw_specs_.disk_hw.media_type.c_str());
+    char hdr_vol[96];
+    if (d.capacity_bytes > 0) {
+        char capb[24];
+        core::ProcessModel::format_bytes(d.capacity_bytes, capb, sizeof(capb));
+        ht::win::fmt_a(hdr_vol, sizeof(hdr_vol), "%s  ·  %s", d.media_type.c_str(), capb);
+    } else {
+        ht::win::fmt_a(hdr_vol, sizeof(hdr_vol), "%s  ·  Volumes", d.media_type.c_str());
+    }
     renderer_.draw_text_utf8(hdr_vol, make_rect(split_x + 6.0f, bot_y, pane.right, bot_y + 19.0f), t.text_secondary, FontStyle::BodyMedium);
     float vy = bot_y + 24.0f;
-    for (const auto& v : hw_specs_.volumes) {
+    for (const auto& v : dvols) {
         if (vy + 34.0f > pane.bottom + 2.0f) break;
         const float ratio = v.total_bytes > 0 ? static_cast<float>(v.used_bytes) / static_cast<float>(v.total_bytes) : 0.0f;
         char u[24], tot[24], fr[24], line[128];
@@ -4557,21 +4776,39 @@ void AppWindow::draw_perf_disk(const theme::SemanticTheme& t, RectF pane, bool c
     }
 }
 
-void AppWindow::draw_perf_network(const theme::SemanticTheme& t, RectF pane, bool compact_graph_only) {
-    renderer_.draw_text(hw_specs_.net.type_label == "Wi-Fi" ? L"WLAN" : L(i18n::S::PerfEthernet),
-                        make_rect(pane.left, pane.top, pane.left + 110.0f, pane.top + 26.0f),
+void AppWindow::draw_perf_network(const theme::SemanticTheme& t, RectF pane, bool compact_graph_only, int nic_idx) {
+    const size_t ni = hw_specs_.nics.empty() ? 0 : std::clamp<size_t>(static_cast<size_t>(std::max(0, nic_idx)), 0, hw_specs_.nics.size() - 1);
+    const auto& n = hw_specs_.nics.empty() ? hw_specs_.net : hw_specs_.nics[ni];
+    const auto& rx_h = hw_specs_.nics.empty() ? hw_specs_.net_rx_bps_history : n.rx_bits_history;
+    const auto& tx_h = hw_specs_.nics.empty() ? hw_specs_.net_tx_bps_history : n.tx_bits_history;
+    const uint64_t rxb = hw_specs_.nics.empty() ? snapshot_.sys.net_recv_bps : (n.luid_value ? n.rx_bps : snapshot_.sys.net_recv_bps);
+    const uint64_t txb = hw_specs_.nics.empty() ? snapshot_.sys.net_send_bps : (n.luid_value ? n.tx_bps : snapshot_.sys.net_send_bps);
+
+    int same_ord = 0;
+    for (size_t i = 0; i <= ni && i < hw_specs_.nics.size(); ++i) {
+        if ((hw_specs_.nics[i].type_label == "Wi-Fi") == (n.type_label == "Wi-Fi")) ++same_ord;
+    }
+    wchar_t ntitle[64];
+    if (n.type_label == "Wi-Fi") {
+        if (same_ord <= 1) ht::win::fmt_w(ntitle, 64, L"WLAN");
+        else ht::win::fmt_w(ntitle, 64, L"WLAN %d", same_ord);
+    } else {
+        if (same_ord <= 1) ht::win::fmt_w(ntitle, 64, L"%ls", L(i18n::S::PerfEthernet));
+        else ht::win::fmt_w(ntitle, 64, L"%ls %d", L(i18n::S::PerfEthernet), same_ord);
+    }
+    renderer_.draw_text(ntitle, make_rect(pane.left, pane.top, pane.left + 130.0f, pane.top + 26.0f),
                         t.text_primary, compact_graph_only ? FontStyle::Heading : FontStyle::Title);
     char rx[32], tx[32];
-    format_mbps(snapshot_.sys.net_recv_bps, rx, sizeof(rx));
-    format_mbps(snapshot_.sys.net_send_bps, tx, sizeof(tx));
+    format_mbps(rxb, rx, sizeof(rx));
+    format_mbps(txb, tx, sizeof(tx));
 
     if (compact_graph_only) {
         char sub[64];
         ht::win::fmt_a(sub, sizeof(sub), "收 %s · 发 %s", rx, tx);
-        renderer_.draw_text_utf8(sub, make_rect(pane.left + 100.0f, pane.top + 2.0f, pane.right, pane.top + 26.0f),
+        renderer_.draw_text_utf8(sub, make_rect(pane.left + 110.0f, pane.top + 2.0f, pane.right, pane.top + 26.0f),
                                  t.net_color, FontStyle::Mono, TextAlign::Right);
     } else {
-        renderer_.draw_text_utf8(hw_specs_.net.name, make_rect(pane.left + 110.0f, pane.top + 4.0f, pane.right, pane.top + 26.0f),
+        renderer_.draw_text_utf8(n.name, make_rect(pane.left + 125.0f, pane.top + 4.0f, pane.right, pane.top + 26.0f),
                                  t.text_secondary, FontStyle::Heading, TextAlign::Right);
     }
 
@@ -4579,19 +4816,19 @@ void AppWindow::draw_perf_network(const theme::SemanticTheme& t, RectF pane, boo
     const RectF chart_r = make_rect(pane.left, pane.top + 30.0f, pane.right, compact_graph_only ? pane.bottom : (bot_y - 10.0f));
 
     const float tick_sec = std::max(0.25f, static_cast<float>(refresh_ms_.load(std::memory_order_relaxed)) / 1000.0f);
-    const auto scale = auto_scale_net_bps(hw_specs_.net_rx_bps_history, hw_specs_.net_tx_bps_history);
+    const auto scale = auto_scale_net_bps(rx_h, tx_h);
     Renderer::ChartHoverSpec net_hv{hover_x_, hover_y_, tick_sec, Renderer::ChartValueUnit::NetBitsPerSec, 1.0f, L(i18n::S::PerfNetRecv), L(i18n::S::PerfNetSend)};
     renderer_.draw_text(L"吞吐量 (实线: 接收 · 虚线: 发送)",
                         make_rect(chart_r.left, chart_r.top, chart_r.right - 74.0f, chart_r.top + 16.0f), t.text_muted, FontStyle::Small);
-    renderer_.draw_area_chart(chart_r, hw_specs_.net_rx_bps_history, &hw_specs_.net_tx_bps_history,
+    renderer_.draw_area_chart(chart_r, rx_h, &tx_h,
                               scale.ceiling, t.net_color, t.accent, t, true, scale.label, true, &net_hv);
 
     if (compact_graph_only) return;
 
     const float split_x = pane.left + pane.width() * 0.44f;
     char trx[32], ttx[32];
-    core::ProcessModel::format_bytes(hw_specs_.net.total_rx_bytes, trx, sizeof(trx));
-    core::ProcessModel::format_bytes(hw_specs_.net.total_tx_bytes, ttx, sizeof(ttx));
+    core::ProcessModel::format_bytes(n.total_rx_bytes, trx, sizeof(trx));
+    core::ProcessModel::format_bytes(n.total_tx_bytes, ttx, sizeof(ttx));
 
     renderer_.draw_text(L(i18n::S::PerfNetRecv), make_rect(pane.left, bot_y, split_x, bot_y + 16.0f), t.text_muted, FontStyle::Small);
     renderer_.draw_text_utf8(rx, make_rect(pane.left, bot_y + 16.0f, split_x, bot_y + 43.0f), t.net_color, FontStyle::HeroMetric);
@@ -4601,33 +4838,40 @@ void AppWindow::draw_perf_network(const theme::SemanticTheme& t, RectF pane, boo
     renderer_.draw_line(split_x - 8.0f, bot_y, split_x - 8.0f, pane.bottom, t.border_subtle, 1.0f);
     const float spec_x = split_x + 4.0f;
     const float spec_w = std::max(100.0f, pane.right - spec_x);
-    const float spec_step = std::clamp((pane.bottom - bot_y) / 6.0f, 18.5f, 21.5f);
+    const int spec_rows = 5 + (!n.ssid.empty() ? 1 : 0) + (!n.ipv6.empty() ? 1 : 0);
+    const float spec_step = std::clamp((pane.bottom - bot_y) / static_cast<float>(spec_rows), 16.5f, 21.5f);
     float sy = bot_y;
     auto spec = [&](const wchar_t* k, const char* v) {
-        if (sy + 18.0f > pane.bottom + 2.0f) return;
-        renderer_.draw_text(k, make_rect(spec_x, sy, spec_x + spec_w * 0.44f, sy + 18.0f), t.text_muted, FontStyle::Small);
-        renderer_.draw_text_utf8(v, make_rect(spec_x + spec_w * 0.34f, sy, pane.right, sy + 18.0f), t.text_primary, FontStyle::MonoSmall, TextAlign::Right);
+        if (sy + 16.0f > pane.bottom + 2.0f) return;
+        renderer_.draw_text(k, make_rect(spec_x, sy, spec_x + spec_w * 0.44f, sy + 16.0f), t.text_muted, FontStyle::Small);
+        renderer_.draw_text_utf8(v, make_rect(spec_x + spec_w * 0.30f, sy, pane.right, sy + 16.0f), t.text_primary, FontStyle::MonoSmall, TextAlign::Right);
         sy += spec_step;
     };
-    if (!hw_specs_.net.ssid.empty()) spec(L"SSID:", hw_specs_.net.ssid.c_str());
-    spec(L"适配器名称:", hw_specs_.net.name.c_str());
-    spec(L"连接类型:", hw_specs_.net.type_label.c_str());
+    if (!n.ssid.empty()) spec(L"SSID:", n.ssid.c_str());
+    spec(L"适配器名称:", n.name.c_str());
+    spec(L"连接类型:", n.type_label.c_str());
     char spd[32];
-    if (hw_specs_.net.link_speed_bps >= 1'000'000'000ULL) ht::win::fmt_a(spd, sizeof(spd), "%.1f Gbps", static_cast<double>(hw_specs_.net.link_speed_bps) / 1e9);
-    else if (hw_specs_.net.link_speed_bps > 0) ht::win::fmt_a(spd, sizeof(spd), "%.0f Mbps", static_cast<double>(hw_specs_.net.link_speed_bps) / 1e6);
+    if (n.link_speed_bps >= 1'000'000'000ULL) ht::win::fmt_a(spd, sizeof(spd), "%.1f Gbps", static_cast<double>(n.link_speed_bps) / 1e9);
+    else if (n.link_speed_bps > 0) ht::win::fmt_a(spd, sizeof(spd), "%.0f Mbps", static_cast<double>(n.link_speed_bps) / 1e6);
     else ht::win::fmt_a(spd, sizeof(spd), "—");
     spec(L"链路速度:", spd);
-    spec(L"IPv4 地址:", hw_specs_.net.ipv4.c_str());
+    spec(L"IPv4 地址:", n.ipv4.c_str());
+    if (!n.ipv6.empty()) spec(L"IPv6 地址:", n.ipv6.c_str());
     spec(L"累计接收 / 发送:", (std::string(trx) + " / " + ttx).c_str());
 }
 
-void AppWindow::draw_perf_gpu(const theme::SemanticTheme& t, RectF pane, bool compact_graph_only) {
-    if (!hw_specs_.gpu.available) {
+void AppWindow::draw_perf_gpu(const theme::SemanticTheme& t, RectF pane, bool compact_graph_only, int gpu_idx) {
+    if (hw_specs_.gpus.empty() && !hw_specs_.gpu.available) {
         renderer_.draw_text(L"未检测到硬件 GPU", pane, t.text_muted, FontStyle::Heading, TextAlign::Center);
         return;
     }
-    const auto& g = hw_specs_.gpu;
-    renderer_.draw_text(L"GPU 0", make_rect(pane.left, pane.top, pane.left + 84.0f, pane.top + 26.0f),
+    const size_t gi = hw_specs_.gpus.empty() ? 0 : std::clamp<size_t>(static_cast<size_t>(std::max(0, gpu_idx)), 0, hw_specs_.gpus.size() - 1);
+    const auto& g = hw_specs_.gpus.empty() ? hw_specs_.gpu : hw_specs_.gpus[gi];
+    const size_t gs = std::min<size_t>(gi, gpu_quad_slots_.size() - 1);
+
+    wchar_t gtitle[32];
+    ht::win::fmt_w(gtitle, 32, L"GPU %u", g.gpu_index);
+    renderer_.draw_text(gtitle, make_rect(pane.left, pane.top, pane.left + 84.0f, pane.top + 26.0f),
                         t.text_primary, compact_graph_only ? FontStyle::Heading : FontStyle::Title);
     if (compact_graph_only) {
         char sub[48];
@@ -4650,7 +4894,6 @@ void AppWindow::draw_perf_gpu(const theme::SemanticTheme& t, RectF pane, bool co
     const float qw = (pane.width() - qgap_x) * 0.5f;
     const float qh = (quad_h - qgap_y) * 0.5f;
 
-    // Dynamically selectable 2x2 Engine Quad Charts (click any title dropdown to switch to Compute, GSC, etc.!)
     for (int i = 0; i < 4; ++i) {
         const float x0 = pane.left + (i % 2) * (qw + qgap_x);
         const float y0 = charts_top + (i / 2) * (qh + qgap_y);
@@ -4660,7 +4903,7 @@ void AppWindow::draw_perf_gpu(const theme::SemanticTheme& t, RectF pane, bool co
         float val = (i == 0) ? g.util_3d : (i == 1 ? g.util_copy : (i == 2 ? g.util_video_decode : g.util_video_proc));
 
         if (!g.engines.empty()) {
-            const int slot_idx = std::clamp(gpu_quad_slots_[i], 0, static_cast<int>(g.engines.size()) - 1);
+            const int slot_idx = std::clamp(gpu_quad_slots_[gs][static_cast<size_t>(i)], 0, static_cast<int>(g.engines.size()) - 1);
             const auto& eng = g.engines[static_cast<size_t>(slot_idx)];
             label = eng.label;
             val = eng.util_percent;

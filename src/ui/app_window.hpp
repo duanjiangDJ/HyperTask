@@ -39,14 +39,34 @@ enum class NavPage : uint8_t {
     Settings = 7,
 };
 
-enum class PerfResource : uint8_t {
+enum class PerfKind : uint8_t {
     Cpu = 0,
     Memory = 1,
     Disk = 2,
     Network = 3,
-    Gpu0 = 4,
-    Npu0 = 5,
+    Gpu = 4,
+    Npu = 5,
 };
+
+struct PerfSelection {
+    PerfKind kind = PerfKind::Cpu;
+    int index = 0;
+
+    bool operator==(const PerfSelection& o) const noexcept {
+        return kind == o.kind && index == o.index;
+    }
+    bool operator!=(const PerfSelection& o) const noexcept {
+        return !(*this == o);
+    }
+};
+
+inline int pack_perf_sel(PerfSelection s) noexcept {
+    return (static_cast<int>(s.kind) << 8) | (s.index & 0xFF);
+}
+
+inline PerfSelection unpack_perf_sel(int v) noexcept {
+    return PerfSelection{static_cast<PerfKind>((v >> 8) & 0xFF), v & 0xFF};
+}
 
 enum class ProcessViewMode : uint8_t {
     Grouped = 0, // Apps / Background / Windows categories + collapsible multi-instance groups
@@ -158,7 +178,7 @@ private:
 
     void switch_page(NavPage p, bool allow_animate = false);
     void start_page_transition(NavPage old_page, NavPage new_page);
-    void start_perf_transition(PerfResource old_res, PerfResource new_res);
+    void start_perf_transition(PerfSelection old_res, PerfSelection new_res);
     void finish_page_transition();
     void toggle_rail_collapsed();
     void update_anim_timer();
@@ -218,11 +238,11 @@ private:
     void draw_performance_page(const theme::SemanticTheme& t, RectF area);
     void draw_summary_view(const theme::SemanticTheme& t, float w, float h);
     void draw_perf_left_cards(const theme::SemanticTheme& t, RectF left_pane);
-    void draw_perf_cpu(const theme::SemanticTheme& t, RectF pane, bool compact_graph_only = false);
+    void draw_perf_cpu(const theme::SemanticTheme& t, RectF pane, bool compact_graph_only = false, int socket_idx = 0);
     void draw_perf_memory(const theme::SemanticTheme& t, RectF pane, bool compact_graph_only = false);
-    void draw_perf_disk(const theme::SemanticTheme& t, RectF pane, bool compact_graph_only = false);
-    void draw_perf_network(const theme::SemanticTheme& t, RectF pane, bool compact_graph_only = false);
-    void draw_perf_gpu(const theme::SemanticTheme& t, RectF pane, bool compact_graph_only = false);
+    void draw_perf_disk(const theme::SemanticTheme& t, RectF pane, bool compact_graph_only = false, int disk_idx = 0);
+    void draw_perf_network(const theme::SemanticTheme& t, RectF pane, bool compact_graph_only = false, int nic_idx = 0);
+    void draw_perf_gpu(const theme::SemanticTheme& t, RectF pane, bool compact_graph_only = false, int gpu_idx = 0);
     void draw_perf_npu(const theme::SemanticTheme& t, RectF pane, bool compact_graph_only = false);
     void draw_app_history_page(const theme::SemanticTheme& t, RectF area);
     void draw_startup_page(const theme::SemanticTheme& t, RectF area);
@@ -345,7 +365,10 @@ private:
     bool icon_probe_timer_running_ = false;
     NavPage page_ = NavPage::Processes;
     NavPage default_start_page_ = NavPage::Processes;
-    PerfResource perf_res_ = PerfResource::Cpu;
+    PerfSelection perf_sel_{};
+    float perf_cards_scroll_y_ = 0.0f;
+    float perf_cards_max_scroll_ = 0.0f;
+    RectF perf_left_pane_rect_{};
     bool cpu_logical_grid_ = false;
     bool always_on_top_ = false;
     bool minimize_to_tray_ = false;
@@ -374,7 +397,10 @@ private:
     float rail_anim_cur_w_ = 184.0f;
     bool anim_timer_running_ = false;
 
-    int gpu_quad_slots_[4] = {0, 1, 2, 3};
+    std::array<std::array<int, 4>, 8> gpu_quad_slots_{{
+        {{0, 1, 2, 3}}, {{0, 1, 2, 3}}, {{0, 1, 2, 3}}, {{0, 1, 2, 3}},
+        {{0, 1, 2, 3}}, {{0, 1, 2, 3}}, {{0, 1, 2, 3}}, {{0, 1, 2, 3}},
+    }};
     int gpu_menu_target_slot_ = 0;
 
     SummaryMode summary_mode_ = SummaryMode::None;

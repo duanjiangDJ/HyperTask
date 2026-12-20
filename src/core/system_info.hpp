@@ -21,18 +21,35 @@ enum class ProcessCategory : uint8_t {
     Windows = 2,
 };
 
+struct CpuSocketInfo {
+    uint32_t socket_index = 0;
+    std::string brand_name;
+    std::string short_name;
+    uint32_t base_mhz = 0;
+    uint32_t current_mhz = 0;
+    uint32_t physical_cores = 1;
+    uint32_t logical_cores = 1;
+    std::vector<uint32_t> core_indices;
+    float util_percent = 0.0f;
+    float kernel_percent = 0.0f;
+    RingBuffer<float, kHistoryCapacity> util_history;
+    RingBuffer<float, kHistoryCapacity> kernel_history;
+};
+
 struct CpuSpecs {
     std::string brand_name;
     std::string short_name; // Compact model for 3-line Performance tab (e.g. "Core Ultra 7 255H")
     uint32_t base_mhz = 0;
     uint32_t current_mhz = 0;
     uint32_t sockets = 1;
+    uint32_t numa_nodes = 1;
     uint32_t physical_cores = 1;
     uint32_t logical_cores = 1;
     bool virtualization_enabled = false;
     uint64_t l1_cache_bytes = 0;
     uint64_t l2_cache_bytes = 0;
     uint64_t l3_cache_bytes = 0;
+    std::vector<CpuSocketInfo> socket_list;
 };
 
 struct RamHardwareSpecs {
@@ -53,23 +70,39 @@ struct DiskVolumeInfo {
 };
 
 struct DiskHardwareInfo {
-    std::string model;      // e.g. "UMIS RPJYJ1T24RL0541"
-    std::string media_type; // e.g. "SSD (NVMe)" or "HDD"
-    float active_percent = 0.0f;    // Live PhysicalDrive0 Active Time (0..100%)
-    float avg_response_ms = 0.0f;   // Live Avg. sec/Transfer (ms)
-    uint64_t read_bps = 0;          // Live exact physical disk read bytes/sec (IOCTL_DISK_PERFORMANCE)
-    uint64_t write_bps = 0;         // Live exact physical disk write bytes/sec (IOCTL_DISK_PERFORMANCE)
-    bool has_ioctl_rates = false;   // True when DiskPerfMonitor supplied exact hardware counters
+    uint32_t disk_index = 0;
+    std::string model;         // e.g. "UMIS RPJYJ1T24RLS1QWY"
+    std::string media_type;    // e.g. "SSD (NVMe)", "SSD (USB)", "HDD"
+    std::string drive_letters; // e.g. "C: D: E:" (dynamically mapped via IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS)
+    uint64_t capacity_bytes = 0;
+    bool is_removable = false;
+    float active_percent = 0.0f;  // Live PhysicalDriveN Active Time (0..100%)
+    float avg_response_ms = 0.0f; // Live Avg. sec/Transfer (ms)
+    uint64_t read_bps = 0;        // Live exact physical disk read bytes/sec (IOCTL_DISK_PERFORMANCE)
+    uint64_t write_bps = 0;       // Live exact physical disk write bytes/sec (IOCTL_DISK_PERFORMANCE)
+    bool has_ioctl_rates = false; // True when DiskPerfMonitor supplied exact hardware counters
+    std::vector<DiskVolumeInfo> volumes;
+    RingBuffer<float, kHistoryCapacity> active_history;
+    RingBuffer<float, kHistoryCapacity> read_bps_history;
+    RingBuffer<float, kHistoryCapacity> write_bps_history;
 };
 
 struct NetAdapterInfo {
+    uint64_t luid_value = 0;
+    GUID interface_guid{};
+    std::string alias;      // e.g. "WLAN", "Ethernet", "以太网 2"
     std::string name;
     std::string ssid;       // Live Wi-Fi network SSID when connected via WLAN
     std::string type_label; // "Wi-Fi" / "Ethernet"
     std::string ipv4;
+    std::string ipv6;
     uint64_t link_speed_bps = 0;
     uint64_t total_rx_bytes = 0;
     uint64_t total_tx_bytes = 0;
+    uint64_t rx_bps = 0;
+    uint64_t tx_bps = 0;
+    RingBuffer<float, kHistoryCapacity> rx_bits_history;
+    RingBuffer<float, kHistoryCapacity> tx_bits_history;
 };
 
 struct GpuEngineSeries {
@@ -80,6 +113,8 @@ struct GpuEngineSeries {
 };
 
 struct GpuInfo {
+    uint32_t gpu_index = 0;
+    uint64_t luid = 0;
     bool available = false;
     std::string name;
     std::string driver_version;
@@ -132,6 +167,12 @@ struct HardwareSpecs {
     std::vector<DiskVolumeInfo> volumes;
     NetAdapterInfo net;
 
+    // Multi-device collections (live per-device histories & counters)
+    std::vector<DiskHardwareInfo> disks;
+    std::vector<NetAdapterInfo> nics;
+    std::vector<GpuInfo> gpus;
+
+    // Legacy primary-device mirrors (always synced from disks[0] / nics[0] / gpus[0])
     GpuInfo gpu;
     NpuInfo npu;
     std::unordered_map<uint32_t, float> gpu_pid_util;   // Per-PID live GPU utilization (%) from PDH
@@ -143,7 +184,7 @@ struct HardwareSpecs {
     RingBuffer<float, kHistoryCapacity> net_rx_bps_history;     // bits/sec for exact auto-scaling
     RingBuffer<float, kHistoryCapacity> net_tx_bps_history;
 
-    static constexpr size_t kTrackedCores = 32;
+    static constexpr size_t kTrackedCores = 64;
     std::array<RingBuffer<float, 60>, kTrackedCores> core_histories;
 };
 

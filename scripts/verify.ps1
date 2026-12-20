@@ -6,17 +6,20 @@
 #>
 param(
     [ValidateSet("x64", "x86")]
-    [string]$Arch = "x64"
+    [string]$Arch = "x64",
+    [string]$OutExe = ""
 )
 
 $ErrorActionPreference = "Stop"
 
-$outExe = if ($Arch -eq "x86") { "build/HyperTask-x86.exe" } else { "build/HyperTask.exe" }
+if (-not $OutExe) {
+    $OutExe = if ($Arch -eq "x86") { "build/HyperTask-x86.exe" } else { "build/HyperTask.exe" }
+}
 
-powershell -ExecutionPolicy Bypass -File build.ps1 -Release -Tests -Arch $Arch -OutExe $outExe
+powershell -ExecutionPolicy Bypass -File build.ps1 -Release -Tests -Arch $Arch -OutExe $OutExe
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-$exePath = Resolve-Path $outExe
+$exePath = Resolve-Path $OutExe
 $sizeKb = [math]::Round((Get-Item $exePath).Length / 1KB, 1)
 
 # Strict zero-external-DLL & Win7 SP1+ static import gate
@@ -39,7 +42,7 @@ if ($win8PlusOnly.Count -gt 0) {
 
 Write-Host ""
 Write-Host "=== Local Verify Summary ($Arch) ===" -ForegroundColor Cyan
-Write-Host "Binary : $outExe ($sizeKb KB)" -ForegroundColor Green
+Write-Host "Binary : $OutExe ($sizeKb KB)" -ForegroundColor Green
 Write-Host "DLLs   : $($dllLines.Count) static system DLL imports (Win7 SP1+ gate OK)" -ForegroundColor Green
 foreach ($line in $dllLines) {
     Write-Host "  $($line.Line.Trim())"

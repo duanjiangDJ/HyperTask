@@ -190,18 +190,49 @@ static void test_hardware_and_app_history() {
         std::cout << "[INFO] NPU 0: " << hw.npu.name << " (Ver " << hw.npu.driver_version << ")\n";
     }
     std::cout << "[INFO] Disk 0: " << hw.disk_hw.media_type << " | " << hw.disk_hw.model
+              << " | Letters=\"" << hw.disk_hw.drive_letters << "\""
               << " | IOCTL=" << (hw.disk_hw.has_ioctl_rates ? "yes" : "no")
               << " | Active=" << hw.disk_hw.active_percent << "% Resp=" << hw.disk_hw.avg_response_ms << "ms\n";
+    std::cout << "[INFO] Totals: CPUs=" << hw.cpu.socket_list.size()
+              << " (NUMA=" << hw.cpu.numa_nodes << "), Disks=" << hw.disks.size()
+              << ", NICs=" << hw.nics.size() << ", GPUs=" << hw.gpus.size() << "\n";
+    for (const auto& d : hw.disks) {
+        std::cout << "  -> Disk " << d.disk_index << " (" << d.drive_letters << ") "
+                  << d.media_type << " | " << d.model << " | " << d.volumes.size() << " vols\n";
+    }
+    for (const auto& n : hw.nics) {
+        std::cout << "  -> NIC " << n.type_label << " | " << n.name << " | IPv4=" << n.ipv4
+                  << (n.ssid.empty() ? "" : (" | SSID=" + n.ssid)) << "\n";
+    }
+    for (const auto& g : hw.gpus) {
+        std::cout << "  -> GPU " << g.gpu_index << " | " << g.name << " (" << g.engines.size() << " engines)\n";
+    }
     std::cout << "[INFO] Net: " << hw.net.type_label << " | SSID=" << hw.net.ssid << " | " << hw.net.name << "\n";
 
-    // Regression: Reset baselines + clear histories cleanly zeroes everything and produces finite samples
+    // Multi-device discovery invariants
+    CHECK(!hw.cpu.socket_list.empty(), "Multi-CPU topology populates at least one socket");
+    uint32_t sum_sock_logical = 0;
+    for (const auto& s : hw.cpu.socket_list) sum_sock_logical += s.logical_cores;
+    CHECK(sum_sock_logical == hw.cpu.logical_cores, "Per-socket logical cores sum to total CPU logical cores");
+    CHECK(!hw.disks.empty() && !hw.disks[0].drive_letters.empty() && !hw.disks[0].volumes.empty(),
+          "Multi-Disk discovery maps real drive letters & volumes to Disk 0 via IOCTL");
+    CHECK(hw.disks[0].drive_letters.find("C:") != std::string::npos,
+          "Disk 0 dynamically includes system drive C:");
+    CHECK(!hw.nics.empty(), "Multi-NIC discovery enumerates active network adapters");
+    CHECK(!hw.gpu.available || !hw.gpus.empty(), "Multi-GPU list matches available GPU state");
+
+    // Regression: Reset baselines + clear histories cleanly zeroes ALL multi-device ring buffers
     engine.reset_baselines();
     reset_hardware_baselines();
     clear_perf_histories(snap, hw);
-    CHECK(snap.cpu_history.empty() && hw.disk_active_history.empty() &&
-          hw.disk_read_bps_history.empty() && hw.net_rx_bps_history.empty() &&
-          hw.gpu.util_history.empty(),
-          "reset_baselines + clear_perf_histories zeroes all Performance ring buffers");
+    bool all_cleared = snap.cpu_history.empty() && hw.disk_active_history.empty() &&
+                       hw.disk_read_bps_history.empty() && hw.net_rx_bps_history.empty() &&
+                       hw.gpu.util_history.empty();
+    for (const auto& s : hw.cpu.socket_list) all_cleared &= s.util_history.empty();
+    for (const auto& d : hw.disks) all_cleared &= d.active_history.empty() && d.read_bps_history.empty();
+    for (const auto& n : hw.nics) all_cleared &= n.rx_bits_history.empty() && n.tx_bits_history.empty();
+    for (const auto& g : hw.gpus) all_cleared &= g.util_history.empty();
+    CHECK(all_cleared, "reset_baselines + clear_perf_histories zeroes ALL multi-device ring buffers");
 
     // Regression: 1:1 lockstep history invariant across minimized/background (collect_pid_gpu=false, poll_cpu_freq=false)
     // followed by foreground ticks (collect_pid_gpu=true, poll_cpu_freq=true)
@@ -225,7 +256,11 @@ static void test_hardware_and_app_history() {
                        (hw.disk_write_bps_history.size() == expected_len) &&
                        (hw.net_rx_bps_history.size() == expected_len) &&
                        (!hw.gpu.available || hw.gpu.util_history.size() == expected_len);
-    CHECK(lockstep_ok, "All Performance charts stay 1:1 lockstepped during minimized/background sampling");
+    for (const auto& s : hw.cpu.socket_list) lockstep_ok &= (s.util_history.size() == expected_len);
+    for (const auto& d : hw.disks) lockstep_ok &= (d.active_history.size() == expected_len);
+    for (const auto& n : hw.nics) lockstep_ok &= (n.rx_bits_history.size() == expected_len);
+    for (const auto& g : hw.gpus) lockstep_ok &= (g.util_history.size() == expected_len);
+    CHECK(lockstep_ok, "ALL multi-device Performance charts stay 1:1 lockstepped during minimized/background sampling");
     CHECK(hw.disk_hw.has_ioctl_rates, "Direct IOCTL_DISK_PERFORMANCE supplies live PhysicalDrive0 counters");
 
     // Verify AppHistoryTracker aggregation and baseline reset

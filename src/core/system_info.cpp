@@ -102,45 +102,91 @@ struct ProcessorPowerInfo {
 };
 
 void query_cpu_specs(CpuSpecs& cpu) {
-    SYSTEM_INFO si{};
-    GetSystemInfo(&si);
-    cpu.logical_cores = std::max<uint32_t>(1, si.dwNumberOfProcessors);
+    DWORD total_procs = 0;
+    using FnGetActiveProcCount = DWORD(WINAPI*)(WORD);
+    if (HMODULE k32 = GetModuleHandleW(L"kernel32.dll")) {
+        auto p_cnt = reinterpret_cast<FnGetActiveProcCount>(
+            reinterpret_cast<void*>(GetProcAddress(k32, "GetActiveProcessorCount")));
+        if (p_cnt) total_procs = p_cnt(0xFFFFu /* ALL_PROCESSOR_GROUPS */);
+    }
+    if (total_procs == 0) {
+        SYSTEM_INFO si{};
+        GetSystemInfo(&si);
+        total_procs = si.dwNumberOfProcessors;
+    }
+    cpu.logical_cores = std::max<uint32_t>(1, total_procs);
     cpu.virtualization_enabled = IsProcessorFeaturePresent(PF_VIRT_FIRMWARE_ENABLED) != 0;
 
-    HKEY key = nullptr;
-    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE,
-                      L"HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0",
-                      0, KEY_READ, &key) == ERROR_SUCCESS) {
-        wchar_t brand[256]{};
-        DWORD sz = sizeof(brand);
-        if (RegQueryValueExW(key, L"ProcessorNameString", nullptr, nullptr, reinterpret_cast<LPBYTE>(brand), &sz) == ERROR_SUCCESS) {
-            cpu.brand_name = trim_spaces(wide_to_utf8(brand));
+    auto read_cp_reg = [](uint32_t core_idx, std::string& out_brand, uint32_t& out_mhz) {
+        wchar_t path[128]{};
+        ht::win::fmt_w(path, 128, L"HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\%u", core_idx);
+        HKEY key = nullptr;
+        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, path, 0, KEY_READ, &key) == ERROR_SUCCESS) {
+            wchar_t brand[256]{};
+            DWORD sz = sizeof(brand);
+            if (RegQueryValueExW(key, L"ProcessorNameString", nullptr, nullptr, reinterpret_cast<LPBYTE>(brand), &sz) == ERROR_SUCCESS) {
+                out_brand = trim_spaces(wide_to_utf8(brand));
+            }
+            DWORD mhz = 0;
+            sz = sizeof(mhz);
+            if (RegQueryValueExW(key, L"~MHz", nullptr, nullptr, reinterpret_cast<LPBYTE>(&mhz), &sz) == ERROR_SUCCESS) {
+                out_mhz = mhz;
+            }
+            RegCloseKey(key);
         }
-        DWORD mhz = 0;
-        sz = sizeof(mhz);
-        if (RegQueryValueExW(key, L"~MHz", nullptr, nullptr, reinterpret_cast<LPBYTE>(&mhz), &sz) == ERROR_SUCCESS) {
-            cpu.base_mhz = mhz;
-            cpu.current_mhz = mhz;
-        }
-        RegCloseKey(key);
-    }
+    };
+
+    read_cp_reg(0, cpu.brand_name, cpu.base_mhz);
+    cpu.current_mhz = cpu.base_mhz;
     if (cpu.brand_name.empty()) cpu.brand_name = "x64 Processor";
     cpu.short_name = shorten_cpu_brand(cpu.brand_name);
+
+    cpu.socket_list.clear();
+    cpu.numa_nodes = 1;
 
     DWORD len = 0;
     GetLogicalProcessorInformationEx(RelationAll, nullptr, &len);
     if (len > 0) {
         std::vector<BYTE> buf(len);
         if (GetLogicalProcessorInformationEx(RelationAll, reinterpret_cast<PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>(buf.data()), &len)) {
-            uint32_t cores = 0, sockets = 0;
+            uint32_t cores = 0, sockets = 0, numa = 0;
             uint64_t l1 = 0, l2 = 0, l3 = 0;
+            std::vector<uint32_t> group_offsets(1, 0);
+
+            // Pass 1: group logical offsets & NUMA count
             DWORD off = 0;
             while (off < len) {
                 auto* info = reinterpret_cast<PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>(buf.data() + off);
                 if (info->Size == 0) break;
-                if (info->Relationship == RelationProcessorCore) ++cores;
-                else if (info->Relationship == RelationProcessorPackage) ++sockets;
-                else if (info->Relationship == RelationCache) {
+                if (info->Relationship == RelationGroup) {
+                    const WORD gcnt = info->Group.ActiveGroupCount;
+                    group_offsets.assign(std::max<size_t>(1, gcnt), 0);
+                    uint32_t acc = 0;
+                    for (WORD g = 0; g < gcnt; ++g) {
+                        group_offsets[g] = acc;
+                        acc += info->Group.GroupInfo[g].ActiveProcessorCount;
+                    }
+                } else if (info->Relationship == RelationNumaNode) {
+                    ++numa;
+                }
+                off += info->Size;
+            }
+            if (numa > 0) cpu.numa_nodes = numa;
+
+            struct CoreMask { WORD group; KAFFINITY mask; };
+            std::vector<CoreMask> core_masks;
+
+            // Pass 2: cores, caches, and packages
+            off = 0;
+            while (off < len) {
+                auto* info = reinterpret_cast<PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>(buf.data() + off);
+                if (info->Size == 0) break;
+                if (info->Relationship == RelationProcessorCore) {
+                    ++cores;
+                    for (WORD gi = 0; gi < info->Processor.GroupCount; ++gi) {
+                        core_masks.push_back(CoreMask{info->Processor.GroupMask[gi].Group, info->Processor.GroupMask[gi].Mask});
+                    }
+                } else if (info->Relationship == RelationCache) {
                     const auto& c = info->Cache;
                     if (c.Level == 1) l1 += c.CacheSize;
                     else if (c.Level == 2) l2 += c.CacheSize;
@@ -148,12 +194,63 @@ void query_cpu_specs(CpuSpecs& cpu) {
                 }
                 off += info->Size;
             }
+
+            // Pass 3: build per-socket CpuSocketInfo entries
+            off = 0;
+            while (off < len) {
+                auto* info = reinterpret_cast<PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>(buf.data() + off);
+                if (info->Size == 0) break;
+                if (info->Relationship == RelationProcessorPackage) {
+                    CpuSocketInfo si_sock{};
+                    si_sock.socket_index = sockets++;
+                    uint32_t pkg_phys = 0;
+                    for (WORD gi = 0; gi < info->Processor.GroupCount; ++gi) {
+                        const auto& gm = info->Processor.GroupMask[gi];
+                        const uint32_t base_off = (gm.Group < group_offsets.size()) ? group_offsets[gm.Group] : (static_cast<uint32_t>(gm.Group) * 64u);
+                        for (uint32_t bit = 0; bit < sizeof(KAFFINITY) * 8u; ++bit) {
+                            if (gm.Mask & (KAFFINITY{1} << bit)) {
+                                si_sock.core_indices.push_back(base_off + bit);
+                            }
+                        }
+                        for (const auto& cm : core_masks) {
+                            if (cm.group == gm.Group && (cm.mask & gm.Mask) != 0) {
+                                ++pkg_phys;
+                            }
+                        }
+                    }
+                    si_sock.logical_cores = std::max<uint32_t>(1, static_cast<uint32_t>(si_sock.core_indices.size()));
+                    si_sock.physical_cores = pkg_phys > 0 ? pkg_phys : si_sock.logical_cores;
+                    const uint32_t first_c = si_sock.core_indices.empty() ? 0u : si_sock.core_indices[0];
+                    read_cp_reg(first_c, si_sock.brand_name, si_sock.base_mhz);
+                    if (si_sock.brand_name.empty()) si_sock.brand_name = cpu.brand_name;
+                    if (si_sock.base_mhz == 0) si_sock.base_mhz = cpu.base_mhz;
+                    si_sock.current_mhz = si_sock.base_mhz;
+                    si_sock.short_name = shorten_cpu_brand(si_sock.brand_name);
+                    cpu.socket_list.push_back(std::move(si_sock));
+                }
+                off += info->Size;
+            }
+
             if (cores > 0) cpu.physical_cores = cores;
             if (sockets > 0) cpu.sockets = sockets;
             cpu.l1_cache_bytes = l1;
             cpu.l2_cache_bytes = l2;
             cpu.l3_cache_bytes = l3;
         }
+    }
+
+    if (cpu.socket_list.empty()) {
+        CpuSocketInfo fallback{};
+        fallback.socket_index = 0;
+        fallback.brand_name = cpu.brand_name;
+        fallback.short_name = cpu.short_name;
+        fallback.base_mhz = cpu.base_mhz;
+        fallback.current_mhz = cpu.current_mhz;
+        fallback.physical_cores = cpu.physical_cores;
+        fallback.logical_cores = cpu.logical_cores;
+        fallback.core_indices.reserve(cpu.logical_cores);
+        for (uint32_t i = 0; i < cpu.logical_cores; ++i) fallback.core_indices.push_back(i);
+        cpu.socket_list.push_back(std::move(fallback));
     }
 }
 
@@ -256,8 +353,13 @@ void query_disk_hardware(DiskHardwareInfo& dhw) {
     if (dhw.model.empty()) dhw.model = "本地固定磁盘";
 }
 
-void query_wifi_ssid(std::string& out_ssid) {
-    out_ssid.clear();
+void query_wifi_ssids_by_guid(std::vector<NetAdapterInfo>& nics) {
+    bool any_wifi = false;
+    for (const auto& n : nics) {
+        if (n.type_label == "Wi-Fi") { any_wifi = true; break; }
+    }
+    if (!any_wifi) return;
+
     // Dynamic load + immediate FreeLibrary so wlanapi.dll does not stay resident in Working Set!
     HMODULE hWlan = LoadLibraryW(L"wlanapi.dll");
     if (!hWlan) return;
@@ -282,18 +384,23 @@ void query_wifi_ssid(std::string& out_ssid) {
             if (pEnum(client, nullptr, &list) == ERROR_SUCCESS && list) {
                 for (DWORD i = 0; i < list->dwNumberOfItems; ++i) {
                     if (list->InterfaceInfo[i].isState != wlan_interface_state_connected) continue;
+                    const GUID& ig = list->InterfaceInfo[i].InterfaceGuid;
                     DWORD data_sz = 0;
                     PWLAN_CONNECTION_ATTRIBUTES conn = nullptr;
                     WLAN_OPCODE_VALUE_TYPE op{};
-                    if (pQuery(client, &list->InterfaceInfo[i].InterfaceGuid,
-                               wlan_intf_opcode_current_connection, nullptr,
+                    if (pQuery(client, &ig, wlan_intf_opcode_current_connection, nullptr,
                                &data_sz, reinterpret_cast<PVOID*>(&conn), &op) == ERROR_SUCCESS && conn) {
+                        std::string ssid_str;
                         const auto& ssid = conn->wlanAssociationAttributes.dot11Ssid;
                         if (ssid.uSSIDLength > 0 && ssid.uSSIDLength <= DOT11_SSID_MAX_LENGTH) {
-                            out_ssid.assign(reinterpret_cast<const char*>(ssid.ucSSID), ssid.uSSIDLength);
+                            ssid_str.assign(reinterpret_cast<const char*>(ssid.ucSSID), ssid.uSSIDLength);
                         }
                         pFree(conn);
-                        if (!out_ssid.empty()) break;
+                        for (auto& n : nics) {
+                            if (n.type_label == "Wi-Fi" && std::memcmp(&n.interface_guid, &ig, sizeof(GUID)) == 0) {
+                                n.ssid = ssid_str;
+                            }
+                        }
                     }
                 }
                 pFree(list);
@@ -304,50 +411,85 @@ void query_wifi_ssid(std::string& out_ssid) {
     FreeLibrary(hWlan);
 }
 
-void query_gpu_and_npu_registry(GpuInfo& gpu, NpuInfo& npu, uint64_t total_ram_bytes) {
-    // 1. GPU from Display class {4d36e968-e325-11ce-bfc1-08002be10318} (skip Virtual display adapters!)
+void query_gpu_and_npu_registry(std::vector<GpuInfo>& gpus, NpuInfo& npu, uint64_t total_ram_bytes) {
+    gpus.clear();
+    // 1. Enumerate ALL GPUs from Display class {4d36e968-e325-11ce-bfc1-08002be10318}
     const wchar_t* gpu_cls = L"SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}";
+    std::vector<GpuInfo> phys_gpus;
+    std::vector<GpuInfo> fallback_gpus;
+    std::vector<std::string> seen_ids;
+
     HKEY root = nullptr;
     if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, gpu_cls, 0, KEY_READ, &root) == ERROR_SUCCESS) {
         wchar_t sub[32];
         for (DWORD i = 0;; ++i) {
             DWORD slen = 32;
             if (RegEnumKeyExW(root, i, sub, &slen, nullptr, nullptr, nullptr, nullptr) != ERROR_SUCCESS) break;
+            if (sub[0] < L'0' || sub[0] > L'9') continue;
             HKEY sk = nullptr;
             if (RegOpenKeyExW(root, sub, 0, KEY_READ, &sk) == ERROR_SUCCESS) {
-                wchar_t desc[256]{}, ver[128]{}, date[128]{};
-                DWORD dsz = sizeof(desc), vsz = sizeof(ver), dtsz = sizeof(date);
+                wchar_t desc[256]{}, ver[128]{}, date[128]{}, loc[128]{}, mid[256]{};
+                DWORD dsz = sizeof(desc), vsz = sizeof(ver), dtsz = sizeof(date), lsz = sizeof(loc), midsz = sizeof(mid);
                 if (RegQueryValueExW(sk, L"DriverDesc", nullptr, nullptr, reinterpret_cast<LPBYTE>(desc), &dsz) == ERROR_SUCCESS) {
                     std::string name = trim_spaces(wide_to_utf8(desc));
-                    if (!name.empty() && !contains_icase(name, "Virtual") && !contains_icase(name, "Basic Display")) {
-                        gpu.available = true;
-                        gpu.name = name;
+                    if (!name.empty()) {
+                        GpuInfo g{};
+                        g.available = true;
+                        g.name = name;
                         if (RegQueryValueExW(sk, L"DriverVersion", nullptr, nullptr, reinterpret_cast<LPBYTE>(ver), &vsz) == ERROR_SUCCESS) {
-                            gpu.driver_version = trim_spaces(wide_to_utf8(ver));
+                            g.driver_version = trim_spaces(wide_to_utf8(ver));
                         }
                         if (RegQueryValueExW(sk, L"DriverDate", nullptr, nullptr, reinterpret_cast<LPBYTE>(date), &dtsz) == ERROR_SUCCESS) {
-                            gpu.driver_date = trim_spaces(wide_to_utf8(date));
+                            g.driver_date = trim_spaces(wide_to_utf8(date));
+                        }
+                        if (RegQueryValueExW(sk, L"LocationInformation", nullptr, nullptr, reinterpret_cast<LPBYTE>(loc), &lsz) == ERROR_SUCCESS) {
+                            std::string loc_s = trim_spaces(wide_to_utf8(loc));
+                            if (!loc_s.empty()) g.pcie_location = std::move(loc_s);
+                        }
+                        std::string match_id;
+                        if (RegQueryValueExW(sk, L"MatchingDeviceId", nullptr, nullptr, reinterpret_cast<LPBYTE>(mid), &midsz) == ERROR_SUCCESS) {
+                            match_id = trim_spaces(wide_to_utf8(mid));
+                            for (char& ch : match_id) if (ch >= 'A' && ch <= 'Z') ch |= 0x20;
                         }
                         uint64_t qw_mem = 0;
                         DWORD msz = sizeof(qw_mem);
                         if (RegQueryValueExW(sk, L"HardwareInformation.qwMemorySize", nullptr, nullptr, reinterpret_cast<LPBYTE>(&qw_mem), &msz) == ERROR_SUCCESS && qw_mem > 0) {
-                            gpu.dedicated_total_bytes = qw_mem;
+                            g.dedicated_total_bytes = qw_mem;
                         } else {
                             DWORD dw_mem = 0;
                             msz = sizeof(dw_mem);
                             if (RegQueryValueExW(sk, L"HardwareInformation.MemorySize", nullptr, nullptr, reinterpret_cast<LPBYTE>(&dw_mem), &msz) == ERROR_SUCCESS && dw_mem > 0) {
-                                gpu.dedicated_total_bytes = dw_mem;
+                                g.dedicated_total_bytes = dw_mem;
                             }
                         }
-                        gpu.shared_total_bytes = total_ram_bytes / 2;
-                        RegCloseKey(sk);
-                        break;
+                        g.shared_total_bytes = total_ram_bytes / 2;
+
+                        const bool is_virtual = contains_icase(name, "Virtual") || contains_icase(name, "Basic Display") ||
+                                                contains_icase(name, "Remote Display") || contains_icase(name, "Mirage");
+                        // Deduplicate identical driver entries with same MatchingDeviceId + location
+                        const std::string dedup_key = g.name + "|" + match_id + "|" + g.pcie_location;
+                        bool dup = false;
+                        for (const auto& s : seen_ids) {
+                            if (s == dedup_key) { dup = true; break; }
+                        }
+                        if (!dup) {
+                            seen_ids.push_back(dedup_key);
+                            if (is_virtual) fallback_gpus.push_back(std::move(g));
+                            else phys_gpus.push_back(std::move(g));
+                        }
                     }
                 }
                 RegCloseKey(sk);
             }
         }
         RegCloseKey(root);
+    }
+
+    if (!phys_gpus.empty()) gpus = std::move(phys_gpus);
+    else if (!fallback_gpus.empty()) gpus = std::move(fallback_gpus);
+
+    for (size_t i = 0; i < gpus.size(); ++i) {
+        gpus[i].gpu_index = static_cast<uint32_t>(i);
     }
 
     // 2. NPU from ComputeAccelerator class {f01a9d53-3ff6-48d2-9f97-c8a7004be10c}
@@ -384,9 +526,9 @@ void query_gpu_and_npu_registry(GpuInfo& gpu, NpuInfo& npu, uint64_t total_ram_b
     }
 }
 
-// Direct 10us kernel PhysicalDrive0 monitor via IOCTL_DISK_PERFORMANCE (0x00070020).
-// Works for BOTH standard non-admin and admin users on Win7 SP1 - Win11 with zero PDH overhead!
-struct DiskPerfMonitor {
+// Direct 10us kernel multi-disk monitor via IOCTL_DISK_PERFORMANCE (0x00070020).
+// Works for BOTH standard non-admin and admin users on Win7 SP1 - Win11 across ALL physical drives!
+struct MultiDiskPerfMonitor {
     struct alignas(8) HT_DISK_PERFORMANCE {
         LARGE_INTEGER BytesRead;
         LARGE_INTEGER BytesWritten;
@@ -408,84 +550,111 @@ struct DiskPerfMonitor {
     static constexpr uint64_t kMinDiskWindowUs = 350'000ULL;
     static constexpr uint64_t kMaxGapUs = 30'000'000ULL;
 
-    struct Slot {
+    struct SnapSlot {
         uint64_t qpc_us = 0;
         HT_DISK_PERFORMANCE perf{};
     };
 
-    HANDLE handle_ = INVALID_HANDLE_VALUE;
-    bool open_tried_ = false;
-    bool available_ = false;
-    double qpc_freq_us_ = 1.0;
-    std::array<Slot, kDiskRingCap> ring_{};
-    size_t head_ = 0;
-    size_t count_ = 0;
+    struct PerDiskState {
+        uint32_t disk_index = 0;
+        HANDLE handle = INVALID_HANDLE_VALUE;
+        bool open_tried = false;
+        bool available = false;
+        std::array<SnapSlot, kDiskRingCap> ring{};
+        size_t head = 0;
+        size_t count = 0;
+    };
 
-    ~DiskPerfMonitor() {
-        if (handle_ != INVALID_HANDLE_VALUE) {
-            CloseHandle(handle_);
-            handle_ = INVALID_HANDLE_VALUE;
+    double qpc_freq_us_ = 0.0;
+    std::vector<PerDiskState> states_;
+
+    ~MultiDiskPerfMonitor() {
+        for (auto& st : states_) {
+            if (st.handle != INVALID_HANDLE_VALUE) {
+                CloseHandle(st.handle);
+                st.handle = INVALID_HANDLE_VALUE;
+            }
         }
     }
 
-    uint64_t now_us() const noexcept {
+    uint64_t now_us() noexcept {
+        if (qpc_freq_us_ <= 0.0) {
+            LARGE_INTEGER f{};
+            QueryPerformanceFrequency(&f);
+            qpc_freq_us_ = f.QuadPart > 0 ? (static_cast<double>(f.QuadPart) / 1'000'000.0) : 1.0;
+        }
         LARGE_INTEGER now{};
         QueryPerformanceCounter(&now);
         return static_cast<uint64_t>(static_cast<double>(now.QuadPart) / qpc_freq_us_);
     }
 
-    void ensure_open() noexcept {
-        if (open_tried_) return;
-        open_tried_ = true;
-        LARGE_INTEGER f{};
-        QueryPerformanceFrequency(&f);
-        qpc_freq_us_ = f.QuadPart > 0 ? (static_cast<double>(f.QuadPart) / 1'000'000.0) : 1.0;
-
-        handle_ = CreateFileW(L"\\\\.\\PhysicalDrive0", 0,
-                              FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
-                              OPEN_EXISTING, 0, nullptr);
-        if (handle_ == INVALID_HANDLE_VALUE) {
-            available_ = false;
-            return;
+    PerDiskState& get_or_open(uint32_t disk_index) noexcept {
+        for (auto& st : states_) {
+            if (st.disk_index == disk_index) return st;
         }
-        BYTE buf[128]{};
-        DWORD ret = 0;
-        if (DeviceIoControl(handle_, kIoctlDiskPerformance, nullptr, 0, buf, sizeof(buf), &ret, nullptr) &&
-            ret >= 56) {
-            available_ = true;
-            Slot& s = ring_[0];
-            s.qpc_us = now_us();
-            std::memcpy(&s.perf, buf, std::min<size_t>(ret, sizeof(HT_DISK_PERFORMANCE)));
-            head_ = 0;
-            count_ = 1;
-        } else {
-            CloseHandle(handle_);
-            handle_ = INVALID_HANDLE_VALUE;
-            available_ = false;
+        PerDiskState st{};
+        st.disk_index = disk_index;
+        st.open_tried = true;
+        wchar_t path[64]{};
+        ht::win::fmt_w(path, 64, L"\\\\.\\PhysicalDrive%u", disk_index);
+        st.handle = CreateFileW(path, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+        if (st.handle != INVALID_HANDLE_VALUE) {
+            BYTE buf[128]{};
+            DWORD ret = 0;
+            if (DeviceIoControl(st.handle, kIoctlDiskPerformance, nullptr, 0, buf, sizeof(buf), &ret, nullptr) && ret >= 56) {
+                st.available = true;
+                st.ring[0].qpc_us = now_us();
+                std::memcpy(&st.ring[0].perf, buf, std::min<size_t>(ret, sizeof(HT_DISK_PERFORMANCE)));
+                st.head = 0;
+                st.count = 1;
+            } else {
+                CloseHandle(st.handle);
+                st.handle = INVALID_HANDLE_VALUE;
+            }
         }
+        states_.push_back(st);
+        return states_.back();
     }
 
-    bool available() noexcept {
-        ensure_open();
-        return available_;
+    bool any_available() noexcept {
+        for (const auto& st : states_) {
+            if (st.available) return true;
+        }
+        return get_or_open(0).available;
     }
 
     void reset_baselines() noexcept {
-        head_ = 0;
-        count_ = 0;
+        for (auto& st : states_) {
+            st.head = 0;
+            st.count = 0;
+        }
     }
 
-    bool poll(DiskHardwareInfo& disk_hw) noexcept {
-        ensure_open();
-        if (!available_ || handle_ == INVALID_HANDLE_VALUE) {
+    void prune_removed(const std::vector<DiskHardwareInfo>& disks) noexcept {
+        for (size_t i = states_.size(); i > 0; --i) {
+            const uint32_t idx = states_[i - 1].disk_index;
+            bool found = false;
+            for (const auto& d : disks) {
+                if (d.disk_index == idx) { found = true; break; }
+            }
+            if (!found) {
+                if (states_[i - 1].handle != INVALID_HANDLE_VALUE) {
+                    CloseHandle(states_[i - 1].handle);
+                }
+                states_.erase(states_.begin() + static_cast<ptrdiff_t>(i - 1));
+            }
+        }
+    }
+
+    bool poll_one(PerDiskState& st, DiskHardwareInfo& disk_hw) noexcept {
+        if (!st.available || st.handle == INVALID_HANDLE_VALUE) {
             disk_hw.has_ioctl_rates = false;
             return false;
         }
 
         BYTE buf[128]{};
         DWORD ret = 0;
-        if (!DeviceIoControl(handle_, kIoctlDiskPerformance, nullptr, 0, buf, sizeof(buf), &ret, nullptr) ||
-            ret < 56) {
+        if (!DeviceIoControl(st.handle, kIoctlDiskPerformance, nullptr, 0, buf, sizeof(buf), &ret, nullptr) || ret < 56) {
             disk_hw.has_ioctl_rates = false;
             return false;
         }
@@ -494,20 +663,19 @@ struct DiskPerfMonitor {
         std::memcpy(&cur, buf, std::min<size_t>(ret, sizeof(HT_DISK_PERFORMANCE)));
         const uint64_t now_t = now_us();
 
-        if (count_ == 0) {
-            ring_[0] = Slot{now_t, cur};
-            head_ = 0;
-            count_ = 1;
+        if (st.count == 0) {
+            st.ring[0] = SnapSlot{now_t, cur};
+            st.head = 0;
+            st.count = 1;
             disk_hw.has_ioctl_rates = true;
             return true;
         }
 
-        // Guard against clock rewind or huge suspend/hibernation gap
-        const uint64_t last_t = ring_[head_].qpc_us;
+        const uint64_t last_t = st.ring[st.head].qpc_us;
         if (now_t < last_t || (now_t - last_t) > kMaxGapUs) {
-            ring_[0] = Slot{now_t, cur};
-            head_ = 0;
-            count_ = 1;
+            st.ring[0] = SnapSlot{now_t, cur};
+            st.head = 0;
+            st.count = 1;
             disk_hw.active_percent = 0.0f;
             disk_hw.avg_response_ms = 0.0f;
             disk_hw.read_bps = 0;
@@ -516,15 +684,15 @@ struct DiskPerfMonitor {
             return true;
         }
 
-        size_t ref_idx = (head_ + kDiskRingCap - (count_ - 1)) % kDiskRingCap;
-        for (size_t back = 0; back < count_; ++back) {
-            const size_t idx = (head_ + kDiskRingCap - back) % kDiskRingCap;
-            if (now_t >= ring_[idx].qpc_us && (now_t - ring_[idx].qpc_us) >= kMinDiskWindowUs) {
+        size_t ref_idx = (st.head + kDiskRingCap - (st.count - 1)) % kDiskRingCap;
+        for (size_t back = 0; back < st.count; ++back) {
+            const size_t idx = (st.head + kDiskRingCap - back) % kDiskRingCap;
+            if (now_t >= st.ring[idx].qpc_us && (now_t - st.ring[idx].qpc_us) >= kMinDiskWindowUs) {
                 ref_idx = idx;
                 break;
             }
         }
-        const auto& ref = ring_[ref_idx];
+        const auto& ref = st.ring[ref_idx];
         const int64_t d_query = cur.QueryTime.QuadPart - ref.perf.QueryTime.QuadPart;
         const int64_t d_idle = cur.IdleTime.QuadPart - ref.perf.IdleTime.QuadPart;
         const double qpc_sec = (now_t > ref.qpc_us) ? (static_cast<double>(now_t - ref.qpc_us) / 1'000'000.0) : 0.0;
@@ -562,15 +730,130 @@ struct DiskPerfMonitor {
         }
 
         disk_hw.has_ioctl_rates = true;
-
-        head_ = (head_ + 1) % kDiskRingCap;
-        ring_[head_] = Slot{now_t, cur};
-        if (count_ < kDiskRingCap) ++count_;
+        st.head = (st.head + 1) % kDiskRingCap;
+        st.ring[st.head] = SnapSlot{now_t, cur};
+        if (st.count < kDiskRingCap) ++st.count;
         return true;
+    }
+
+    bool poll_all(std::vector<DiskHardwareInfo>& disks) noexcept {
+        bool any_ok = false;
+        for (auto& d : disks) {
+            PerDiskState& st = get_or_open(d.disk_index);
+            if (poll_one(st, d)) any_ok = true;
+        }
+        return any_ok;
     }
 };
 
-DiskPerfMonitor g_disk_perf;
+MultiDiskPerfMonitor g_disk_perf;
+
+// Per-NIC 24-slot rolling monitor using native GetIfEntry2 (zero extra DLLs, ~5us/NIC!)
+struct MultiNicMonitor {
+    static constexpr size_t kNicRingCap = 24;
+    static constexpr uint64_t kMinNicWindowUs = 350'000ULL;
+    static constexpr uint64_t kMaxGapUs = 30'000'000ULL;
+
+    struct SnapSlot {
+        uint64_t qpc_us = 0;
+        uint64_t rx = 0;
+        uint64_t tx = 0;
+    };
+
+    struct PerNicState {
+        uint64_t luid_value = 0;
+        std::array<SnapSlot, kNicRingCap> ring{};
+        size_t head = 0;
+        size_t count = 0;
+    };
+
+    double qpc_freq_us_ = 0.0;
+    std::vector<PerNicState> states_;
+
+    uint64_t now_us() noexcept {
+        if (qpc_freq_us_ <= 0.0) {
+            LARGE_INTEGER f{};
+            QueryPerformanceFrequency(&f);
+            qpc_freq_us_ = f.QuadPart > 0 ? (static_cast<double>(f.QuadPart) / 1'000'000.0) : 1.0;
+        }
+        LARGE_INTEGER now{};
+        QueryPerformanceCounter(&now);
+        return static_cast<uint64_t>(static_cast<double>(now.QuadPart) / qpc_freq_us_);
+    }
+
+    void reset_baselines() noexcept {
+        for (auto& st : states_) {
+            st.head = 0;
+            st.count = 0;
+        }
+    }
+
+    void poll_all(std::vector<NetAdapterInfo>& nics) noexcept {
+        const uint64_t now_t = now_us();
+        for (auto& n : nics) {
+            if (n.luid_value == 0) continue;
+            MIB_IF_ROW2 row{};
+            row.InterfaceLuid.Value = n.luid_value;
+            if (GetIfEntry2(&row) != NO_ERROR || row.OperStatus != IfOperStatusUp) {
+                n.rx_bps = 0;
+                n.tx_bps = 0;
+                continue;
+            }
+            n.link_speed_bps = std::max(row.ReceiveLinkSpeed, row.TransmitLinkSpeed);
+            n.total_rx_bytes = row.InOctets;
+            n.total_tx_bytes = row.OutOctets;
+
+            PerNicState* st = nullptr;
+            for (auto& s : states_) {
+                if (s.luid_value == n.luid_value) { st = &s; break; }
+            }
+            if (!st) {
+                states_.push_back(PerNicState{});
+                st = &states_.back();
+                st->luid_value = n.luid_value;
+                st->ring[0] = SnapSlot{now_t, row.InOctets, row.OutOctets};
+                st->head = 0;
+                st->count = 1;
+                n.rx_bps = 0;
+                n.tx_bps = 0;
+                continue;
+            }
+            if (st->count == 0 || now_t < st->ring[st->head].qpc_us || (now_t - st->ring[st->head].qpc_us) > kMaxGapUs) {
+                st->ring[0] = SnapSlot{now_t, row.InOctets, row.OutOctets};
+                st->head = 0;
+                st->count = 1;
+                n.rx_bps = 0;
+                n.tx_bps = 0;
+                continue;
+            }
+
+            size_t ref_idx = (st->head + kNicRingCap - (st->count - 1)) % kNicRingCap;
+            for (size_t back = 0; back < st->count; ++back) {
+                const size_t idx = (st->head + kNicRingCap - back) % kNicRingCap;
+                if (now_t >= st->ring[idx].qpc_us && (now_t - st->ring[idx].qpc_us) >= kMinNicWindowUs) {
+                    ref_idx = idx;
+                    break;
+                }
+            }
+            const auto& ref = st->ring[ref_idx];
+            const double win_sec = (now_t > ref.qpc_us) ? (static_cast<double>(now_t - ref.qpc_us) / 1'000'000.0) : 0.0;
+            if (win_sec > 0.005 && win_sec < 30.0) {
+                const uint64_t drx = (row.InOctets >= ref.rx) ? (row.InOctets - ref.rx) : 0ULL;
+                const uint64_t dtx = (row.OutOctets >= ref.tx) ? (row.OutOctets - ref.tx) : 0ULL;
+                n.rx_bps = static_cast<uint64_t>(static_cast<double>(drx) / win_sec);
+                n.tx_bps = static_cast<uint64_t>(static_cast<double>(dtx) / win_sec);
+            } else {
+                n.rx_bps = 0;
+                n.tx_bps = 0;
+            }
+            st->head = (st->head + 1) % kNicRingCap;
+            st->ring[st->head] = SnapSlot{now_t, row.InOctets, row.OutOctets};
+            if (st->count < kNicRingCap) ++st->count;
+        }
+    }
+};
+
+MultiNicMonitor g_nic_mon;
 
 // Lightweight native PDH GPU, NPU & fallback PhysicalDisk Telemetry (exact same Windows 11 counters as Taskmgr.exe, ZERO dxgi.dll!)
 // Uses zero-alloc stack/reusable-scratch parsing over a 24-slot rolling raw baseline ring (>=350ms sliding window).
@@ -725,7 +1008,7 @@ struct PdhGpuNpuMonitor {
         p_add(query, L"\\GPU Adapter Memory(*)\\Dedicated Usage", 0, &c_mem_ded);
         p_add(query, L"\\GPU Adapter Memory(*)\\Shared Usage", 0, &c_mem_shr);
         // Skip PhysicalDisk PDH counters when direct IOCTL_DISK_PERFORMANCE is available
-        if (!g_disk_perf.available()) {
+        if (!g_disk_perf.any_available()) {
             p_add(query, L"\\PhysicalDisk(_Total)\\% Disk Time", 0, &c_disk_active);
             p_add(query, L"\\PhysicalDisk(_Total)\\Avg. Disk sec/Transfer", 0, &c_disk_resp);
         }
@@ -825,7 +1108,33 @@ struct PdhGpuNpuMonitor {
         return static_cast<int>(count++);
     }
 
-    void push_histories(GpuInfo& gpu, NpuInfo& npu) {
+    static constexpr size_t kMaxAdapters = 8;
+    struct AdapterAccum {
+        uint64_t luid = 0;
+        uint64_t ded = 0;
+        uint64_t shr = 0;
+        bool has_3d_or_vid = false;
+        EngAccum eng_sums[24]{};
+        size_t eng_cnt = 0;
+    };
+
+    static int find_or_add_adapter(AdapterAccum* arr, size_t& count, uint64_t luid) noexcept {
+        if (luid == 0) return -1;
+        for (size_t i = 0; i < count; ++i) {
+            if (arr[i].luid == luid) return static_cast<int>(i);
+        }
+        if (count >= kMaxAdapters) return -1;
+        arr[count] = AdapterAccum{};
+        arr[count].luid = luid;
+        return static_cast<int>(count++);
+    }
+
+    static bool is_gfx_engine_key(const char* k) noexcept {
+        return std::strcmp(k, "3d") == 0 || std::strcmp(k, "videodecode") == 0 ||
+               std::strcmp(k, "videoprocessing") == 0 || std::strcmp(k, "videoencode") == 0;
+    }
+
+    void push_gpu_histories(GpuInfo& gpu) {
         for (auto& e : gpu.engines) {
             e.history.push(e.util_percent);
         }
@@ -835,23 +1144,26 @@ struct PdhGpuNpuMonitor {
         gpu.eng_decode_history.push(gpu.util_video_decode);
         gpu.eng_proc_history.push(gpu.util_video_proc);
         gpu.mem_history.push(gpu.mem_usage_percent);
-        if (npu.available) {
-            npu.util_history.push(npu.util_percent);
-            const float npu_mp = npu.shared_total_bytes > 0
-                                     ? static_cast<float>(static_cast<double>(npu.shared_used_bytes) / static_cast<double>(npu.shared_total_bytes) * 100.0)
-                                     : 0.0f;
-            npu.mem_history.push(std::clamp(npu_mp, 0.0f, 100.0f));
-        }
     }
 
-    void poll(GpuInfo& gpu, NpuInfo& npu, DiskHardwareInfo& disk_hw,
+    void push_npu_histories(NpuInfo& npu) {
+        if (!npu.available) return;
+        npu.util_history.push(npu.util_percent);
+        const float npu_mp = npu.shared_total_bytes > 0
+                                 ? static_cast<float>(static_cast<double>(npu.shared_used_bytes) / static_cast<double>(npu.shared_total_bytes) * 100.0)
+                                 : 0.0f;
+        npu.mem_history.push(std::clamp(npu_mp, 0.0f, 100.0f));
+    }
+
+    void poll(std::vector<GpuInfo>& gpus, NpuInfo& npu, DiskHardwareInfo* fallback_disk,
               std::unordered_map<uint32_t, float>& pid_util,
-              bool collect_pid_util = true, bool use_pdh_disk = false) {
+              bool collect_pid_util = true, bool use_pdh_disk = false, uint64_t total_ram_bytes = 0) {
         ensure_init();
         if (!query || !primed || !p_collect || !p_get_arr) return;
 
         if (p_collect(query) != ERROR_SUCCESS) {
-            if (!gpu.engines.empty()) push_histories(gpu, npu);
+            for (auto& g : gpus) if (!g.engines.empty()) push_gpu_histories(g);
+            push_npu_histories(npu);
             return;
         }
 
@@ -864,19 +1176,17 @@ struct PdhGpuNpuMonitor {
                 capture_raw_slot(ring_[0], now_t, true);
                 ring_head_ = 0;
                 ring_count_ = 1;
-                gpu.util_overall = 0.0f;
-                gpu.util_3d = 0.0f;
-                gpu.util_copy = 0.0f;
-                gpu.util_video_decode = 0.0f;
-                gpu.util_video_proc = 0.0f;
+                for (auto& g : gpus) {
+                    g.util_overall = g.util_3d = g.util_copy = g.util_video_decode = g.util_video_proc = 0.0f;
+                    push_gpu_histories(g);
+                }
                 if (npu.available) npu.util_percent = 0.0f;
+                push_npu_histories(npu);
                 if (collect_pid_util) pid_util.clear();
-                push_histories(gpu, npu);
                 return;
             }
         }
 
-        // Pick newest raw baseline slot aged >=350ms (falling back to oldest during initial startup <350ms)
         constexpr uint64_t kMinPdhWindowUs = 350'000ULL;
         const PdhRawSlot* ref_slot = nullptr;
         if (ring_count_ > 0) {
@@ -900,7 +1210,7 @@ struct PdhGpuNpuMonitor {
         capture_raw_slot(cur_slot, now_t, false);
 
         // 0. Fallback PhysicalDisk Active Time (%) & Avg Response Time (ms) only when IOCTL_DISK_PERFORMANCE is unavailable
-        if (use_pdh_disk && (c_disk_active || c_disk_resp)) {
+        if (use_pdh_disk && fallback_disk && (c_disk_active || c_disk_resp)) {
             bool disk_active_ok = false;
             bool disk_resp_ok = false;
             if (ref_slot && p_calc_raw) {
@@ -910,7 +1220,7 @@ struct PdhGpuNpuMonitor {
                     PDH_RAW_COUNTER r_ref = ref_slot->disk_active;
                     if (p_calc_raw(c_disk_active, PDH_FMT_DOUBLE, &r_cur, &r_ref, &cv) == ERROR_SUCCESS &&
                         cv.CStatus == ERROR_SUCCESS && std::isfinite(cv.doubleValue)) {
-                        disk_hw.active_percent = static_cast<float>(std::clamp(cv.doubleValue, 0.0, 100.0));
+                        fallback_disk->active_percent = static_cast<float>(std::clamp(cv.doubleValue, 0.0, 100.0));
                         disk_active_ok = true;
                     }
                 }
@@ -920,7 +1230,7 @@ struct PdhGpuNpuMonitor {
                     PDH_RAW_COUNTER r_ref = ref_slot->disk_resp;
                     if (p_calc_raw(c_disk_resp, PDH_FMT_DOUBLE, &r_cur, &r_ref, &cv) == ERROR_SUCCESS &&
                         cv.CStatus == ERROR_SUCCESS && std::isfinite(cv.doubleValue) && cv.doubleValue >= 0.0) {
-                        disk_hw.avg_response_ms = static_cast<float>(std::clamp(cv.doubleValue * 1000.0, 0.0, 9999.0));
+                        fallback_disk->avg_response_ms = static_cast<float>(std::clamp(cv.doubleValue * 1000.0, 0.0, 9999.0));
                         disk_resp_ok = true;
                     }
                 }
@@ -930,26 +1240,25 @@ struct PdhGpuNpuMonitor {
                     PDH_FMT_COUNTERVALUE cv{};
                     if (p_get_val(c_disk_active, PDH_FMT_DOUBLE, nullptr, &cv) == ERROR_SUCCESS &&
                         cv.CStatus == ERROR_SUCCESS && std::isfinite(cv.doubleValue)) {
-                        disk_hw.active_percent = static_cast<float>(std::clamp(cv.doubleValue, 0.0, 100.0));
+                        fallback_disk->active_percent = static_cast<float>(std::clamp(cv.doubleValue, 0.0, 100.0));
                     }
                 }
                 if (!disk_resp_ok && c_disk_resp) {
                     PDH_FMT_COUNTERVALUE cv{};
                     if (p_get_val(c_disk_resp, PDH_FMT_DOUBLE, nullptr, &cv) == ERROR_SUCCESS &&
                         cv.CStatus == ERROR_SUCCESS && std::isfinite(cv.doubleValue) && cv.doubleValue >= 0.0) {
-                        disk_hw.avg_response_ms = static_cast<float>(std::clamp(cv.doubleValue * 1000.0, 0.0, 9999.0));
+                        fallback_disk->avg_response_ms = static_cast<float>(std::clamp(cv.doubleValue * 1000.0, 0.0, 9999.0));
                     }
                 }
             }
         }
 
         // 1. Read Dedicated & Shared GPU Adapter Memory per LUID (zero-alloc stack table, refresh at >=180ms)
-        const bool refresh_vram = (cached_gpu_luid_ == 0 || now_t < last_vram_qpc_us || (now_t - last_vram_qpc_us) >= 180'000ULL);
+        static LuidMem s_cached_mem[kMaxAdapters]{};
+        static size_t s_cached_mem_cnt = 0;
+        const bool refresh_vram = (s_cached_mem_cnt == 0 || now_t < last_vram_qpc_us || (now_t - last_vram_qpc_us) >= 180'000ULL);
         if (refresh_vram) {
-            constexpr size_t kMaxLuids = 16;
-            LuidMem mem_arr[kMaxLuids]{};
-            size_t mem_cnt = 0;
-
+            s_cached_mem_cnt = 0;
             auto read_mem_counter = [&](PDH_HCOUNTER hc, bool is_ded) {
                 if (!hc) return;
                 DWORD buf_sz = 0, item_cnt = 0;
@@ -962,59 +1271,37 @@ struct PdhGpuNpuMonitor {
                         if (items[i].FmtValue.CStatus != ERROR_SUCCESS) continue;
                         const uint64_t luid = parse_luid_tag(items[i].szName);
                         if (luid == 0) continue;
-                        size_t slot = mem_cnt;
-                        for (size_t j = 0; j < mem_cnt; ++j) {
-                            if (mem_arr[j].luid == luid) { slot = j; break; }
+                        size_t slot = s_cached_mem_cnt;
+                        for (size_t j = 0; j < s_cached_mem_cnt; ++j) {
+                            if (s_cached_mem[j].luid == luid) { slot = j; break; }
                         }
-                        if (slot == mem_cnt) {
-                            if (mem_cnt >= kMaxLuids) continue;
-                            mem_arr[mem_cnt].luid = luid;
-                            ++mem_cnt;
+                        if (slot == s_cached_mem_cnt) {
+                            if (s_cached_mem_cnt >= kMaxAdapters) continue;
+                            s_cached_mem[s_cached_mem_cnt] = LuidMem{luid, 0, 0};
+                            ++s_cached_mem_cnt;
                         }
                         const uint64_t v = items[i].FmtValue.largeValue > 0 ? static_cast<uint64_t>(items[i].FmtValue.largeValue) : 0ULL;
-                        if (is_ded) mem_arr[slot].ded = v;
-                        else mem_arr[slot].shr = v;
+                        if (is_ded) s_cached_mem[slot].ded = v;
+                        else s_cached_mem[slot].shr = v;
                     }
                 }
             };
             read_mem_counter(c_mem_ded, true);
             read_mem_counter(c_mem_shr, false);
-
-            size_t best_idx = mem_cnt;
-            uint64_t best_mem = 0;
-            for (size_t i = 0; i < mem_cnt; ++i) {
-                const uint64_t tot = mem_arr[i].ded + mem_arr[i].shr;
-                if (best_idx == mem_cnt || tot > best_mem) {
-                    best_mem = tot;
-                    best_idx = i;
-                }
-            }
-            if (best_idx < mem_cnt) {
-                cached_gpu_luid_ = mem_arr[best_idx].luid;
-                gpu.dedicated_used_bytes = mem_arr[best_idx].ded;
-                gpu.shared_used_bytes = mem_arr[best_idx].shr;
-                const bool use_dedicated = (gpu.dedicated_total_bytes >= 512ULL * 1024ULL * 1024ULL) &&
-                                           (gpu.dedicated_used_bytes > 32ULL * 1024ULL * 1024ULL || gpu.shared_used_bytes == 0);
-                const uint64_t denom = use_dedicated ? gpu.dedicated_total_bytes : gpu.shared_total_bytes;
-                const uint64_t numer = use_dedicated ? gpu.dedicated_used_bytes : gpu.shared_used_bytes;
-                gpu.mem_usage_percent = denom > 0 ? static_cast<float>(std::clamp(static_cast<double>(numer) / static_cast<double>(denom) * 100.0, 0.0, 100.0)) : 0.0f;
-            }
-            if (npu.available && mem_cnt > 0) {
-                uint64_t npu_shr = 0;
-                for (size_t i = 0; i < mem_cnt; ++i) {
-                    if (mem_arr[i].luid != cached_gpu_luid_) npu_shr = std::max(npu_shr, mem_arr[i].shr);
-                }
-                npu.shared_used_bytes = npu_shr;
-            }
             last_vram_qpc_us = now_t;
         }
-        const uint64_t gpu_luid = cached_gpu_luid_;
 
-        // 2. Discover ALL GPU engine types + compute zero-alloc sliding-window utilization from raw PDH counters
-        constexpr size_t kMaxEngines = 32;
-        EngAccum eng_sums[kMaxEngines]{};
-        size_t eng_sum_cnt = 0;
-        double u_npu = 0.0;
+        // 2. Accumulate ALL engines per PDH LUID on stack (zero heap allocations!)
+        AdapterAccum adapters[kMaxAdapters]{};
+        size_t ad_cnt = 0;
+        for (size_t i = 0; i < s_cached_mem_cnt; ++i) {
+            const int ai = find_or_add_adapter(adapters, ad_cnt, s_cached_mem[i].luid);
+            if (ai >= 0) {
+                adapters[ai].ded = s_cached_mem[i].ded;
+                adapters[ai].shr = s_cached_mem[i].shr;
+            }
+        }
+
         bool raw_gpu_ok = false;
         if (collect_pid_util) pid_scratch_.clear();
 
@@ -1053,17 +1340,16 @@ struct PdhGpuNpuMonitor {
                         char ekey[32]{};
                         if (parse_engtype_key(name, ekey, sizeof(ekey)) == 0) continue;
                         const uint64_t luid = parse_luid_tag(name);
-                        if (gpu_luid != 0 && luid != gpu_luid) {
-                            u_npu += val;
-                            continue;
-                        }
-                        const int eidx = find_or_add_eng_accum(eng_sums, eng_sum_cnt, kMaxEngines, ekey);
+                        const int ai = find_or_add_adapter(adapters, ad_cnt, luid);
+                        if (ai < 0) continue;
+                        if (is_gfx_engine_key(ekey)) adapters[ai].has_3d_or_vid = true;
+                        const int eidx = find_or_add_eng_accum(adapters[ai].eng_sums, adapters[ai].eng_cnt, 24, ekey);
                         if (eidx < 0) continue;
-                        eng_sums[eidx].sum += val;
+                        adapters[ai].eng_sums[eidx].sum += val;
                         if (collect_pid_util && val > 0.01) {
                             const uint32_t pid = extract_pid_tag(name);
                             if (pid > 4) {
-                                pid_scratch_.push_back(PidEngSample{pid, static_cast<uint16_t>(eidx), val});
+                                pid_scratch_.push_back(PidEngSample{pid, static_cast<uint16_t>((ai << 5) | (eidx & 31)), val});
                             }
                         }
                     }
@@ -1073,7 +1359,6 @@ struct PdhGpuNpuMonitor {
             }
         }
 
-        // Fallback to formatted PDH array if raw counter API returned no items (e.g. legacy virtual adapter)
         if (!raw_gpu_ok && c_engine) {
             DWORD buf_sz = 0, item_cnt = 0;
             PDH_STATUS st = p_get_arr(c_engine, PDH_FMT_DOUBLE, &buf_sz, &item_cnt, nullptr);
@@ -1091,17 +1376,16 @@ struct PdhGpuNpuMonitor {
                         char ekey[32]{};
                         if (parse_engtype_key(name, ekey, sizeof(ekey)) == 0) continue;
                         const uint64_t luid = parse_luid_tag(name);
-                        if (gpu_luid != 0 && luid != gpu_luid) {
-                            u_npu += val;
-                            continue;
-                        }
-                        const int eidx = find_or_add_eng_accum(eng_sums, eng_sum_cnt, kMaxEngines, ekey);
+                        const int ai = find_or_add_adapter(adapters, ad_cnt, luid);
+                        if (ai < 0) continue;
+                        if (is_gfx_engine_key(ekey)) adapters[ai].has_3d_or_vid = true;
+                        const int eidx = find_or_add_eng_accum(adapters[ai].eng_sums, adapters[ai].eng_cnt, 24, ekey);
                         if (eidx < 0) continue;
-                        eng_sums[eidx].sum += val;
+                        adapters[ai].eng_sums[eidx].sum += val;
                         if (collect_pid_util && val > 0.01) {
                             const uint32_t pid = extract_pid_tag(name);
                             if (pid > 4) {
-                                pid_scratch_.push_back(PidEngSample{pid, static_cast<uint16_t>(eidx), val});
+                                pid_scratch_.push_back(PidEngSample{pid, static_cast<uint16_t>((ai << 5) | (eidx & 31)), val});
                             }
                         }
                     }
@@ -1112,55 +1396,166 @@ struct PdhGpuNpuMonitor {
         ring_head_ = next_idx;
         if (ring_count_ < kPdhRingCap) ++ring_count_;
 
-        auto find_eng_sum = [&](const char* key) -> double {
-            for (size_t i = 0; i < eng_sum_cnt; ++i) {
-                if (std::strcmp(eng_sums[i].key, key) == 0) return eng_sums[i].sum;
-            }
-            return -1.0;
-        };
+        // 3. Classify PDH LUIDs into GPU LUIDs vs NPU LUID cleanly
+        bool is_npu_adapter[kMaxAdapters]{};
+        size_t gpu_ad_idx[kMaxAdapters]{};
+        size_t gpu_ad_cnt = 0;
+        double u_npu = 0.0;
+        uint64_t npu_shr = 0;
 
-        auto find_or_add_engine = [&](const char* key) -> GpuEngineSeries& {
-            for (auto& e : gpu.engines) {
-                if (e.key == key) return e;
+        for (size_t ai = 0; ai < ad_cnt; ++ai) {
+            const auto& ad = adapters[ai];
+            const bool looks_like_npu = npu.available && !ad.has_3d_or_vid && ad.ded == 0 && (ad_cnt > gpus.size() || ad.eng_cnt > 0);
+            if (looks_like_npu && gpu_ad_cnt + (ad_cnt - ai - 1) >= gpus.size()) {
+                is_npu_adapter[ai] = true;
+                for (size_t k = 0; k < ad.eng_cnt; ++k) u_npu += ad.eng_sums[k].sum;
+                npu_shr = std::max(npu_shr, ad.shr);
+            } else {
+                gpu_ad_idx[gpu_ad_cnt++] = ai;
             }
-            GpuEngineSeries s{};
-            s.key = key;
-            s.label = prettify_engine_label(s.key);
-            gpu.engines.push_back(std::move(s));
-            return gpu.engines.back();
-        };
+        }
 
-        if (gpu.engines.empty()) {
-            const char* kCanonical[] = {"3d", "copy", "videodecode", "videoprocessing"};
-            for (const char* k : kCanonical) {
-                if (eng_sum_cnt == 0 || find_eng_sum(k) >= 0.0) {
-                    find_or_add_engine(k);
+        // 4. Stably bind GPU PDH LUIDs to specs.gpus
+        bool ad_used[kMaxAdapters]{};
+        // 4a. Keep existing valid bindings
+        for (auto& g : gpus) {
+            if (g.luid == 0) continue;
+            for (size_t k = 0; k < gpu_ad_cnt; ++k) {
+                const size_t ai = gpu_ad_idx[k];
+                if (!ad_used[ai] && adapters[ai].luid == g.luid) {
+                    ad_used[ai] = true;
+                    break;
                 }
             }
         }
-        for (size_t i = 0; i < eng_sum_cnt; ++i) {
-            find_or_add_engine(eng_sums[i].key);
+        // 4b. Bind unbound GPUs with >=512 MB VRAM to the richest unbound LUID (preferring dedicated usage, then shared VRAM + engine count)
+        for (auto& g : gpus) {
+            if (g.luid != 0 || g.dedicated_total_bytes < 512ULL * 1024ULL * 1024ULL) continue;
+            size_t best_ai = kMaxAdapters;
+            uint64_t best_ded = 0;
+            uint64_t best_shr = 0;
+            size_t best_eng = 0;
+            for (size_t k = 0; k < gpu_ad_cnt; ++k) {
+                const size_t ai = gpu_ad_idx[k];
+                if (ad_used[ai]) continue;
+                const auto& ad = adapters[ai];
+                const bool better = (best_ai == kMaxAdapters) ||
+                                    (ad.ded != best_ded ? ad.ded > best_ded :
+                                     (ad.eng_cnt != best_eng ? ad.eng_cnt > best_eng : ad.shr > best_shr));
+                if (better) {
+                    best_ai = ai;
+                    best_ded = ad.ded;
+                    best_shr = ad.shr;
+                    best_eng = ad.eng_cnt;
+                }
+            }
+            if (best_ai < kMaxAdapters) {
+                g.luid = adapters[best_ai].luid;
+                ad_used[best_ai] = true;
+            }
+        }
+        // 4c. Bind any remaining unbound GPUs to richest remaining GPU LUIDs
+        for (auto& g : gpus) {
+            if (g.luid != 0) continue;
+            size_t best_ai = kMaxAdapters;
+            size_t best_eng = 0;
+            uint64_t best_mem = 0;
+            for (size_t k = 0; k < gpu_ad_cnt; ++k) {
+                const size_t ai = gpu_ad_idx[k];
+                if (ad_used[ai]) continue;
+                const uint64_t m = adapters[ai].ded + adapters[ai].shr;
+                if (best_ai == kMaxAdapters || adapters[ai].eng_cnt > best_eng || (adapters[ai].eng_cnt == best_eng && m > best_mem)) {
+                    best_ai = ai;
+                    best_eng = adapters[ai].eng_cnt;
+                    best_mem = m;
+                }
+            }
+            if (best_ai < kMaxAdapters) {
+                g.luid = adapters[best_ai].luid;
+                ad_used[best_ai] = true;
+            }
+        }
+        // 4d. Only synthesize a fallback GPU from PDH when Registry enumerated ZERO GPUs (never create phantom cards for Windows Basic Render Driver / WARP!)
+        if (gpus.empty()) {
+            for (size_t k = 0; k < gpu_ad_cnt; ++k) {
+                const size_t ai = gpu_ad_idx[k];
+                if (!ad_used[ai] && adapters[ai].has_3d_or_vid) {
+                    GpuInfo extra{};
+                    extra.available = true;
+                    extra.gpu_index = static_cast<uint32_t>(gpus.size());
+                    extra.luid = adapters[ai].luid;
+                    extra.name = "GPU " + std::to_string(extra.gpu_index);
+                    extra.shared_total_bytes = total_ram_bytes / 2;
+                    gpus.push_back(std::move(extra));
+                    ad_used[ai] = true;
+                    break;
+                }
+            }
         }
 
-        float overall = 0.0f;
-        for (auto& e : gpu.engines) {
-            const double sv = find_eng_sum(e.key.c_str());
-            const float pct = (sv >= 0.0) ? static_cast<float>(std::clamp(sv, 0.0, 100.0)) : 0.0f;
-            e.util_percent = pct;
-            if (pct > overall) overall = pct;
+        // 5. Update every GPU's engines, memory, and histories
+        for (auto& g : gpus) {
+            const AdapterAccum* matched = nullptr;
+            for (size_t ai = 0; ai < ad_cnt; ++ai) {
+                if (!is_npu_adapter[ai] && g.luid != 0 && adapters[ai].luid == g.luid) {
+                    matched = &adapters[ai];
+                    break;
+                }
+            }
+            if (matched) {
+                g.dedicated_used_bytes = matched->ded;
+                g.shared_used_bytes = matched->shr;
+                const bool use_dedicated = (g.dedicated_total_bytes >= 512ULL * 1024ULL * 1024ULL) &&
+                                           (g.dedicated_used_bytes > 32ULL * 1024ULL * 1024ULL || g.shared_used_bytes == 0);
+                const uint64_t denom = use_dedicated ? g.dedicated_total_bytes : g.shared_total_bytes;
+                const uint64_t numer = use_dedicated ? g.dedicated_used_bytes : g.shared_used_bytes;
+                g.mem_usage_percent = denom > 0 ? static_cast<float>(std::clamp(static_cast<double>(numer) / static_cast<double>(denom) * 100.0, 0.0, 100.0)) : 0.0f;
+
+                auto find_eng_sum = [&](const char* key) -> double {
+                    for (size_t i = 0; i < matched->eng_cnt; ++i) {
+                        if (std::strcmp(matched->eng_sums[i].key, key) == 0) return matched->eng_sums[i].sum;
+                    }
+                    return -1.0;
+                };
+                auto find_or_add_engine = [&](const char* key) -> GpuEngineSeries& {
+                    for (auto& e : g.engines) {
+                        if (e.key == key) return e;
+                    }
+                    GpuEngineSeries s{};
+                    s.key = key;
+                    s.label = prettify_engine_label(s.key);
+                    g.engines.push_back(std::move(s));
+                    return g.engines.back();
+                };
+                if (g.engines.empty()) {
+                    const char* kCanonical[] = {"3d", "copy", "videodecode", "videoprocessing"};
+                    for (const char* ck : kCanonical) {
+                        if (matched->eng_cnt == 0 || find_eng_sum(ck) >= 0.0) find_or_add_engine(ck);
+                    }
+                }
+                for (size_t i = 0; i < matched->eng_cnt; ++i) find_or_add_engine(matched->eng_sums[i].key);
+
+                float overall = 0.0f;
+                for (auto& e : g.engines) {
+                    const double sv = find_eng_sum(e.key.c_str());
+                    const float pct = (sv >= 0.0) ? static_cast<float>(std::clamp(sv, 0.0, 100.0)) : 0.0f;
+                    e.util_percent = pct;
+                    if (pct > overall) overall = pct;
+                }
+                auto get_eng = [&](const char* k) -> float {
+                    const double sv = find_eng_sum(k);
+                    return (sv >= 0.0) ? static_cast<float>(std::clamp(sv, 0.0, 100.0)) : 0.0f;
+                };
+                g.util_3d = get_eng("3d");
+                g.util_copy = get_eng("copy");
+                g.util_video_decode = get_eng("videodecode");
+                g.util_video_proc = get_eng("videoprocessing");
+                g.util_overall = overall;
+            }
+            push_gpu_histories(g);
         }
 
-        auto get_eng = [&](const char* k) -> float {
-            const double sv = find_eng_sum(k);
-            return (sv >= 0.0) ? static_cast<float>(std::clamp(sv, 0.0, 100.0)) : 0.0f;
-        };
-
-        gpu.util_3d = get_eng("3d");
-        gpu.util_copy = get_eng("copy");
-        gpu.util_video_decode = get_eng("videodecode");
-        gpu.util_video_proc = get_eng("videoprocessing");
-        gpu.util_overall = overall;
-
+        // 6. Per-PID GPU aggregation across ALL GPU LUIDs
         if (collect_pid_util) {
             pid_util.clear();
             if (!pid_scratch_.empty()) {
@@ -1175,9 +1570,10 @@ struct PdhGpuNpuMonitor {
                     double best = 0.0;
                     while (i < pid_scratch_.size() && pid_scratch_[i].pid == pid) {
                         const uint16_t eidx = pid_scratch_[i].eng_idx;
+                        const size_t ai = (eidx >> 5) & 7u;
                         double sum = 0.0;
                         while (i < pid_scratch_.size() && pid_scratch_[i].pid == pid && pid_scratch_[i].eng_idx == eidx) {
-                            sum += pid_scratch_[i].val;
+                            if (ai < ad_cnt && !is_npu_adapter[ai]) sum += pid_scratch_[i].val;
                             ++i;
                         }
                         if (sum > best) best = sum;
@@ -1191,9 +1587,9 @@ struct PdhGpuNpuMonitor {
 
         if (npu.available) {
             npu.util_percent = static_cast<float>(std::clamp(u_npu, 0.0, 100.0));
+            npu.shared_used_bytes = npu_shr;
         }
-
-        push_histories(gpu, npu);
+        push_npu_histories(npu);
     }
 };
 
@@ -1471,103 +1867,331 @@ void update_cpu_live_mhz(CpuSpecs& cpu) {
         for (const auto& p : ppi) sum += p.CurrentMhz;
         cpu.current_mhz = static_cast<uint32_t>(sum / ppi.size());
         if (cpu.base_mhz == 0 && ppi[0].MaxMhz > 0) cpu.base_mhz = ppi[0].MaxMhz;
+        for (auto& sock : cpu.socket_list) {
+            uint64_t ssum = 0;
+            uint32_t scnt = 0;
+            for (uint32_t ci : sock.core_indices) {
+                if (ci < ppi.size()) {
+                    ssum += ppi[ci].CurrentMhz;
+                    ++scnt;
+                }
+            }
+            if (scnt > 0) sock.current_mhz = static_cast<uint32_t>(ssum / scnt);
+        }
     }
 }
 
-void query_disk_volumes(std::vector<DiskVolumeInfo>& vols) {
-    vols.clear();
+void query_all_disks(std::vector<DiskHardwareInfo>& disks, std::vector<DiskVolumeInfo>& all_vols) {
+    struct OwnedVol {
+        uint32_t disk_num = 0xFFFFFFFFu;
+        DiskVolumeInfo info;
+    };
+    std::vector<OwnedVol> owned;
+    std::vector<uint32_t> discovered_nums;
+    auto add_disk_num = [&](uint32_t n) {
+        for (uint32_t x : discovered_nums) if (x == n) return;
+        discovered_nums.push_back(n);
+    };
+
+    // 1. Enumerate all fixed & removable mounted volumes and map each to its owning PhysicalDrive via IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS
+    all_vols.clear();
     wchar_t drives[512]{};
     const DWORD n = GetLogicalDriveStringsW(static_cast<DWORD>(std::size(drives) - 1), drives);
     const wchar_t* cur = drives;
     while (cur < drives + n && *cur) {
-        if (GetDriveTypeW(cur) == DRIVE_FIXED) {
-            DiskVolumeInfo v{};
+        const UINT dtype = GetDriveTypeW(cur);
+        if (dtype == DRIVE_FIXED || dtype == DRIVE_REMOVABLE) {
+            OwnedVol ov{};
             std::string root = wide_to_utf8(cur);
             if (!root.empty() && root.back() == '\\') root.pop_back();
-            v.root = root;
+            ov.info.root = root;
             wchar_t lbl[128]{}, fs[64]{};
             if (GetVolumeInformationW(cur, lbl, 128, nullptr, nullptr, nullptr, fs, 64)) {
-                v.label = wide_to_utf8(lbl);
-                v.fs_name = wide_to_utf8(fs);
+                ov.info.label = wide_to_utf8(lbl);
+                ov.info.fs_name = wide_to_utf8(fs);
             }
             ULARGE_INTEGER avail{}, total{}, free_b{};
             if (GetDiskFreeSpaceExW(cur, &avail, &total, &free_b)) {
-                v.total_bytes = total.QuadPart;
-                v.free_bytes = free_b.QuadPart;
-                v.used_bytes = (total.QuadPart >= free_b.QuadPart) ? (total.QuadPart - free_b.QuadPart) : 0ULL;
+                ov.info.total_bytes = total.QuadPart;
+                ov.info.free_bytes = free_b.QuadPart;
+                ov.info.used_bytes = (total.QuadPart >= free_b.QuadPart) ? (total.QuadPart - free_b.QuadPart) : 0ULL;
             }
-            vols.push_back(std::move(v));
+            // Query owning physical disk number (works for non-admin & admin on Win7-11!)
+            wchar_t vpath[16]{};
+            ht::win::fmt_w(vpath, 16, L"\\\\.\\%lc:", cur[0]);
+            HANDLE vh = CreateFileW(vpath, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+            if (vh != INVALID_HANDLE_VALUE) {
+                BYTE ext_buf[256]{};
+                DWORD ret = 0;
+                // IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS = 0x00560000
+                if (DeviceIoControl(vh, 0x00560000u, nullptr, 0, ext_buf, sizeof(ext_buf), &ret, nullptr) && ret >= 16) {
+                    uint32_t ext_cnt = 0;
+                    std::memcpy(&ext_cnt, ext_buf, 4);
+                    if (ext_cnt > 0) {
+                        uint32_t dnum = 0;
+                        std::memcpy(&dnum, ext_buf + 8, 4);
+                        ov.disk_num = dnum;
+                        add_disk_num(dnum);
+                    }
+                }
+                CloseHandle(vh);
+            }
+            all_vols.push_back(ov.info);
+            owned.push_back(std::move(ov));
         }
         cur += wcslen(cur) + 1;
     }
-}
 
-void query_net_adapter(NetAdapterInfo& net) {
-    std::string new_name;
-    std::string new_type;
-    uint64_t new_speed = 0;
-    uint64_t new_rx = 0;
-    uint64_t new_tx = 0;
-    PMIB_IF_TABLE2 table = nullptr;
-    if (GetIfTable2(&table) == NO_ERROR && table) {
-        uint64_t best_octets = 0;
-        for (ULONG i = 0; i < table->NumEntries; ++i) {
-            const auto& row = table->Table[i];
-            if (row.OperStatus != IfOperStatusUp) continue;
-            if (row.Type == IF_TYPE_SOFTWARE_LOOPBACK || row.Type == IF_TYPE_TUNNEL) continue;
-            if (row.InterfaceAndOperStatusFlags.FilterInterface) continue;
-            if (!row.InterfaceAndOperStatusFlags.HardwareInterface) continue;
-            const uint64_t oct = row.InOctets + row.OutOctets;
-            if (new_name.empty() || oct >= best_octets) {
-                best_octets = oct;
-                new_name = wide_to_utf8(row.Description);
-                new_type = (row.Type == IF_TYPE_IEEE80211) ? "Wi-Fi" : "Ethernet";
-                new_speed = std::max(row.ReceiveLinkSpeed, row.TransmitLinkSpeed);
-                new_rx = row.InOctets;
-                new_tx = row.OutOctets;
+    // 2. Probe PhysicalDrive0..15 to catch unmounted or extra physical drives
+    std::vector<DiskHardwareInfo> fresh;
+    for (uint32_t pi = 0; pi < 16; ++pi) add_disk_num(pi);
+    std::sort(discovered_nums.begin(), discovered_nums.end());
+
+    for (uint32_t dnum : discovered_nums) {
+        wchar_t dpath[64]{};
+        ht::win::fmt_w(dpath, 64, L"\\\\.\\PhysicalDrive%u", dnum);
+        HANDLE dh = CreateFileW(dpath, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+        if (dh == INVALID_HANDLE_VALUE) continue;
+
+        DiskHardwareInfo info{};
+        info.disk_index = dnum;
+
+        // StorageDeviceProperty (PropertyId=0, QueryType=0) via IOCTL_STORAGE_QUERY_PROPERTY (0x002D1400)
+        struct StoragePropQuery { DWORD prop_id; DWORD query_type; BYTE extra[4]; };
+        StoragePropQuery q_dev{0, 0, {}};
+        BYTE out_buf[1024]{};
+        DWORD ret = 0;
+        BYTE bus_type = 0;
+        if (DeviceIoControl(dh, 0x002D1400u, &q_dev, sizeof(q_dev), out_buf, sizeof(out_buf), &ret, nullptr) && ret >= 36) {
+            info.is_removable = (out_buf[9] != 0);
+            DWORD ven_off = 0, prod_off = 0;
+            std::memcpy(&ven_off, out_buf + 12, 4);
+            std::memcpy(&prod_off, out_buf + 16, 4);
+            bus_type = out_buf[28];
+
+            auto read_cstr = [&](DWORD off) -> std::string {
+                if (off == 0 || off >= ret) return {};
+                size_t e = off;
+                while (e < ret && out_buf[e] != 0) ++e;
+                return trim_spaces(std::string(reinterpret_cast<const char*>(out_buf + off), e - off));
+            };
+            const std::string ven = read_cstr(ven_off);
+            const std::string prod = read_cstr(prod_off);
+            if (!ven.empty() && !prod.empty()) {
+                if (contains_icase(prod, ven)) info.model = prod;
+                else info.model = ven + " " + prod;
+            } else {
+                info.model = !prod.empty() ? prod : ven;
             }
         }
+
+        // StorageDeviceSeekPenaltyProperty (PropertyId=7, QueryType=0) to distinguish SSD vs HDD accurately
+        StoragePropQuery q_seek{7, 0, {}};
+        BYTE sp_buf[32]{};
+        bool has_seek_penalty = false;
+        bool incurs_seek = false;
+        if (DeviceIoControl(dh, 0x002D1400u, &q_seek, sizeof(q_seek), sp_buf, sizeof(sp_buf), &ret, nullptr) && ret >= 9) {
+            has_seek_penalty = true;
+            incurs_seek = (sp_buf[8] != 0);
+        }
+
+        if (bus_type == 17) info.media_type = "SSD (NVMe)";
+        else if (has_seek_penalty && !incurs_seek) info.media_type = (bus_type == 7) ? "SSD (USB)" : "SSD";
+        else if (has_seek_penalty && incurs_seek) info.media_type = (bus_type == 7) ? "HDD (USB)" : "HDD";
+        else if (contains_icase(info.model, "NVMe")) info.media_type = "SSD (NVMe)";
+        else if (contains_icase(info.model, "SSD")) info.media_type = "SSD";
+        else if (bus_type == 7) info.media_type = info.is_removable ? "USB" : "Disk (USB)";
+        else info.media_type = "SSD / HDD";
+
+        // IOCTL_DISK_GET_LENGTH_INFO (0x0007405C)
+        LARGE_INTEGER len_info{};
+        if (DeviceIoControl(dh, 0x0007405Cu, nullptr, 0, &len_info, sizeof(len_info), &ret, nullptr) && ret >= 8 && len_info.QuadPart > 0) {
+            info.capacity_bytes = static_cast<uint64_t>(len_info.QuadPart);
+        }
+        CloseHandle(dh);
+
+        // Attach volumes owned by this physical disk
+        for (const auto& ov : owned) {
+            if (ov.disk_num == dnum) info.volumes.push_back(ov.info);
+        }
+        std::sort(info.volumes.begin(), info.volumes.end(), [](const DiskVolumeInfo& a, const DiskVolumeInfo& b) {
+            return _stricmp(a.root.c_str(), b.root.c_str()) < 0;
+        });
+        // Skip empty unmounted removable card-reader slots with 0 capacity
+        if (info.capacity_bytes == 0 && info.volumes.empty() && info.is_removable) continue;
+
+        for (size_t vi = 0; vi < info.volumes.size(); ++vi) {
+            if (vi > 0) info.drive_letters.push_back(' ');
+            info.drive_letters += info.volumes[vi].root;
+        }
+        if (info.model.empty()) {
+            DiskHardwareInfo reg_fb{};
+            query_disk_hardware(reg_fb);
+            info.model = reg_fb.model;
+        }
+        fresh.push_back(std::move(info));
+    }
+
+    if (fresh.empty()) {
+        DiskHardwareInfo fb{};
+        fb.disk_index = 0;
+        query_disk_hardware(fb);
+        fb.volumes = all_vols;
+        for (size_t vi = 0; vi < fb.volumes.size(); ++vi) {
+            if (vi > 0) fb.drive_letters.push_back(' ');
+            fb.drive_letters += fb.volumes[vi].root;
+        }
+        fresh.push_back(std::move(fb));
+    }
+
+    // Preserve live counters & ring buffers for existing disks across 15s hot-plug refreshes!
+    for (auto& nf : fresh) {
+        for (const auto& old : disks) {
+            if (old.disk_index == nf.disk_index) {
+                nf.active_percent = old.active_percent;
+                nf.avg_response_ms = old.avg_response_ms;
+                nf.read_bps = old.read_bps;
+                nf.write_bps = old.write_bps;
+                nf.has_ioctl_rates = old.has_ioctl_rates;
+                nf.active_history = old.active_history;
+                nf.read_bps_history = old.read_bps_history;
+                nf.write_bps_history = old.write_bps_history;
+                break;
+            }
+        }
+    }
+    disks = std::move(fresh);
+    g_disk_perf.prune_removed(disks);
+}
+
+void query_all_net_adapters(std::vector<NetAdapterInfo>& nics) {
+    std::vector<NetAdapterInfo> fresh;
+    PMIB_IF_TABLE2 table = nullptr;
+    if (GetIfTable2(&table) == NO_ERROR && table) {
+        auto collect_rows = [&](bool require_hw_flag) {
+            for (ULONG i = 0; i < table->NumEntries; ++i) {
+                const auto& row = table->Table[i];
+                if (row.OperStatus != IfOperStatusUp) continue;
+                if (row.Type == IF_TYPE_SOFTWARE_LOOPBACK || row.Type == IF_TYPE_TUNNEL) continue;
+                if (row.InterfaceAndOperStatusFlags.FilterInterface) continue;
+                if (require_hw_flag && !row.InterfaceAndOperStatusFlags.HardwareInterface) continue;
+                if (!require_hw_flag && row.Type != IF_TYPE_ETHERNET_CSMACD && row.Type != IF_TYPE_IEEE80211) continue;
+
+                NetAdapterInfo n{};
+                n.luid_value = row.InterfaceLuid.Value;
+                n.interface_guid = row.InterfaceGuid;
+                n.alias = wide_to_utf8(row.Alias);
+                n.name = wide_to_utf8(row.Description);
+                n.type_label = (row.Type == IF_TYPE_IEEE80211) ? "Wi-Fi" : "Ethernet";
+                n.link_speed_bps = std::max(row.ReceiveLinkSpeed, row.TransmitLinkSpeed);
+                n.total_rx_bytes = row.InOctets;
+                n.total_tx_bytes = row.OutOctets;
+                n.ipv4 = "—";
+                fresh.push_back(std::move(n));
+            }
+        };
+        collect_rows(true);
+        if (fresh.empty()) collect_rows(false);
         FreeMibTable(table);
     }
-    if (!new_name.empty()) {
-        net.name = std::move(new_name);
-        net.type_label = std::move(new_type);
-        net.link_speed_bps = new_speed;
-        net.total_rx_bytes = new_rx;
-        net.total_tx_bytes = new_tx;
-    }
 
-    if (net.type_label == "Wi-Fi") {
-        query_wifi_ssid(net.ssid);
-    } else {
-        net.ssid.clear();
-    }
+    // Sort highest cumulative traffic first for a stable primary adapter
+    std::sort(fresh.begin(), fresh.end(), [](const NetAdapterInfo& a, const NetAdapterInfo& b) {
+        const uint64_t ta = a.total_rx_bytes + a.total_tx_bytes;
+        const uint64_t tb = b.total_rx_bytes + b.total_tx_bytes;
+        if (ta != tb) return ta > tb;
+        return a.luid_value < b.luid_value;
+    });
 
-    std::string new_ipv4;
-    ULONG sz = 16384;
+    // Map IPv4 & IPv6 addresses to each NIC by exact InterfaceLuid.Value
+    ULONG sz = 32768;
     std::vector<BYTE> buf(sz);
-    if (GetAdaptersAddresses(AF_INET, GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER,
-                             nullptr, reinterpret_cast<PIP_ADAPTER_ADDRESSES>(buf.data()), &sz) == ERROR_SUCCESS) {
+    DWORD addr_rc = GetAdaptersAddresses(AF_UNSPEC, GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER,
+                                         nullptr, reinterpret_cast<PIP_ADAPTER_ADDRESSES>(buf.data()), &sz);
+    if (addr_rc == ERROR_BUFFER_OVERFLOW && sz > 0) {
+        buf.resize(sz + 4096);
+        addr_rc = GetAdaptersAddresses(AF_UNSPEC, GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER,
+                                       nullptr, reinterpret_cast<PIP_ADAPTER_ADDRESSES>(buf.data()), &sz);
+    }
+    if (addr_rc == ERROR_SUCCESS) {
         for (auto* a = reinterpret_cast<PIP_ADAPTER_ADDRESSES>(buf.data()); a; a = a->Next) {
-            if (a->OperStatus != IfOperStatusUp) continue;
-            if (a->IfType == IF_TYPE_SOFTWARE_LOOPBACK || a->IfType == IF_TYPE_TUNNEL) continue;
+            NetAdapterInfo* target = nullptr;
+            for (auto& n : fresh) {
+                if (n.luid_value == a->Luid.Value) { target = &n; break; }
+            }
+            if (!target) continue;
             for (auto* u = a->FirstUnicastAddress; u; u = u->Next) {
-                if (u->Address.lpSockaddr && u->Address.lpSockaddr->sa_family == AF_INET) {
+                if (!u->Address.lpSockaddr) continue;
+                if (u->Address.lpSockaddr->sa_family == AF_INET && target->ipv4 == "—") {
                     char ip[32]{};
                     const auto* sin = reinterpret_cast<const sockaddr_in*>(u->Address.lpSockaddr);
                     const auto* b = reinterpret_cast<const uint8_t*>(&sin->sin_addr);
                     ht::win::fmt_a(ip, sizeof(ip), "%u.%u.%u.%u", b[0], b[1], b[2], b[3]);
-                    new_ipv4 = ip;
-                    break;
+                    target->ipv4 = ip;
+                } else if (u->Address.lpSockaddr->sa_family == AF_INET6 && target->ipv6.empty()) {
+                    const auto* sin6 = reinterpret_cast<const sockaddr_in6*>(u->Address.lpSockaddr);
+                    // Skip link-local fe80::; format directly without linking ws2_32.dll!
+                    if (!(sin6->sin6_addr.u.Byte[0] == 0xFE && (sin6->sin6_addr.u.Byte[1] & 0xC0) == 0x80)) {
+                        const uint8_t* b = sin6->sin6_addr.u.Byte;
+                        uint16_t words[8]{};
+                        for (int wi = 0; wi < 8; ++wi) {
+                            words[wi] = static_cast<uint16_t>((static_cast<uint16_t>(b[wi * 2]) << 8) | b[wi * 2 + 1]);
+                        }
+                        int best_s = -1, best_len = 0, cur_s = -1, cur_len = 0;
+                        for (int wi = 0; wi < 8; ++wi) {
+                            if (words[wi] == 0) {
+                                if (cur_s < 0) { cur_s = wi; cur_len = 1; }
+                                else ++cur_len;
+                                if (cur_len > best_len) { best_s = cur_s; best_len = cur_len; }
+                            } else {
+                                cur_s = -1; cur_len = 0;
+                            }
+                        }
+                        if (best_len < 2) best_s = -1;
+                        char ip6[64]{};
+                        size_t pos = 0;
+                        for (int wi = 0; wi < 8;) {
+                            if (wi == best_s) {
+                                ip6[pos++] = ':';
+                                ip6[pos++] = ':';
+                                wi += best_len;
+                                continue;
+                            }
+                            if (wi > 0 && !(wi == best_s + best_len)) ip6[pos++] = ':';
+                            pos += static_cast<size_t>(std::max(0, ht::win::fmt_a(ip6 + pos, sizeof(ip6) - pos, "%x", words[wi])));
+                            ++wi;
+                        }
+                        ip6[pos] = '\0';
+                        target->ipv6 = ip6;
+                    }
                 }
             }
-            if (!new_ipv4.empty()) break;
         }
     }
-    net.ipv4 = new_ipv4.empty() ? "—" : std::move(new_ipv4);
 
-    if (net.name.empty()) net.name = "无活动硬件网卡";
-    if (net.type_label.empty()) net.type_label = "Network";
+    query_wifi_ssids_by_guid(fresh);
+
+    if (fresh.empty()) {
+        NetAdapterInfo none{};
+        none.name = "无活动硬件网卡";
+        none.type_label = "Network";
+        none.ipv4 = "—";
+        fresh.push_back(std::move(none));
+    }
+
+    // Preserve live rates & ring buffers for existing NICs across 15s refreshes!
+    for (auto& nf : fresh) {
+        for (const auto& old : nics) {
+            if (old.luid_value != 0 && old.luid_value == nf.luid_value) {
+                nf.rx_bps = old.rx_bps;
+                nf.tx_bps = old.tx_bps;
+                nf.rx_bits_history = old.rx_bits_history;
+                nf.tx_bits_history = old.tx_bits_history;
+                break;
+            }
+        }
+    }
+    nics = std::move(fresh);
 }
 
 bool read_startup_approved_enabled(HKEY root, const wchar_t* value_name) {
@@ -1684,7 +2308,6 @@ void prime_tcp_net_baseline() {
 void init_hardware_specs(HardwareSpecs& specs) {
     query_cpu_specs(specs.cpu);
     query_smbios_ram_specs(specs.ram_hw);
-    query_disk_hardware(specs.disk_hw);
 
     SYSTEM_INFO si{};
     GetSystemInfo(&si);
@@ -1703,13 +2326,25 @@ void init_hardware_specs(HardwareSpecs& specs) {
                                             : 0ULL;
     }
 
-    query_disk_volumes(specs.volumes);
-    query_net_adapter(specs.net);
-    query_gpu_and_npu_registry(specs.gpu, specs.npu, ms.ullTotalPhys);
+    query_all_disks(specs.disks, specs.volumes);
+    if (!specs.disks.empty()) {
+        specs.disk_hw = specs.disks[0];
+    }
+
+    query_all_net_adapters(specs.nics);
+    if (!specs.nics.empty()) {
+        specs.net = specs.nics[0];
+    }
+
+    query_gpu_and_npu_registry(specs.gpus, specs.npu, ms.ullTotalPhys);
+    if (!specs.gpus.empty()) {
+        specs.gpu = specs.gpus[0];
+    }
 }
 
 void reset_hardware_baselines() noexcept {
     g_disk_perf.reset_baselines();
+    g_nic_mon.reset_baselines();
     g_pdh_gpu.reset_baselines();
     g_tcp_net.reset_baselines();
 }
@@ -1720,6 +2355,29 @@ void clear_perf_histories(SystemSnapshot& snap, HardwareSpecs& specs) noexcept {
     snap.mem_history.clear();
     snap.disk_mbps_history.clear();
     snap.net_mbps_history.clear();
+
+    for (auto& s : specs.cpu.socket_list) {
+        s.util_history.clear();
+        s.kernel_history.clear();
+    }
+    for (auto& d : specs.disks) {
+        d.active_history.clear();
+        d.read_bps_history.clear();
+        d.write_bps_history.clear();
+    }
+    for (auto& n : specs.nics) {
+        n.rx_bits_history.clear();
+        n.tx_bits_history.clear();
+    }
+    for (auto& g : specs.gpus) {
+        g.util_history.clear();
+        g.eng_3d_history.clear();
+        g.eng_copy_history.clear();
+        g.eng_decode_history.clear();
+        g.eng_proc_history.clear();
+        g.mem_history.clear();
+        for (auto& e : g.engines) e.history.clear();
+    }
 
     specs.disk_active_history.clear();
     specs.disk_read_bps_history.clear();
@@ -1747,41 +2405,137 @@ void update_hardware_dynamic(HardwareSpecs& specs, const SystemSnapshot& snap,
     static uint64_t last_meta_ms = GetTickCount64();
     const uint64_t now_ms = GetTickCount64();
 
-    // Direct 10us IOCTL_DISK_PERFORMANCE runs every tick (accurate even while minimized!)
-    const bool disk_ioctl_ok = g_disk_perf.poll(specs.disk_hw);
+    // Direct 10us IOCTL_DISK_PERFORMANCE across ALL physical drives (accurate even while minimized!)
+    const bool disk_ioctl_ok = g_disk_perf.poll_all(specs.disks);
+    g_nic_mon.poll_all(specs.nics);
 
     if (poll_cpu_freq && (last_freq_ms == 0 || (now_ms - last_freq_ms) >= 250ULL)) {
         update_cpu_live_mhz(specs.cpu);
         last_freq_ms = now_ms;
     }
     if (poll_pdh_and_freq) {
-        g_pdh_gpu.poll(specs.gpu, specs.npu, specs.disk_hw, specs.gpu_pid_util, collect_pid_gpu, !disk_ioctl_ok);
+        DiskHardwareInfo* fb_disk = specs.disks.empty() ? &specs.disk_hw : &specs.disks[0];
+        g_pdh_gpu.poll(specs.gpus, specs.npu, fb_disk, specs.gpu_pid_util,
+                       collect_pid_gpu, !disk_ioctl_ok, snap.sys.mem_total_bytes);
     }
     if (poll_proc_net) {
         g_tcp_net.poll(specs.net_pid_bps);
     }
 
-    if (snap.sys.net_total_rx_bytes > 0 || snap.sys.net_total_tx_bytes > 0) {
-        specs.net.total_rx_bytes = snap.sys.net_total_rx_bytes;
-        specs.net.total_tx_bytes = snap.sys.net_total_tx_bytes;
+    // Per-socket CPU utilization & lockstep histories
+    for (auto& sock : specs.cpu.socket_list) {
+        double sum = 0.0;
+        uint32_t cnt = 0;
+        for (uint32_t ci : sock.core_indices) {
+            if (ci < snap.sys.logical_cores) {
+                sum += snap.sys.core_cpu_percent[ci];
+                ++cnt;
+            }
+        }
+        sock.util_percent = cnt > 0 ? static_cast<float>(sum / static_cast<double>(cnt)) : snap.sys.total_cpu_percent;
+        sock.kernel_percent = snap.sys.kernel_cpu_percent;
+        sock.util_history.push(sock.util_percent);
+        sock.kernel_history.push(sock.kernel_percent);
     }
 
-    specs.disk_active_history.push(specs.disk_hw.active_percent);
-    specs.disk_read_bps_history.push(static_cast<float>(specs.disk_hw.has_ioctl_rates ? specs.disk_hw.read_bps : snap.sys.disk_read_bps));
-    specs.disk_write_bps_history.push(static_cast<float>(specs.disk_hw.has_ioctl_rates ? specs.disk_hw.write_bps : snap.sys.disk_write_bps));
-    specs.net_rx_bps_history.push(static_cast<float>(snap.sys.net_recv_bps) * 8.0f);
-    specs.net_tx_bps_history.push(static_cast<float>(snap.sys.net_send_bps) * 8.0f);
+    // Per-disk lockstep histories
+    for (auto& d : specs.disks) {
+        const uint64_t rb = d.has_ioctl_rates ? d.read_bps : snap.sys.disk_read_bps;
+        const uint64_t wb = d.has_ioctl_rates ? d.write_bps : snap.sys.disk_write_bps;
+        d.active_history.push(d.active_percent);
+        d.read_bps_history.push(static_cast<float>(rb));
+        d.write_bps_history.push(static_cast<float>(wb));
+    }
+    if (!specs.disks.empty()) {
+        const auto& d0 = specs.disks[0];
+        specs.disk_hw.disk_index = d0.disk_index;
+        specs.disk_hw.model = d0.model;
+        specs.disk_hw.media_type = d0.media_type;
+        specs.disk_hw.drive_letters = d0.drive_letters;
+        specs.disk_hw.capacity_bytes = d0.capacity_bytes;
+        specs.disk_hw.active_percent = d0.active_percent;
+        specs.disk_hw.avg_response_ms = d0.avg_response_ms;
+        specs.disk_hw.read_bps = d0.read_bps;
+        specs.disk_hw.write_bps = d0.write_bps;
+        specs.disk_hw.has_ioctl_rates = d0.has_ioctl_rates;
+        specs.disk_active_history = d0.active_history;
+        specs.disk_read_bps_history = d0.read_bps_history;
+        specs.disk_write_bps_history = d0.write_bps_history;
+    }
+
+    // Per-NIC lockstep histories
+    for (auto& n : specs.nics) {
+        const bool fallback_rates = (n.luid_value == 0);
+        const uint64_t rx = fallback_rates ? snap.sys.net_recv_bps : n.rx_bps;
+        const uint64_t tx = fallback_rates ? snap.sys.net_send_bps : n.tx_bps;
+        n.rx_bits_history.push(static_cast<float>(rx) * 8.0f);
+        n.tx_bits_history.push(static_cast<float>(tx) * 8.0f);
+    }
+    if (!specs.nics.empty()) {
+        const auto& n0 = specs.nics[0];
+        specs.net.luid_value = n0.luid_value;
+        specs.net.name = n0.name;
+        specs.net.alias = n0.alias;
+        specs.net.ssid = n0.ssid;
+        specs.net.type_label = n0.type_label;
+        specs.net.ipv4 = n0.ipv4;
+        specs.net.ipv6 = n0.ipv6;
+        specs.net.link_speed_bps = n0.link_speed_bps;
+        specs.net.total_rx_bytes = n0.total_rx_bytes;
+        specs.net.total_tx_bytes = n0.total_tx_bytes;
+        specs.net.rx_bps = n0.rx_bps;
+        specs.net.tx_bps = n0.tx_bps;
+        specs.net_rx_bps_history = n0.rx_bits_history;
+        specs.net_tx_bps_history = n0.tx_bits_history;
+    }
+
+    // Mirror primary GPU into legacy specs.gpu
+    if (!specs.gpus.empty()) {
+        const auto& g0 = specs.gpus[0];
+        specs.gpu.available = g0.available;
+        specs.gpu.gpu_index = g0.gpu_index;
+        specs.gpu.luid = g0.luid;
+        specs.gpu.name = g0.name;
+        specs.gpu.driver_version = g0.driver_version;
+        specs.gpu.driver_date = g0.driver_date;
+        specs.gpu.directx_version = g0.directx_version;
+        specs.gpu.pcie_location = g0.pcie_location;
+        specs.gpu.dedicated_total_bytes = g0.dedicated_total_bytes;
+        specs.gpu.dedicated_used_bytes = g0.dedicated_used_bytes;
+        specs.gpu.shared_total_bytes = g0.shared_total_bytes;
+        specs.gpu.shared_used_bytes = g0.shared_used_bytes;
+        specs.gpu.util_overall = g0.util_overall;
+        specs.gpu.util_3d = g0.util_3d;
+        specs.gpu.util_copy = g0.util_copy;
+        specs.gpu.util_video_decode = g0.util_video_decode;
+        specs.gpu.util_video_proc = g0.util_video_proc;
+        specs.gpu.mem_usage_percent = g0.mem_usage_percent;
+        specs.gpu.util_history = g0.util_history;
+        specs.gpu.eng_3d_history = g0.eng_3d_history;
+        specs.gpu.eng_copy_history = g0.eng_copy_history;
+        specs.gpu.eng_decode_history = g0.eng_decode_history;
+        specs.gpu.eng_proc_history = g0.eng_proc_history;
+        specs.gpu.mem_history = g0.mem_history;
+        if (specs.gpu.engines.size() == g0.engines.size()) {
+            for (size_t i = 0; i < g0.engines.size(); ++i) {
+                specs.gpu.engines[i].util_percent = g0.engines[i].util_percent;
+                specs.gpu.engines[i].history = g0.engines[i].history;
+            }
+        } else {
+            specs.gpu.engines = g0.engines;
+        }
+    }
 
     const uint32_t cores = std::min<uint32_t>(snap.sys.logical_cores, static_cast<uint32_t>(HardwareSpecs::kTrackedCores));
     for (uint32_t i = 0; i < cores; ++i) {
         specs.core_histories[i].push(snap.sys.core_cpu_percent[i]);
     }
 
-    // Wall-clock 15s metadata refresh ONLY in foreground (avoids loading wlanapi.dll while minimized)
+    // Wall-clock 15s hot-plug & metadata refresh ONLY in foreground (avoids loading wlanapi.dll while minimized)
     if (poll_cpu_freq && (now_ms - last_meta_ms) >= 15000ULL) {
         last_meta_ms = now_ms;
-        query_net_adapter(specs.net);
-        query_disk_volumes(specs.volumes);
+        query_all_net_adapters(specs.nics);
+        query_all_disks(specs.disks, specs.volumes);
     }
 }
 

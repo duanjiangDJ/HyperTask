@@ -280,9 +280,19 @@ struct NtEngine::Impl {
         QueryPerformanceFrequency(&freq);
         qpc_freq_us = static_cast<double>(freq.QuadPart) / 1'000'000.0;
 
-        SYSTEM_INFO si{};
-        GetSystemInfo(&si);
-        logical_cores = std::clamp<uint32_t>(si.dwNumberOfProcessors, 1, static_cast<uint32_t>(kMaxCores));
+        DWORD total_procs = 0;
+        using FnGetActiveProcCount = DWORD(WINAPI*)(WORD);
+        if (HMODULE k32 = GetModuleHandleW(L"kernel32.dll")) {
+            auto p_cnt = reinterpret_cast<FnGetActiveProcCount>(
+                reinterpret_cast<void*>(GetProcAddress(k32, "GetActiveProcessorCount")));
+            if (p_cnt) total_procs = p_cnt(0xFFFFu /* ALL_PROCESSOR_GROUPS */);
+        }
+        if (total_procs == 0) {
+            SYSTEM_INFO si{};
+            GetSystemInfo(&si);
+            total_procs = si.dwNumberOfProcessors;
+        }
+        logical_cores = std::clamp<uint32_t>(total_procs, 1, static_cast<uint32_t>(kMaxCores));
         self_pid = GetCurrentProcessId();
 
         if (HMODULE ntdll = GetModuleHandleW(L"ntdll.dll")) {

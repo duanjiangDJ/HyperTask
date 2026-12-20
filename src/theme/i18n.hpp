@@ -123,6 +123,7 @@ enum class S : uint16_t {
 
     // Performance
     PerfMemory,
+    PerfDisk,
     PerfDisk0,
     PerfEthernet,
     PerfToggleLogical,
@@ -348,6 +349,7 @@ inline constexpr const wchar_t* kTable[static_cast<size_t>(S::Count)][static_cas
 
     // Performance
     {L"内存", L"記憶體", L"Memory", L"メモリ"},
+    {L"磁盘", L"磁碟", L"Disk", L"ディスク"},
     {L"磁盘 0 (C:)", L"磁碟 0 (C:)", L"Disk 0 (C:)", L"ディスク 0 (C:)"},
     {L"以太网", L"乙太網路", L"Ethernet", L"イーサネット"},
     {L"切换: 逻辑处理器", L"切換: 邏輯處理器", L"Logical processors", L"論理プロセッサ"},
