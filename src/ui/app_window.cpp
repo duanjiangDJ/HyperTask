@@ -820,6 +820,7 @@ bool AppWindow::create(HINSTANCE instance, int show_cmd, int initial_tab) {
     start_sampler_thread();
 
     ShowWindow(hwnd_, show_cmd);
+    update_smooth_graph_pacer();
     if (bench_mode_ && bench_window_qpc_ == 0) {
         LARGE_INTEGER now{};
         QueryPerformanceCounter(&now);
@@ -2866,6 +2867,7 @@ void AppWindow::on_left_down(float x, float y, bool double_click) {
                 if (it->param >= 0 && it->param <= static_cast<int>(NavPage::Services)) {
                     default_start_page_ = static_cast<NavPage>(it->param);
                     i18n::save_pref_u32(L"StartPage", static_cast<uint32_t>(default_start_page_));
+                    show_toast("已更新默认起始页（下次打开生效）");
                     InvalidateRect(hwnd_, nullptr, FALSE);
                 }
                 return;

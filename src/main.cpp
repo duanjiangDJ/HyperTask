@@ -88,9 +88,16 @@ int main() {
             show_cmd = SW_SHOWMINNOACTIVE;
             continue;
         }
-        // Standard Windows taskmgr.exe tab flags: /0 .. /7 (or -0 .. -7)
-        if (a.size() == 2 && (a[0] == L'/' || a[0] == L'-') && a[1] >= L'0' && a[1] <= L'7') {
-            initial_tab = static_cast<int>(a[1] - L'0');
+        // NOTE: Do NOT map Windows Taskmgr.exe internal launch-origin flags (/1 = Ctrl+Alt+Del,
+        // /2 = Ctrl+Shift+Esc, /4 = Taskbar right-click, /5../7 = Win+X/Start) to NavPage tabs,
+        // otherwise IFEO --replaced overrides the user's saved StartPage preference!
+        if (a.size() == 7 && _wcsnicmp(a.c_str(), L"--tab=", 6) == 0 && a[6] >= L'0' && a[6] <= L'7') {
+            initial_tab = static_cast<int>(a[6] - L'0');
+            continue;
+        }
+        if (iequals_w(a, L"--tab") && i + 1 < args.size() && args[i + 1].size() == 1 &&
+            args[i + 1][0] >= L'0' && args[i + 1][0] <= L'7') {
+            initial_tab = static_cast<int>(args[++i][0] - L'0');
             continue;
         }
     }
