@@ -2594,9 +2594,9 @@ ProcessActionResult set_startup_app_enabled(const StartupAppEntry& entry, bool e
     const LONG set_rc = RegSetValueExW(key, wname.c_str(), 0, REG_BINARY, blob, sizeof(blob));
     RegCloseKey(key);
     if (set_rc != ERROR_SUCCESS) return {false, static_cast<uint32_t>(set_rc), ht::i18n::tr_active_utf8(ht::i18n::S::MsgStartupWriteFail)};
-    const std::string fmt = ht::i18n::tr_active_utf8(enable ? ht::i18n::S::MsgStartupEnabledFmt : ht::i18n::S::MsgStartupDisabledFmt);
+    const char* fmt = ht::i18n::tr_active_utf8(enable ? ht::i18n::S::MsgStartupEnabledFmt : ht::i18n::S::MsgStartupDisabledFmt);
     char msg[512];
-    ht::win::fmt_a(msg, sizeof(msg), fmt.c_str(), entry.name.c_str());
+    ht::win::fmt_a(msg, sizeof(msg), fmt, entry.name.c_str());
     return {true, 0, msg};
 }
 
@@ -2737,16 +2737,16 @@ ProcessActionResult control_windows_service(const std::string& service_name, Ser
         if (err == ERROR_ACCESS_DENIED) {
             return {false, err, ht::i18n::tr_active_utf8(ht::i18n::S::MsgSvcDeniedAdmin)};
         }
-        const std::string fmt = ht::i18n::tr_active_utf8(ht::i18n::S::MsgSvcOpFailFmt);
+        const char* fmt = ht::i18n::tr_active_utf8(ht::i18n::S::MsgSvcOpFailFmt);
         char msg[256];
-        ht::win::fmt_a(msg, sizeof(msg), fmt.c_str(), static_cast<unsigned long>(err));
+        ht::win::fmt_a(msg, sizeof(msg), fmt, static_cast<unsigned long>(err));
         return {false, err, msg};
     }
     const ht::i18n::S key = (action == ServiceAction::Start) ? ht::i18n::S::MsgSvcStartedFmt
                             : (action == ServiceAction::Stop ? ht::i18n::S::MsgSvcStoppedFmt : ht::i18n::S::MsgSvcRestartedFmt);
-    const std::string fmt = ht::i18n::tr_active_utf8(key);
+    const char* fmt = ht::i18n::tr_active_utf8(key);
     char msg[512];
-    ht::win::fmt_a(msg, sizeof(msg), fmt.c_str(), service_name.c_str());
+    ht::win::fmt_a(msg, sizeof(msg), fmt, service_name.c_str());
     return {true, 0, msg};
 }
 

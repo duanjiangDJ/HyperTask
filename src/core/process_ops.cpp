@@ -41,17 +41,17 @@ std::wstring utf8_to_wide(const char* src) {
 }
 
 std::string format_win32_error(ht::i18n::S prefix_id, DWORD err) {
-    const std::string prefix = ht::i18n::tr_active_utf8(prefix_id);
+    const char* prefix = ht::i18n::tr_active_utf8(prefix_id);
     char buf[256];
     if (err == ERROR_ACCESS_DENIED) {
-        const std::string fmt = ht::i18n::tr_active_utf8(ht::i18n::S::ErrAccessDeniedFmt);
-        ht::win::fmt_a(buf, sizeof(buf), fmt.c_str(), prefix.c_str());
+        const char* fmt = ht::i18n::tr_active_utf8(ht::i18n::S::ErrAccessDeniedFmt);
+        ht::win::fmt_a(buf, sizeof(buf), fmt, prefix);
     } else if (err == ERROR_INVALID_PARAMETER) {
-        const std::string fmt = ht::i18n::tr_active_utf8(ht::i18n::S::ErrProcessExitedFmt);
-        ht::win::fmt_a(buf, sizeof(buf), fmt.c_str(), prefix.c_str());
+        const char* fmt = ht::i18n::tr_active_utf8(ht::i18n::S::ErrProcessExitedFmt);
+        ht::win::fmt_a(buf, sizeof(buf), fmt, prefix);
     } else {
-        const std::string fmt = ht::i18n::tr_active_utf8(ht::i18n::S::ErrCodeFmt);
-        ht::win::fmt_a(buf, sizeof(buf), fmt.c_str(), prefix.c_str(), static_cast<unsigned long>(err));
+        const char* fmt = ht::i18n::tr_active_utf8(ht::i18n::S::ErrCodeFmt);
+        ht::win::fmt_a(buf, sizeof(buf), fmt, prefix, static_cast<unsigned long>(err));
     }
     return buf;
 }
@@ -336,7 +336,7 @@ ProcessActionResult terminate_process(uint32_t pid) {
     CloseHandle(h);
     if (!ok) return {false, err, format_win32_error(ht::i18n::S::MsgTermProcFail, err)};
     char msg[128];
-    ht::win::fmt_a(msg, sizeof(msg), ht::i18n::tr_active_utf8(ht::i18n::S::MsgTermProcOkFmt).c_str(), pid);
+    ht::win::fmt_a(msg, sizeof(msg), ht::i18n::tr_active_utf8(ht::i18n::S::MsgTermProcOkFmt), pid);
     return {true, 0, msg};
 }
 
@@ -365,11 +365,11 @@ ProcessActionResult terminate_process_tree(uint32_t pid, const SystemSnapshot& s
     }
     if (killed == 0) return {false, last_err, format_win32_error(ht::i18n::S::MsgTermTreeFail, last_err)};
     char msg[256];
-    ht::win::fmt_a(msg, sizeof(msg), ht::i18n::tr_active_utf8(ht::i18n::S::MsgTermTreeOkFmt).c_str(), killed);
+    ht::win::fmt_a(msg, sizeof(msg), ht::i18n::tr_active_utf8(ht::i18n::S::MsgTermTreeOkFmt), killed);
     std::string out(msg);
     if (failed > 0) {
         char pbuf[128];
-        ht::win::fmt_a(pbuf, sizeof(pbuf), ht::i18n::tr_active_utf8(ht::i18n::S::MsgTermTreeProtectedFmt).c_str(), failed);
+        ht::win::fmt_a(pbuf, sizeof(pbuf), ht::i18n::tr_active_utf8(ht::i18n::S::MsgTermTreeProtectedFmt), failed);
         out += pbuf;
     }
     return {true, 0, out};
@@ -431,7 +431,7 @@ ProcessActionResult suspend_process(uint32_t pid) {
     CloseHandle(h);
     if (st < 0) return {false, static_cast<uint32_t>(st), ht::i18n::tr_active_utf8(ht::i18n::S::MsgSuspendFail)};
     char msg[128];
-    ht::win::fmt_a(msg, sizeof(msg), ht::i18n::tr_active_utf8(ht::i18n::S::MsgSuspendOkFmt).c_str(), pid);
+    ht::win::fmt_a(msg, sizeof(msg), ht::i18n::tr_active_utf8(ht::i18n::S::MsgSuspendOkFmt), pid);
     return {true, 0, msg};
 }
 
@@ -452,7 +452,7 @@ ProcessActionResult resume_process(uint32_t pid) {
     CloseHandle(h);
     if (st < 0) return {false, static_cast<uint32_t>(st), ht::i18n::tr_active_utf8(ht::i18n::S::MsgResumeFail)};
     char msg[128];
-    ht::win::fmt_a(msg, sizeof(msg), ht::i18n::tr_active_utf8(ht::i18n::S::MsgResumeOkFmt).c_str(), pid);
+    ht::win::fmt_a(msg, sizeof(msg), ht::i18n::tr_active_utf8(ht::i18n::S::MsgResumeOkFmt), pid);
     return {true, 0, msg};
 }
 
@@ -470,7 +470,7 @@ ProcessActionResult set_process_priority(uint32_t pid, ProcessPriority priority)
     CloseHandle(h);
     if (!ok) return {false, err, format_win32_error(ht::i18n::S::MsgPrioSetFail, err)};
     char msg[192];
-    ht::win::fmt_a(msg, sizeof(msg), ht::i18n::tr_active_utf8(ht::i18n::S::MsgPrioOkFmt).c_str(), pid, priority_to_string(priority));
+    ht::win::fmt_a(msg, sizeof(msg), ht::i18n::tr_active_utf8(ht::i18n::S::MsgPrioOkFmt), pid, priority_to_string(priority));
     return {true, 0, msg};
 }
 
@@ -507,7 +507,7 @@ ProcessActionResult set_efficiency_mode(uint32_t pid, bool enable) {
         return {false, err, format_win32_error(ht::i18n::S::MsgEcoFail, err)};
     }
     char msg[192];
-    ht::win::fmt_a(msg, sizeof(msg), ht::i18n::tr_active_utf8(enable ? ht::i18n::S::MsgEcoOnOkFmt : ht::i18n::S::MsgEcoOffOkFmt).c_str(), pid);
+    ht::win::fmt_a(msg, sizeof(msg), ht::i18n::tr_active_utf8(enable ? ht::i18n::S::MsgEcoOnOkFmt : ht::i18n::S::MsgEcoOffOkFmt), pid);
     return {true, 0, msg};
 }
 
@@ -540,7 +540,7 @@ ProcessActionResult set_process_affinity(uint32_t pid, uint64_t mask) {
     CloseHandle(h);
     if (!ok) return {false, err, format_win32_error(ht::i18n::S::MsgAffinitySetFail, err)};
     char msg[128];
-    ht::win::fmt_a(msg, sizeof(msg), ht::i18n::tr_active_utf8(ht::i18n::S::MsgAffinityOkFmt).c_str(), pid);
+    ht::win::fmt_a(msg, sizeof(msg), ht::i18n::tr_active_utf8(ht::i18n::S::MsgAffinityOkFmt), pid);
     return {true, 0, msg};
 }
 
@@ -652,7 +652,7 @@ ProcessActionResult open_file_location(uint32_t pid) {
     HINSTANCE res = lazy_shell_execute(nullptr, L"open", L"explorer.exe", args.c_str(), nullptr, SW_SHOWNORMAL);
     if (reinterpret_cast<intptr_t>(res) <= 32) return {false, ERROR_GEN_FAILURE, ht::i18n::tr_active_utf8(ht::i18n::S::MsgOpenExplorerFail)};
     char msg[128];
-    ht::win::fmt_a(msg, sizeof(msg), ht::i18n::tr_active_utf8(ht::i18n::S::MsgOpenFolderOkFmt).c_str(), pid);
+    ht::win::fmt_a(msg, sizeof(msg), ht::i18n::tr_active_utf8(ht::i18n::S::MsgOpenFolderOkFmt), pid);
     return {true, 0, msg};
 }
 
@@ -687,7 +687,7 @@ ProcessActionResult search_process_online(const char* proc_name) {
     std::wstring url = L"https://www.bing.com/search?q=windows+process+" + utf8_to_wide(proc_name);
     lazy_shell_execute(nullptr, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
     char msg[256];
-    ht::win::fmt_a(msg, sizeof(msg), ht::i18n::tr_active_utf8(ht::i18n::S::MsgSearchOnlineOkFmt).c_str(), proc_name);
+    ht::win::fmt_a(msg, sizeof(msg), ht::i18n::tr_active_utf8(ht::i18n::S::MsgSearchOnlineOkFmt), proc_name);
     return {true, 0, msg};
 }
 

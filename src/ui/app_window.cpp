@@ -1950,9 +1950,9 @@ void AppWindow::rebuild_details_sorted() {
             case 3: {
                 const auto& ma = meta_cache_.get_or_probe(a, false);
                 const auto& mb = meta_cache_.get_or_probe(b, false);
-                const std::string ua = ma.user_protected ? i18n::tr_utf8(lang_, i18n::S::UserProtected) : ma.user_name;
-                const std::string ub = mb.user_protected ? i18n::tr_utf8(lang_, i18n::S::UserProtected) : mb.user_name;
-                c = _stricmp(ua.c_str(), ub.c_str());
+                const char* ua = ma.user_protected ? i18n::tr_utf8(lang_, i18n::S::UserProtected) : ma.user_name.c_str();
+                const char* ub = mb.user_protected ? i18n::tr_utf8(lang_, i18n::S::UserProtected) : mb.user_name.c_str();
+                c = _stricmp(ua, ub);
                 break;
             }
             case 4: c = (a.cpu_percent > b.cpu_percent) - (a.cpu_percent < b.cpu_percent); break;
@@ -2025,9 +2025,9 @@ void AppWindow::sort_startup_indices() {
             case 0: c = _stricmp(a.name.c_str(), b.name.c_str()); break;
             case 1: c = _stricmp(a.publisher_or_dir.c_str(), b.publisher_or_dir.c_str()); break;
             case 2: {
-                const std::string sa = i18n::tr_utf8(lang_, a.is_hkcu ? i18n::S::ScopeCurrentUser : i18n::S::ScopeAllUsers);
-                const std::string sb = i18n::tr_utf8(lang_, b.is_hkcu ? i18n::S::ScopeCurrentUser : i18n::S::ScopeAllUsers);
-                c = _stricmp(sa.c_str(), sb.c_str());
+                const char* sa = i18n::tr_utf8(lang_, a.is_hkcu ? i18n::S::ScopeCurrentUser : i18n::S::ScopeAllUsers);
+                const char* sb = i18n::tr_utf8(lang_, b.is_hkcu ? i18n::S::ScopeCurrentUser : i18n::S::ScopeAllUsers);
+                c = _stricmp(sa, sb);
                 break;
             }
             case 3: c = static_cast<int>(a.enabled) - static_cast<int>(b.enabled); break;
@@ -2057,9 +2057,9 @@ void AppWindow::sort_services_indices() {
             case 2: c = (a.pid > b.pid) - (a.pid < b.pid); break;
             case 3: c = static_cast<int>(a.state) - static_cast<int>(b.state); break;
             case 4: {
-                const std::string ta = i18n::tr_utf8(lang_, a.is_shared_process ? i18n::S::SvcTypeShared : i18n::S::SvcTypeOwn);
-                const std::string tb = i18n::tr_utf8(lang_, b.is_shared_process ? i18n::S::SvcTypeShared : i18n::S::SvcTypeOwn);
-                c = _stricmp(ta.c_str(), tb.c_str());
+                const char* ta = i18n::tr_utf8(lang_, a.is_shared_process ? i18n::S::SvcTypeShared : i18n::S::SvcTypeOwn);
+                const char* tb = i18n::tr_utf8(lang_, b.is_shared_process ? i18n::S::SvcTypeShared : i18n::S::SvcTypeOwn);
+                c = _stricmp(ta, tb);
                 break;
             }
             default: break;
@@ -2898,7 +2898,7 @@ void AppWindow::on_left_down(float x, float y, bool double_click) {
                     trigger_immediate_sample();
                     {
                         char tbuf[128];
-                        ht::win::fmt_a(tbuf, sizeof(tbuf), i18n::tr_utf8(lang_, i18n::S::ToastIntervalSetFmt).c_str(), it->param);
+                        ht::win::fmt_a(tbuf, sizeof(tbuf), i18n::tr_utf8(lang_, i18n::S::ToastIntervalSetFmt), it->param);
                         show_toast(tbuf);
                     }
                 }
@@ -3262,7 +3262,7 @@ void AppWindow::on_command(UINT cmd_id) {
             copy_text_to_clipboard(hwnd_, std::to_string(selected_pid_));
             {
                 char tbuf[128];
-                ht::win::fmt_a(tbuf, sizeof(tbuf), i18n::tr_utf8(lang_, i18n::S::ToastCopiedPidFmt).c_str(), selected_pid_);
+                ht::win::fmt_a(tbuf, sizeof(tbuf), i18n::tr_utf8(lang_, i18n::S::ToastCopiedPidFmt), selected_pid_);
                 show_toast(tbuf);
             }
             return;
@@ -4274,14 +4274,14 @@ void AppWindow::draw_processes_page(const theme::SemanticTheme& t, RectF area) {
         const RectF fb = make_rect(area.left, card.bottom + 6.0f, area.right, area.bottom);
         renderer_.draw_card(fb, t, 6.0f, true);
         char info[440];
-        const std::string det_fmt = i18n::tr_utf8(lang_, i18n::S::DetailBarFmt);
-        const std::string prot_path = i18n::tr_utf8(lang_, i18n::S::ProtectedSysProc);
-        ht::win::fmt_a(info, sizeof(info), det_fmt.c_str(),
+        const char* det_fmt = i18n::tr_utf8(lang_, i18n::S::DetailBarFmt);
+        const char* prot_path = i18n::tr_utf8(lang_, i18n::S::ProtectedSysProc);
+        ht::win::fmt_a(info, sizeof(info), det_fmt,
                       selected_pid_,
                       selected_details_.company_name.empty() ? "—" : selected_details_.company_name.c_str(),
                       selected_details_.file_description.empty() ? "—" : selected_details_.file_description.c_str(),
                       core::priority_to_string(selected_details_.priority),
-                      selected_details_.full_path.empty() ? prot_path.c_str() : selected_details_.full_path.c_str());
+                      selected_details_.full_path.empty() ? prot_path : selected_details_.full_path.c_str());
         renderer_.draw_text_utf8(info, make_rect(fb.left + 12.0f, fb.top, fb.right - 12.0f, fb.bottom),
                                  t.text_secondary, FontStyle::Small);
     }
@@ -4377,14 +4377,14 @@ void AppWindow::draw_perf_left_cards(const theme::SemanticTheme& t, RectF left_p
     // 2. Memory
     const double u_gb = static_cast<double>(snapshot_.sys.mem_used_bytes) / (1024.0 * 1024.0 * 1024.0);
     const double t_gb = std::max(0.1, static_cast<double>(snapshot_.sys.mem_total_bytes) / (1024.0 * 1024.0 * 1024.0));
-    const std::string mem_lbl = i18n::tr_utf8(lang_, i18n::S::PerfMemory);
-    const std::string phys_mem_lbl = i18n::tr_utf8(lang_, i18n::S::PerfPhysicalMem);
+    const char* mem_lbl = i18n::tr_utf8(lang_, i18n::S::PerfMemory);
+    const char* phys_mem_lbl = i18n::tr_utf8(lang_, i18n::S::PerfPhysicalMem);
     if (hw_specs_.ram_hw.speed_mts > 0) {
         ht::win::fmt_a(m2, sizeof(m2), "%s · %u MT/s",
-                      hw_specs_.ram_hw.mem_type.empty() ? mem_lbl.c_str() : hw_specs_.ram_hw.mem_type.c_str(),
+                      hw_specs_.ram_hw.mem_type.empty() ? mem_lbl : hw_specs_.ram_hw.mem_type.c_str(),
                       hw_specs_.ram_hw.speed_mts);
     } else {
-        ht::win::fmt_a(m2, sizeof(m2), "%s", hw_specs_.ram_hw.mem_type.empty() ? phys_mem_lbl.c_str() : hw_specs_.ram_hw.mem_type.c_str());
+        ht::win::fmt_a(m2, sizeof(m2), "%s", hw_specs_.ram_hw.mem_type.empty() ? phys_mem_lbl : hw_specs_.ram_hw.mem_type.c_str());
     }
     ht::win::fmt_a(m3, sizeof(m3), "%.1f/%.1f GB (%.0f%%)", u_gb, t_gb, snapshot_.sys.mem_load_percent);
     draw_res_card({PerfKind::Memory, 0}, L(i18n::S::PerfMemory), m2, m3, snapshot_.mem_history, 100.0f, t.mem_color);
@@ -4435,12 +4435,12 @@ void AppWindow::draw_perf_left_cards(const theme::SemanticTheme& t, RectF left_p
         char rx[24], tx[24];
         format_mbps(rxb, rx, sizeof(rx));
         format_mbps(txb, tx, sizeof(tx));
-        const std::string no_nic = i18n::tr_utf8(lang_, i18n::S::PerfNoActiveNic);
+        const char* no_nic = i18n::tr_utf8(lang_, i18n::S::PerfNoActiveNic);
         const char* net_line2 = (!n.ssid.empty()) ? n.ssid.c_str()
-                                                  : (!n.name.empty() ? n.name.c_str() : (n.luid_value == 0 ? no_nic.c_str() : "—"));
-        const std::string rs = i18n::tr_utf8(lang_, i18n::S::PerfNetRecvShort);
-        const std::string ss = i18n::tr_utf8(lang_, i18n::S::PerfNetSendShort);
-        ht::win::fmt_a(m3, sizeof(m3), "%s %s  %s %s", rs.c_str(), rx, ss.c_str(), tx);
+                                                  : (!n.name.empty() ? n.name.c_str() : (n.luid_value == 0 ? no_nic : "—"));
+        const char* rs = i18n::tr_utf8(lang_, i18n::S::PerfNetRecvShort);
+        const char* ss = i18n::tr_utf8(lang_, i18n::S::PerfNetSendShort);
+        ht::win::fmt_a(m3, sizeof(m3), "%s %s  %s %s", rs, rx, ss, tx);
         draw_res_card({PerfKind::Network, static_cast<int>(ni)}, tbuf, net_line2, m3, rx_h, n_scale.ceiling, t.net_color);
     }
 
@@ -4449,8 +4449,8 @@ void AppWindow::draw_perf_left_cards(const theme::SemanticTheme& t, RectF left_p
         const auto& g = hw_specs_.gpus[gi];
         ht::win::fmt_w(tbuf, 96, L"GPU %u", g.gpu_index);
         const double vram_gb = static_cast<double>(g.dedicated_used_bytes + g.shared_used_bytes) / (1024.0 * 1024.0 * 1024.0);
-        const std::string vram_s = i18n::tr_utf8(lang_, i18n::S::PerfVramShort);
-        ht::win::fmt_a(m3, sizeof(m3), "%.0f%%  (%s %.1f GB)", g.util_overall, vram_s.c_str(), vram_gb);
+        const char* vram_s = i18n::tr_utf8(lang_, i18n::S::PerfVramShort);
+        ht::win::fmt_a(m3, sizeof(m3), "%.0f%%  (%s %.1f GB)", g.util_overall, vram_s, vram_gb);
         draw_res_card({PerfKind::Gpu, static_cast<int>(gi)}, tbuf, g.name.c_str(), m3, g.util_history, 100.0f, t.gpu_color);
     }
 
@@ -4612,7 +4612,7 @@ void AppWindow::draw_perf_cpu(const theme::SemanticTheme& t, RectF pane, bool co
     ht::win::fmt_a(b, sizeof(b), "%u", sock ? sock->physical_cores : hw_specs_.cpu.physical_cores); draw_spec(L(i18n::S::PerfCores), b);
     ht::win::fmt_a(b, sizeof(b), "%u", sock ? sock->logical_cores : hw_specs_.cpu.logical_cores); draw_spec(L(i18n::S::PerfLogicalProcs), b);
     draw_spec(L(i18n::S::PerfVirtualization),
-              i18n::tr_utf8(lang_, hw_specs_.cpu.virtualization_enabled ? i18n::S::StateEnabled : i18n::S::StateDisabled).c_str());
+              i18n::tr_utf8(lang_, hw_specs_.cpu.virtualization_enabled ? i18n::S::StateEnabled : i18n::S::StateDisabled));
     format_cache_kb(hw_specs_.cpu.l1_cache_bytes, b, sizeof(b)); draw_spec(L(i18n::S::PerfL1Cache), b);
     format_cache_kb(hw_specs_.cpu.l2_cache_bytes, b, sizeof(b)); draw_spec(L(i18n::S::PerfL2Cache), b);
     format_cache_kb(hw_specs_.cpu.l3_cache_bytes, b, sizeof(b)); draw_spec(L(i18n::S::PerfL3Cache), b);
@@ -4628,10 +4628,10 @@ void AppWindow::draw_perf_memory(const theme::SemanticTheme& t, RectF pane, bool
                       static_cast<double>(snapshot_.sys.mem_total_bytes) / (1024.0 * 1024.0 * 1024.0),
                       snapshot_.sys.mem_load_percent);
     } else {
-        const std::string phys_mem_lbl = i18n::tr_utf8(lang_, i18n::S::PerfPhysicalMem);
+        const char* phys_mem_lbl = i18n::tr_utf8(lang_, i18n::S::PerfPhysicalMem);
         ht::win::fmt_a(hdr_r, sizeof(hdr_r), "%.1f GB %s",
                       static_cast<double>(hw_specs_.installed_ram_bytes) / (1024.0 * 1024.0 * 1024.0),
-                      hw_specs_.ram_hw.mem_type.empty() ? phys_mem_lbl.c_str() : hw_specs_.ram_hw.mem_type.c_str());
+                      hw_specs_.ram_hw.mem_type.empty() ? phys_mem_lbl : hw_specs_.ram_hw.mem_type.c_str());
     }
     renderer_.draw_text_utf8(hdr_r, make_rect(pane.left + 84.0f, pane.top + 2.0f, pane.right, pane.top + 26.0f),
                              compact_graph_only ? t.mem_color : t.text_secondary, FontStyle::Heading, TextAlign::Right);
@@ -4712,10 +4712,10 @@ void AppWindow::draw_perf_memory(const theme::SemanticTheme& t, RectF pane, bool
         spec(L(i18n::S::PerfMemSlots), b1);
     }
     if (!hw_specs_.ram_hw.form_factor.empty()) {
-        std::string ff = hw_specs_.ram_hw.form_factor;
-        if (ff == "On-board") ff = i18n::tr_utf8(lang_, i18n::S::PerfRamOnBoard);
-        else if (ff == "Module") ff = i18n::tr_utf8(lang_, i18n::S::PerfRamModule);
-        spec(L(i18n::S::PerfMemFormFactor), ff.c_str());
+        const char* ff = hw_specs_.ram_hw.form_factor.c_str();
+        if (hw_specs_.ram_hw.form_factor == "On-board") ff = i18n::tr_utf8(lang_, i18n::S::PerfRamOnBoard);
+        else if (hw_specs_.ram_hw.form_factor == "Module") ff = i18n::tr_utf8(lang_, i18n::S::PerfRamModule);
+        spec(L(i18n::S::PerfMemFormFactor), ff);
     }
     core::ProcessModel::format_bytes(hw_specs_.hardware_reserved_bytes, b1, sizeof(b1)); spec(L(i18n::S::PerfMemHwReserved), b1);
     core::ProcessModel::format_bytes(hw_specs_.installed_ram_bytes, b1, sizeof(b1)); spec(L(i18n::S::PerfMemInstalled), b1);
@@ -4749,7 +4749,7 @@ void AppWindow::draw_perf_disk(const theme::SemanticTheme& t, RectF pane, bool c
     ht::win::fmt_a(actb, sizeof(actb), "%.0f%%", d.active_percent);
     ht::win::fmt_a(respb, sizeof(respb), "%.1f ms", d.avg_response_ms);
 
-    const std::string disk_media = d.media_type.empty() ? i18n::tr_utf8(lang_, i18n::S::PerfDiskLocal) : d.media_type;
+    const char* disk_media = d.media_type.empty() ? i18n::tr_utf8(lang_, i18n::S::PerfDiskLocal) : d.media_type.c_str();
     if (compact_graph_only) {
         char sub[80];
         ht::win::fmt_a(sub, sizeof(sub), "%.0f%%  ·  %s / %s", d.active_percent, rb, wb);
@@ -4759,8 +4759,8 @@ void AppWindow::draw_perf_disk(const theme::SemanticTheme& t, RectF pane, bool c
         std::string right_hdr = d.model;
         if (right_hdr.empty()) {
             char vbuf[64];
-            ht::win::fmt_a(vbuf, sizeof(vbuf), i18n::tr_utf8(lang_, i18n::S::PerfVolumeCountFmt).c_str(), static_cast<unsigned>(dvols.size()));
-            right_hdr = disk_media + " · " + (dvols.empty() ? i18n::tr_utf8(lang_, i18n::S::PerfDiskFixed) : std::string(vbuf));
+            ht::win::fmt_a(vbuf, sizeof(vbuf), i18n::tr_utf8(lang_, i18n::S::PerfVolumeCountFmt), static_cast<unsigned>(dvols.size()));
+            right_hdr = std::string(disk_media) + " · " + (dvols.empty() ? i18n::tr_utf8(lang_, i18n::S::PerfDiskFixed) : vbuf);
         }
         renderer_.draw_text_utf8(right_hdr, make_rect(pane.left + title_w_px + 4.0f, pane.top + 4.0f, pane.right, pane.top + 26.0f),
                                  t.text_secondary, FontStyle::Heading, TextAlign::Right);
@@ -4808,9 +4808,9 @@ void AppWindow::draw_perf_disk(const theme::SemanticTheme& t, RectF pane, bool c
     if (d.capacity_bytes > 0) {
         char capb[24];
         core::ProcessModel::format_bytes(d.capacity_bytes, capb, sizeof(capb));
-        ht::win::fmt_a(hdr_vol, sizeof(hdr_vol), "%s  ·  %s", disk_media.c_str(), capb);
+        ht::win::fmt_a(hdr_vol, sizeof(hdr_vol), "%s  ·  %s", disk_media, capb);
     } else {
-        ht::win::fmt_a(hdr_vol, sizeof(hdr_vol), "%s  ·  %s", disk_media.c_str(), i18n::tr_utf8(lang_, i18n::S::PerfVolumesLabel).c_str());
+        ht::win::fmt_a(hdr_vol, sizeof(hdr_vol), "%s  ·  %s", disk_media, i18n::tr_utf8(lang_, i18n::S::PerfVolumesLabel));
     }
     renderer_.draw_text_utf8(hdr_vol, make_rect(split_x + 6.0f, bot_y, pane.right, bot_y + 19.0f), t.text_secondary, FontStyle::BodyMedium);
     float vy = bot_y + 24.0f;
@@ -4856,12 +4856,12 @@ void AppWindow::draw_perf_network(const theme::SemanticTheme& t, RectF pane, boo
     format_mbps(rxb, rx, sizeof(rx));
     format_mbps(txb, tx, sizeof(tx));
 
-    const std::string nic_disp_name = (!n.name.empty()) ? n.name : (n.luid_value == 0 ? i18n::tr_utf8(lang_, i18n::S::PerfNoActiveNic) : std::string("—"));
+    const char* nic_disp_name = (!n.name.empty()) ? n.name.c_str() : (n.luid_value == 0 ? i18n::tr_utf8(lang_, i18n::S::PerfNoActiveNic) : "—");
     if (compact_graph_only) {
         char sub[64];
-        const std::string rs = i18n::tr_utf8(lang_, i18n::S::PerfNetRecvShort);
-        const std::string ss = i18n::tr_utf8(lang_, i18n::S::PerfNetSendShort);
-        ht::win::fmt_a(sub, sizeof(sub), "%s %s · %s %s", rs.c_str(), rx, ss.c_str(), tx);
+        const char* rs = i18n::tr_utf8(lang_, i18n::S::PerfNetRecvShort);
+        const char* ss = i18n::tr_utf8(lang_, i18n::S::PerfNetSendShort);
+        ht::win::fmt_a(sub, sizeof(sub), "%s %s · %s %s", rs, rx, ss, tx);
         renderer_.draw_text_utf8(sub, make_rect(pane.left + 110.0f, pane.top + 2.0f, pane.right, pane.top + 26.0f),
                                  t.net_color, FontStyle::Mono, TextAlign::Right);
     } else {
@@ -4905,7 +4905,7 @@ void AppWindow::draw_perf_network(const theme::SemanticTheme& t, RectF pane, boo
         sy += spec_step;
     };
     if (!n.ssid.empty()) spec(L"SSID:", n.ssid.c_str());
-    spec(L(i18n::S::PerfNetAdapterName), nic_disp_name.c_str());
+    spec(L(i18n::S::PerfNetAdapterName), nic_disp_name);
     spec(L(i18n::S::PerfNetConnType), n.type_label.c_str());
     char spd[32];
     if (n.link_speed_bps >= 1'000'000'000ULL) ht::win::fmt_a(spd, sizeof(spd), "%.1f Gbps", static_cast<double>(n.link_speed_bps) / 1e9);
@@ -4914,7 +4914,7 @@ void AppWindow::draw_perf_network(const theme::SemanticTheme& t, RectF pane, boo
     spec(L(i18n::S::PerfNetLinkSpeed), spd);
     spec(L(i18n::S::PerfNetIpv4), n.ipv4.c_str());
     if (!n.ipv6.empty()) spec(L(i18n::S::PerfNetIpv6), n.ipv6.c_str());
-    spec(L(i18n::S::PerfNetTotalRxTx), (std::string(trx) + " / " + ttx).c_str());
+    char tot_rxtx[72]; ht::win::fmt_a(tot_rxtx, sizeof(tot_rxtx), "%s / %s", trx, ttx); spec(L(i18n::S::PerfNetTotalRxTx), tot_rxtx);
 }
 
 void AppWindow::draw_perf_gpu(const theme::SemanticTheme& t, RectF pane, bool compact_graph_only, int gpu_idx) {
@@ -4932,8 +4932,8 @@ void AppWindow::draw_perf_gpu(const theme::SemanticTheme& t, RectF pane, bool co
                         t.text_primary, compact_graph_only ? FontStyle::Heading : FontStyle::Title);
     if (compact_graph_only) {
         char sub[48];
-        const std::string vram_s = i18n::tr_utf8(lang_, i18n::S::PerfVramShort);
-        ht::win::fmt_a(sub, sizeof(sub), "%.0f%%  (%s %.1f GB)", g.util_overall, vram_s.c_str(),
+        const char* vram_s = i18n::tr_utf8(lang_, i18n::S::PerfVramShort);
+        ht::win::fmt_a(sub, sizeof(sub), "%.0f%%  (%s %.1f GB)", g.util_overall, vram_s,
                       static_cast<double>(g.dedicated_used_bytes + g.shared_used_bytes) / (1024.0 * 1024.0 * 1024.0));
         renderer_.draw_text_utf8(sub, make_rect(pane.left + 84.0f, pane.top + 2.0f, pane.right, pane.top + 26.0f),
                                  t.gpu_color, FontStyle::Mono, TextAlign::Right);
@@ -5043,9 +5043,9 @@ void AppWindow::draw_perf_gpu(const theme::SemanticTheme& t, RectF pane, bool co
     spec(L(i18n::S::PerfGpuDriverVer), g.driver_version.empty() ? "—" : g.driver_version.c_str());
     spec(L(i18n::S::PerfGpuDriverDate), g.driver_date.empty() ? "—" : g.driver_date.c_str());
     spec(L(i18n::S::PerfGpuDxVer), g.directx_version.c_str());
-    const std::string pci_loc = g.pcie_location.empty() ? i18n::tr_utf8(lang_, i18n::S::PerfGpuPciBus0) : g.pcie_location;
-    spec(L(i18n::S::PerfGpuLocation), pci_loc.c_str());
-    spec(L(i18n::S::PerfGpuArch), i18n::tr_utf8(lang_, use_dedicated ? i18n::S::PerfGpuArchDedicated : i18n::S::PerfGpuArchUma).c_str());
+    const char* pci_loc = g.pcie_location.empty() ? i18n::tr_utf8(lang_, i18n::S::PerfGpuPciBus0) : g.pcie_location.c_str();
+    spec(L(i18n::S::PerfGpuLocation), pci_loc);
+    spec(L(i18n::S::PerfGpuArch), i18n::tr_utf8(lang_, use_dedicated ? i18n::S::PerfGpuArchDedicated : i18n::S::PerfGpuArchUma));
 }
 
 void AppWindow::draw_perf_npu(const theme::SemanticTheme& t, RectF pane, bool compact_graph_only) {

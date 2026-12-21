@@ -121,4 +121,14 @@ HT_USED [[noreturn]] void __throw_overflow_error(const char*) { fatal_oom_or_con
 HT_USED [[noreturn]] void __throw_underflow_error(const char*) { fatal_oom_or_contract(); }
 HT_USED [[noreturn]] void __throw_bad_function_call() { fatal_oom_or_contract(); }
 } // namespace std
+
+#if defined(__SEH__)
+extern "C" HT_USED int __gxx_personality_seh0(void*, void*, void*, void*) {
+    return 1; // ExceptionContinueSearch
+}
+#else
+extern "C" HT_USED int __gxx_personality_v0(int, int, unsigned long long, void*, void*) {
+    return 1;
+}
+#endif
 #endif
