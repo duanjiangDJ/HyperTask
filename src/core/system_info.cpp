@@ -13,6 +13,7 @@
 #include "system_info.hpp"
 #include "process_ops.hpp"
 #include "win_compat.hpp"
+#include "../theme/i18n.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -284,8 +285,8 @@ void query_smbios_ram_specs(RamHardwareSpecs& ram) {
                     switch (ptr[0x0E]) {
                         case 0x09: ram.form_factor = "DIMM"; break;
                         case 0x0D: ram.form_factor = "SODIMM"; break;
-                        case 0x0B: ram.form_factor = "板载芯片"; break;
-                        default: ram.form_factor = "内存模块"; break;
+                        case 0x0B: ram.form_factor = "On-board"; break;
+                        default: ram.form_factor = "Module"; break;
                     }
                 }
                 if (ram.mem_type.empty()) {
@@ -335,7 +336,7 @@ void query_disk_hardware(DiskHardwareInfo& dhw) {
                     if (!s.empty()) {
                         if (contains_icase(s, "NVMe")) dhw.media_type = "SSD (NVMe)";
                         else if (contains_icase(s, "SSD")) dhw.media_type = "SSD";
-                        else dhw.media_type = "SSD / 本地磁盘";
+                        else dhw.media_type = "";
                         // Strip leading "NVMe    " prefix for clean model display
                         size_t pos = s.find("NVMe");
                         if (pos == 0) s = trim_spaces(s.substr(4));
@@ -350,7 +351,7 @@ void query_disk_hardware(DiskHardwareInfo& dhw) {
         RegCloseKey(scsi);
     }
     if (dhw.media_type.empty()) dhw.media_type = "SSD";
-    if (dhw.model.empty()) dhw.model = "本地固定磁盘";
+    if (dhw.model.empty()) dhw.model = "";
 }
 
 void query_wifi_ssids_by_guid(std::vector<NetAdapterInfo>& nics) {
@@ -2173,7 +2174,7 @@ void query_all_net_adapters(std::vector<NetAdapterInfo>& nics) {
 
     if (fresh.empty()) {
         NetAdapterInfo none{};
-        none.name = "无活动硬件网卡";
+        none.name = "";
         none.type_label = "Network";
         none.ipv4 = "—";
         fresh.push_back(std::move(none));
@@ -2252,13 +2253,14 @@ void enumerate_run_key(HKEY root, bool is_hkcu, const char* scope_label, std::ve
 }
 
 const char* svc_state_text(DWORD s) noexcept {
+    const ht::i18n::Lang lang = ht::i18n::active_lang();
     switch (s) {
-        case SERVICE_RUNNING: return "正在运行";
-        case SERVICE_STOPPED: return "已停止";
-        case SERVICE_PAUSED: return "已暂停";
-        case SERVICE_START_PENDING: return "正在启动";
-        case SERVICE_STOP_PENDING: return "正在停止";
-        default: return "未知";
+        case SERVICE_RUNNING: return ht::i18n::svc_state_utf8(lang, 0);
+        case SERVICE_STOPPED: return ht::i18n::svc_state_utf8(lang, 1);
+        case SERVICE_PAUSED: return ht::i18n::svc_state_utf8(lang, 2);
+        case SERVICE_START_PENDING: return ht::i18n::svc_state_utf8(lang, 3);
+        case SERVICE_STOP_PENDING: return ht::i18n::svc_state_utf8(lang, 4);
+        default: return ht::i18n::svc_state_utf8(lang, 5);
     }
 }
 
@@ -2563,8 +2565,8 @@ void apply_net_pid_bps(SystemSnapshot& snap, const HardwareSpecs& specs) noexcep
 
 std::vector<StartupAppEntry> query_startup_apps() {
     std::vector<StartupAppEntry> out;
-    enumerate_run_key(HKEY_CURRENT_USER, true, "当前用户", out);
-    enumerate_run_key(HKEY_LOCAL_MACHINE, false, "所有用户", out);
+    enumerate_run_key(HKEY_CURRENT_USER, true, "Current user", out);
+    enumerate_run_key(HKEY_LOCAL_MACHINE, false, "All users", out);
     std::sort(out.begin(), out.end(), [](const StartupAppEntry& a, const StartupAppEntry& b) {
         return _stricmp(a.name.c_str(), b.name.c_str()) < 0;
     });
@@ -2579,7 +2581,7 @@ ProcessActionResult set_startup_app_enabled(const StartupAppEntry& entry, bool e
         L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run",
         0, nullptr, 0, KEY_SET_VALUE, nullptr, &key, nullptr);
     if (open_rc != ERROR_SUCCESS) {
-        return {false, static_cast<uint32_t>(open_rc), "修改系统级启动项需要管理员权限。"};
+        return {false, static_cast<uint32_t>(open_rc), ht::i18n::tr_active_utf8(ht::i18n::S::MsgStartupAdmin)};
     }
     BYTE blob[12]{};
     blob[0] = enable ? 0x02 : 0x03;
@@ -2591,8 +2593,11 @@ ProcessActionResult set_startup_app_enabled(const StartupAppEntry& entry, bool e
     const std::wstring wname = utf8_to_wide(entry.name);
     const LONG set_rc = RegSetValueExW(key, wname.c_str(), 0, REG_BINARY, blob, sizeof(blob));
     RegCloseKey(key);
-    if (set_rc != ERROR_SUCCESS) return {false, static_cast<uint32_t>(set_rc), "写入启动项状态失败。"};
-    return {true, 0, std::string(enable ? "已启用启动项：" : "已禁用启动项：") + entry.name};
+    if (set_rc != ERROR_SUCCESS) return {false, static_cast<uint32_t>(set_rc), ht::i18n::tr_active_utf8(ht::i18n::S::MsgStartupWriteFail)};
+    const std::string fmt = ht::i18n::tr_active_utf8(enable ? ht::i18n::S::MsgStartupEnabledFmt : ht::i18n::S::MsgStartupDisabledFmt);
+    char msg[512];
+    ht::win::fmt_a(msg, sizeof(msg), fmt.c_str(), entry.name.c_str());
+    return {true, 0, msg};
 }
 
 std::vector<UserSessionEntry> query_user_sessions(const SystemSnapshot& snap) {
@@ -2682,7 +2687,8 @@ std::vector<ServiceEntry> query_windows_services() {
                 e.pid = arr[i].ServiceStatusProcess.dwProcessId;
                 e.state = map_svc_state(arr[i].ServiceStatusProcess.dwCurrentState);
                 e.state_text = svc_state_text(arr[i].ServiceStatusProcess.dwCurrentState);
-                e.group_hint = (arr[i].ServiceStatusProcess.dwServiceType & SERVICE_WIN32_SHARE_PROCESS) ? "共享进程" : "独立进程";
+                e.is_shared_process = (arr[i].ServiceStatusProcess.dwServiceType & SERVICE_WIN32_SHARE_PROCESS) != 0;
+                e.group_hint = e.is_shared_process ? "Shared process" : "Own process";
                 out.push_back(std::move(e));
             }
         }
@@ -2700,14 +2706,14 @@ std::vector<ServiceEntry> query_windows_services() {
 
 ProcessActionResult control_windows_service(const std::string& service_name, ServiceAction action) {
     SC_HANDLE scm = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT);
-    if (!scm) return {false, GetLastError(), "无法打开服务控制管理器。"};
+    if (!scm) return {false, GetLastError(), ht::i18n::tr_active_utf8(ht::i18n::S::MsgScmOpenFail)};
     const DWORD access = (action == ServiceAction::Start) ? SERVICE_START : (SERVICE_START | SERVICE_STOP | SERVICE_QUERY_STATUS);
     const std::wstring wname = utf8_to_wide(service_name);
     SC_HANDLE svc = OpenServiceW(scm, wname.c_str(), access);
     if (!svc) {
         const DWORD err = GetLastError();
         CloseServiceHandle(scm);
-        return {false, err, err == ERROR_ACCESS_DENIED ? "控制服务需要管理员权限。" : "无法打开目标服务。"};
+        return {false, err, ht::i18n::tr_active_utf8(err == ERROR_ACCESS_DENIED ? ht::i18n::S::MsgSvcAdmin : ht::i18n::S::MsgSvcOpenFail)};
     }
     BOOL ok = FALSE;
     DWORD err = 0;
@@ -2728,11 +2734,20 @@ ProcessActionResult control_windows_service(const std::string& service_name, Ser
     CloseServiceHandle(svc);
     CloseServiceHandle(scm);
     if (!ok) {
-        return {false, err, err == ERROR_ACCESS_DENIED ? "拒绝访问（需要管理员权限）。"
-                                                       : "服务操作失败（错误码 " + std::to_string(err) + "）。"};
+        if (err == ERROR_ACCESS_DENIED) {
+            return {false, err, ht::i18n::tr_active_utf8(ht::i18n::S::MsgSvcDeniedAdmin)};
+        }
+        const std::string fmt = ht::i18n::tr_active_utf8(ht::i18n::S::MsgSvcOpFailFmt);
+        char msg[256];
+        ht::win::fmt_a(msg, sizeof(msg), fmt.c_str(), static_cast<unsigned long>(err));
+        return {false, err, msg};
     }
-    const char* verb = (action == ServiceAction::Start) ? "已启动服务：" : (action == ServiceAction::Stop ? "已停止服务：" : "已重启服务：");
-    return {true, 0, std::string(verb) + service_name};
+    const ht::i18n::S key = (action == ServiceAction::Start) ? ht::i18n::S::MsgSvcStartedFmt
+                            : (action == ServiceAction::Stop ? ht::i18n::S::MsgSvcStoppedFmt : ht::i18n::S::MsgSvcRestartedFmt);
+    const std::string fmt = ht::i18n::tr_active_utf8(key);
+    char msg[512];
+    ht::win::fmt_a(msg, sizeof(msg), fmt.c_str(), service_name.c_str());
+    return {true, 0, msg};
 }
 
 static void lazy_shell_open(HWND owner, LPCWSTR file, LPCWSTR params) {
@@ -2750,8 +2765,8 @@ void open_run_new_task_dialog(HWND owner) {
     if (HMODULE sh = LoadLibraryW(L"shell32.dll")) {
         auto fn = reinterpret_cast<FnRunFileDlg>(reinterpret_cast<void*>(GetProcAddress(sh, MAKEINTRESOURCEA(61))));
         if (fn) {
-            fn(owner, nullptr, nullptr, L"新建任务",
-               L"请键入程序、文件夹、文档或 Internet 资源的名称，Windows 将为您打开它。", 0);
+            fn(owner, nullptr, nullptr, ht::i18n::tr_active(ht::i18n::S::DlgRunTitle),
+               ht::i18n::tr_active(ht::i18n::S::DlgRunDesc), 0);
             return;
         }
     }
@@ -2872,7 +2887,17 @@ const CachedProcMeta& ProcessMetaCache::get_or_probe(const ProcessRecord& rec, b
         meta.is_efficiency_mode = det.is_efficiency_mode;
         auto slash = det.user_domain.find('\\');
         meta.user_name = (slash != std::string::npos) ? det.user_domain.substr(slash + 1) : det.user_domain;
-        if (meta.user_name.empty()) meta.user_name = (rec.session_id == 0) ? "SYSTEM" : "受保护";
+        if (meta.user_name.empty()) {
+            if (rec.session_id == 0) {
+                meta.user_name = "SYSTEM";
+                meta.user_protected = false;
+            } else {
+                meta.user_name.clear();
+                meta.user_protected = true;
+            }
+        } else {
+            meta.user_protected = false;
+        }
     }
     return meta;
 }

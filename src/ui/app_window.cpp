@@ -421,6 +421,7 @@ AppWindow::AppWindow() {
                        ? static_cast<i18n::LangChoice>(saved_lang)
                        : i18n::LangChoice::Auto;
     lang_ = i18n::resolve_lang(lang_choice_);
+    i18n::set_active_lang(lang_);
 
     const uint32_t saved_theme = i18n::load_pref_u32(L"Theme", static_cast<uint32_t>(theme::ThemeId::FluentDarkMica));
     if (saved_theme < static_cast<uint32_t>(theme::ThemeId::Count)) {
@@ -542,7 +543,9 @@ bool AppWindow::is_selected_explorer() const noexcept {
 void AppWindow::set_language_choice(i18n::LangChoice choice) {
     lang_choice_ = choice;
     lang_ = i18n::resolve_lang(choice);
+    i18n::set_active_lang(lang_);
     i18n::save_pref_u32(L"Language", static_cast<uint32_t>(choice));
+    if (tray_icon_added_) update_tray_icon(false);
     if (hwnd_) {
         SetWindowTextW(hwnd_, L(i18n::S::AppTitle));
         InvalidateRect(hwnd_, nullptr, FALSE);
@@ -1061,9 +1064,9 @@ LRESULT AppWindow::handle_message(UINT msg, WPARAM wp, LPARAM lp) {
                 restore_from_tray();
             } else if (lp == WM_RBUTTONUP) {
                 HMENU m = CreatePopupMenu();
-                AppendMenuW(m, MF_STRING, CmdTrayRestore, L"打开任务管理器");
+                AppendMenuW(m, MF_STRING, CmdTrayRestore, L(i18n::S::TrayOpen));
                 AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-                AppendMenuW(m, MF_STRING, CmdTrayExit, L"退出");
+                AppendMenuW(m, MF_STRING, CmdTrayExit, L(i18n::S::TrayExit));
                 POINT pt{};
                 GetCursorPos(&pt);
                 SetForegroundWindow(hwnd_);
@@ -1194,7 +1197,7 @@ void AppWindow::update_tray_icon(bool add_or_modify) {
     nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
     nid.uCallbackMessage = kMsgTrayIcon;
     nid.hIcon = app_icon_small_ ? app_icon_small_ : LoadIconW(nullptr, MAKEINTRESOURCEW(32512));
-    ht::win::fmt_w(nid.szTip, 128, L"任务管理器 — CPU %.0f%% | 内存 %.0f%% | GPU %.0f%%",
+    ht::win::fmt_w(nid.szTip, 128, L(i18n::S::TrayTooltipFmt),
                   snapshot_.sys.total_cpu_percent, snapshot_.sys.mem_load_percent, hw_specs_.gpu.util_overall);
     if (!tray_icon_added_ && add_or_modify) {
         if (lazy_shell_notify_icon(NIM_ADD, &nid)) tray_icon_added_ = true;
@@ -1294,7 +1297,7 @@ void AppWindow::reset_table_columns(bool details_table) {
             det_col_order_[i] = i;
         }
     }
-    show_toast("已重置列宽、顺序与默认列显示");
+    show_toast(i18n::tr_utf8(lang_, i18n::S::ToastColsReset));
 }
 
 namespace {
@@ -1872,7 +1875,7 @@ void AppWindow::switch_page(NavPage p, bool allow_animate) {
 
 void AppWindow::jump_to_details_pid(uint32_t pid) {
     if (pid == 0) {
-        show_toast("该服务当前未关联运行中的进程", true);
+        show_toast(i18n::tr_utf8(lang_, i18n::S::ToastSvcNoProc), true);
         return;
     }
     query_.search_text.clear();
@@ -1947,7 +1950,9 @@ void AppWindow::rebuild_details_sorted() {
             case 3: {
                 const auto& ma = meta_cache_.get_or_probe(a, false);
                 const auto& mb = meta_cache_.get_or_probe(b, false);
-                c = _stricmp(ma.user_name.c_str(), mb.user_name.c_str());
+                const std::string ua = ma.user_protected ? i18n::tr_utf8(lang_, i18n::S::UserProtected) : ma.user_name;
+                const std::string ub = mb.user_protected ? i18n::tr_utf8(lang_, i18n::S::UserProtected) : mb.user_name;
+                c = _stricmp(ua.c_str(), ub.c_str());
                 break;
             }
             case 4: c = (a.cpu_percent > b.cpu_percent) - (a.cpu_percent < b.cpu_percent); break;
@@ -2019,7 +2024,12 @@ void AppWindow::sort_startup_indices() {
         switch (col) {
             case 0: c = _stricmp(a.name.c_str(), b.name.c_str()); break;
             case 1: c = _stricmp(a.publisher_or_dir.c_str(), b.publisher_or_dir.c_str()); break;
-            case 2: c = _stricmp(a.scope.c_str(), b.scope.c_str()); break;
+            case 2: {
+                const std::string sa = i18n::tr_utf8(lang_, a.is_hkcu ? i18n::S::ScopeCurrentUser : i18n::S::ScopeAllUsers);
+                const std::string sb = i18n::tr_utf8(lang_, b.is_hkcu ? i18n::S::ScopeCurrentUser : i18n::S::ScopeAllUsers);
+                c = _stricmp(sa.c_str(), sb.c_str());
+                break;
+            }
             case 3: c = static_cast<int>(a.enabled) - static_cast<int>(b.enabled); break;
             case 4: c = _stricmp(a.command.c_str(), b.command.c_str()); break;
             default: break;
@@ -2046,7 +2056,12 @@ void AppWindow::sort_services_indices() {
             case 1: c = _stricmp(a.name.c_str(), b.name.c_str()); break;
             case 2: c = (a.pid > b.pid) - (a.pid < b.pid); break;
             case 3: c = static_cast<int>(a.state) - static_cast<int>(b.state); break;
-            case 4: c = _stricmp(a.group_hint.c_str(), b.group_hint.c_str()); break;
+            case 4: {
+                const std::string ta = i18n::tr_utf8(lang_, a.is_shared_process ? i18n::S::SvcTypeShared : i18n::S::SvcTypeOwn);
+                const std::string tb = i18n::tr_utf8(lang_, b.is_shared_process ? i18n::S::SvcTypeShared : i18n::S::SvcTypeOwn);
+                c = _stricmp(ta.c_str(), tb.c_str());
+                break;
+            }
             default: break;
         }
         if (c != 0) return desc ? (c > 0) : (c < 0);
@@ -2736,7 +2751,7 @@ void AppWindow::on_left_down(float x, float y, bool double_click) {
             case HitHistoryReset:
                 app_history_.reset_baseline(snapshot_);
                 rebuild_model();
-                show_toast("已重置应用使用历史记录基线");
+                show_toast(i18n::tr_utf8(lang_, i18n::S::ToastHistoryReset));
                 return;
 
             case HitStartupRow:
@@ -2792,14 +2807,14 @@ void AppWindow::on_left_down(float x, float y, bool double_click) {
 
             case HitToggleAlwaysOnTop:
                 set_always_on_top(!always_on_top_);
-                show_toast(always_on_top_ ? "已开启：始终置顶" : "已关闭：始终置顶");
+                show_toast(i18n::tr_utf8(lang_, always_on_top_ ? i18n::S::ToastAlwaysOnTopOn : i18n::S::ToastAlwaysOnTopOff));
                 return;
 
             case HitToggleMinToTray:
                 minimize_to_tray_ = !minimize_to_tray_;
                 if (minimize_to_tray_) update_tray_icon(true);
                 else remove_tray_icon();
-                show_toast(minimize_to_tray_ ? "已开启：最小化时隐藏到托盘" : "已关闭：最小化到托盘");
+                show_toast(i18n::tr_utf8(lang_, minimize_to_tray_ ? i18n::S::ToastMinTrayOn : i18n::S::ToastMinTrayOff));
                 return;
 
             case HitToggleAnimations:
@@ -2809,7 +2824,7 @@ void AppWindow::on_left_down(float x, float y, bool double_click) {
                     rail_anim_active_ = false;
                     finish_page_transition();
                 }
-                show_toast(animations_enabled_ ? "Animations: ON" : "Animations: OFF");
+                show_toast(i18n::tr_utf8(lang_, animations_enabled_ ? i18n::S::ToastAnimOn : i18n::S::ToastAnimOff));
                 return;
 
             case HitToggleSmoothGraphs:
@@ -2867,7 +2882,7 @@ void AppWindow::on_left_down(float x, float y, bool double_click) {
                 if (it->param >= 0 && it->param <= static_cast<int>(NavPage::Services)) {
                     default_start_page_ = static_cast<NavPage>(it->param);
                     i18n::save_pref_u32(L"StartPage", static_cast<uint32_t>(default_start_page_));
-                    show_toast("已更新默认起始页（下次打开生效）");
+                    show_toast(i18n::tr_utf8(lang_, i18n::S::ToastStartPageSaved));
                     InvalidateRect(hwnd_, nullptr, FALSE);
                 }
                 return;
@@ -2875,20 +2890,24 @@ void AppWindow::on_left_down(float x, float y, bool double_click) {
             case HitSetSpeedMs:
                 if (it->param == 0) {
                     paused_.store(true);
-                    show_toast("实时更新已暂停");
+                    show_toast(i18n::tr_utf8(lang_, i18n::S::ToastPaused));
                 } else {
                     paused_.store(false);
                     refresh_ms_.store(static_cast<uint32_t>(it->param));
                     last_sample_qpc_ = 0;
                     trigger_immediate_sample();
-                    show_toast("更新间隔已设为 " + std::to_string(it->param) + " ms");
+                    {
+                        char tbuf[128];
+                        ht::win::fmt_a(tbuf, sizeof(tbuf), i18n::tr_utf8(lang_, i18n::S::ToastIntervalSetFmt).c_str(), it->param);
+                        show_toast(tbuf);
+                    }
                 }
                 return;
 
             case HitTrimMemory:
                 core::NtEngine::trim_self_working_set();
                 trigger_immediate_sample();
-                show_toast("已释放任务管理器冷内存工作集");
+                show_toast(i18n::tr_utf8(lang_, i18n::S::ToastMemTrimmed));
                 return;
 
             default:
@@ -2962,7 +2981,7 @@ void AppWindow::show_gpu_engine_menu(int slot_idx) {
                     CmdGpuEngineBase + static_cast<UINT>(i), item);
     }
     if (engs.empty()) {
-        AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, L"等待 GPU 计数器初始化...");
+        AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, L(i18n::S::MenuGpuInitWait));
     }
 
     POINT pt{};
@@ -2975,7 +2994,11 @@ void AppWindow::show_column_header_menu(bool details_table) {
     HMENU menu = CreatePopupMenu();
     if (!menu) return;
     if (!details_table) {
-        const wchar_t* names[kProcColCount] = {L"名称", L"状态", L"CPU", L"内存", L"磁盘", L"网络", L"GPU", L"PID", L"线程"};
+        const wchar_t* names[kProcColCount] = {
+            L(i18n::S::ColName), L(i18n::S::ColStatus), L(i18n::S::ColCpu),
+            L(i18n::S::ColMemory), L(i18n::S::ColDisk), L(i18n::S::ColNetwork),
+            L(i18n::S::ColGpu), L(i18n::S::ColPid), L(i18n::S::ColThreads)
+        };
         for (int i = 0; i < kProcColCount; ++i) {
             UINT fl = MF_STRING | (proc_col_vis_[i] ? MF_CHECKED : MF_UNCHECKED);
             if (i == 0) fl |= MF_GRAYED;
@@ -2983,35 +3006,40 @@ void AppWindow::show_column_header_menu(bool details_table) {
         }
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
 
-        // Win11 TaskMgr "资源值" (Values vs Percentages) submenu
+        // Win11 TaskMgr "Resource values" (Values vs Percentages) submenu
         HMENU rv = CreatePopupMenu();
         HMENU rm = CreatePopupMenu();
-        AppendMenuW(rm, MF_STRING | (!mem_as_percent_ ? MF_CHECKED : MF_UNCHECKED), CmdValMemValue, L"值 (MB / GB)");
-        AppendMenuW(rm, MF_STRING | (mem_as_percent_ ? MF_CHECKED : MF_UNCHECKED), CmdValMemPct, L"百分比 (%)");
-        AppendMenuW(rv, MF_POPUP, reinterpret_cast<UINT_PTR>(rm), L"内存");
+        AppendMenuW(rm, MF_STRING | (!mem_as_percent_ ? MF_CHECKED : MF_UNCHECKED), CmdValMemValue, L(i18n::S::MenuValMemUnit));
+        AppendMenuW(rm, MF_STRING | (mem_as_percent_ ? MF_CHECKED : MF_UNCHECKED), CmdValMemPct, L(i18n::S::MenuValPercent));
+        AppendMenuW(rv, MF_POPUP, reinterpret_cast<UINT_PTR>(rm), L(i18n::S::MenuValMem));
 
         HMENU rd = CreatePopupMenu();
-        AppendMenuW(rd, MF_STRING | (!disk_as_percent_ ? MF_CHECKED : MF_UNCHECKED), CmdValDiskValue, L"值 (MB/s)");
-        AppendMenuW(rd, MF_STRING | (disk_as_percent_ ? MF_CHECKED : MF_UNCHECKED), CmdValDiskPct, L"百分比 (%)");
-        AppendMenuW(rv, MF_POPUP, reinterpret_cast<UINT_PTR>(rd), L"磁盘");
+        AppendMenuW(rd, MF_STRING | (!disk_as_percent_ ? MF_CHECKED : MF_UNCHECKED), CmdValDiskValue, L(i18n::S::MenuValDiskUnit));
+        AppendMenuW(rd, MF_STRING | (disk_as_percent_ ? MF_CHECKED : MF_UNCHECKED), CmdValDiskPct, L(i18n::S::MenuValPercent));
+        AppendMenuW(rv, MF_POPUP, reinterpret_cast<UINT_PTR>(rd), L(i18n::S::MenuValDisk));
 
         HMENU rn = CreatePopupMenu();
-        AppendMenuW(rn, MF_STRING | (!net_as_percent_ ? MF_CHECKED : MF_UNCHECKED), CmdValNetValue, L"值 (Mbps)");
-        AppendMenuW(rn, MF_STRING | (net_as_percent_ ? MF_CHECKED : MF_UNCHECKED), CmdValNetPct, L"百分比 (%)");
-        AppendMenuW(rv, MF_POPUP, reinterpret_cast<UINT_PTR>(rn), L"网络");
+        AppendMenuW(rn, MF_STRING | (!net_as_percent_ ? MF_CHECKED : MF_UNCHECKED), CmdValNetValue, L(i18n::S::MenuValNetUnit));
+        AppendMenuW(rn, MF_STRING | (net_as_percent_ ? MF_CHECKED : MF_UNCHECKED), CmdValNetPct, L(i18n::S::MenuValPercent));
+        AppendMenuW(rv, MF_POPUP, reinterpret_cast<UINT_PTR>(rn), L(i18n::S::MenuValNet));
 
-        AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(rv), L"资源值");
+        AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(rv), L(i18n::S::MenuResourceValues));
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(menu, MF_STRING, CmdColResetProc, L"重置默认列宽、顺序与显示");
+        AppendMenuW(menu, MF_STRING, CmdColResetProc, L(i18n::S::MenuResetColumns));
     } else {
-        const wchar_t* names[kDetColCount] = {L"映像名称", L"PID", L"状态", L"用户名", L"CPU", L"专用工作集", L"提交大小", L"GDI/USER", L"优先级", L"描述 / 路径"};
+        const wchar_t* names[kDetColCount] = {
+            L(i18n::S::ColImageName), L(i18n::S::ColPid), L(i18n::S::ColStatus),
+            L(i18n::S::ColUserName), L(i18n::S::ColCpu), L(i18n::S::ColPrivateWs),
+            L(i18n::S::ColCommitSize), L"GDI/USER", L(i18n::S::ColPriority),
+            L(i18n::S::ColDescription)
+        };
         for (int i = 0; i < kDetColCount; ++i) {
             UINT fl = MF_STRING | (det_col_vis_[i] ? MF_CHECKED : MF_UNCHECKED);
             if (i == 0) fl |= MF_GRAYED;
             AppendMenuW(menu, fl, CmdColDetBase + static_cast<UINT>(i), names[i]);
         }
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(menu, MF_STRING, CmdColResetDet, L"重置默认列宽、顺序与显示");
+        AppendMenuW(menu, MF_STRING, CmdColResetDet, L(i18n::S::MenuResetColumns));
     }
 
     POINT pt{};
@@ -3024,19 +3052,19 @@ void AppWindow::show_perf_context_menu() {
     HMENU menu = CreatePopupMenu();
     if (!menu) return;
     AppendMenuW(menu, MF_STRING | (summary_mode_ == SummaryMode::Overview ? MF_CHECKED : MF_UNCHECKED),
-                CmdPerfSummaryOverview, L"概览摘要视图（全部硬件卡片）");
+                CmdPerfSummaryOverview, L(i18n::S::MenuPerfSummaryOverview));
     AppendMenuW(menu, MF_STRING | (summary_mode_ == SummaryMode::Graph ? MF_CHECKED : MF_UNCHECKED),
-                CmdPerfSummaryGraph, L"图形摘要视图（仅当前硬件图表）");
+                CmdPerfSummaryGraph, L(i18n::S::MenuPerfSummaryGraph));
     if (summary_mode_ != SummaryMode::None) {
-        AppendMenuW(menu, MF_STRING, CmdPerfExitSummary, L"退出摘要视图");
+        AppendMenuW(menu, MF_STRING, CmdPerfExitSummary, L(i18n::S::MenuPerfExitSummary));
     }
     if (perf_sel_.kind == PerfKind::Cpu) {
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(menu, MF_STRING | (cpu_logical_grid_ ? MF_CHECKED : MF_UNCHECKED),
-                    CmdPerfToggleCpuGrid, L"将图形更改为：逻辑处理器");
+                    CmdPerfToggleCpuGrid, L(i18n::S::MenuPerfToggleCpuGrid));
     }
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(menu, MF_STRING, CmdPerfCopySummary, L"复制硬件状态摘要");
+    AppendMenuW(menu, MF_STRING, CmdPerfCopySummary, L(i18n::S::MenuPerfCopySummary));
 
     POINT pt{};
     GetCursorPos(&pt);
@@ -3134,7 +3162,7 @@ void AppWindow::on_command(UINT cmd_id) {
                       hw_specs_.gpu.available ? hw_specs_.gpu.name.c_str() : "N/A", hw_specs_.gpu.util_overall,
                       hw_specs_.npu.available ? hw_specs_.npu.name.c_str() : "N/A", hw_specs_.npu.util_percent);
         copy_text_to_clipboard(hwnd_, buf);
-        show_toast("已复制硬件状态摘要到剪贴板");
+        show_toast(i18n::tr_utf8(lang_, i18n::S::ToastPerfCopied));
         return;
     }
 
@@ -3180,7 +3208,7 @@ void AppWindow::on_command(UINT cmd_id) {
 
     if (cmd_id >= CmdSvcStart && cmd_id <= CmdSvcGoToDetails) {
         if (selected_service_idx_ < 0 || static_cast<size_t>(selected_service_idx_) >= services_.size()) {
-            show_toast("请先选中一个服务", true);
+            show_toast(i18n::tr_utf8(lang_, i18n::S::ToastSelectService), true);
             return;
         }
         const auto& svc = services_[static_cast<size_t>(selected_service_idx_)];
@@ -3197,7 +3225,7 @@ void AppWindow::on_command(UINT cmd_id) {
     }
 
     if (selected_pid_ == 0 && cmd_id >= CmdEndTask && cmd_id <= CmdPrioIdle) {
-        show_toast("请先选中一个进程", true);
+        show_toast(i18n::tr_utf8(lang_, i18n::S::ToastSelectProcess), true);
         return;
     }
 
@@ -3232,7 +3260,11 @@ void AppWindow::on_command(UINT cmd_id) {
         case CmdProperties: res = core::show_file_properties(hwnd_, selected_pid_); break;
         case CmdCopyPid:
             copy_text_to_clipboard(hwnd_, std::to_string(selected_pid_));
-            show_toast("已复制 PID " + std::to_string(selected_pid_));
+            {
+                char tbuf[128];
+                ht::win::fmt_a(tbuf, sizeof(tbuf), i18n::tr_utf8(lang_, i18n::S::ToastCopiedPidFmt).c_str(), selected_pid_);
+                show_toast(tbuf);
+            }
             return;
         case CmdPrioRealtime: res = core::set_process_priority(selected_pid_, core::ProcessPriority::Realtime); meta_cache_.invalidate_pid(selected_pid_); break;
         case CmdPrioHigh: res = core::set_process_priority(selected_pid_, core::ProcessPriority::High); meta_cache_.invalidate_pid(selected_pid_); break;
@@ -3336,7 +3368,7 @@ void AppWindow::on_key_down(WPARAM vk) {
             const bool p = !paused_.load();
             paused_.store(p);
             update_smooth_graph_pacer();
-            show_toast(p ? "已暂停更新" : "已恢复实时更新");
+            show_toast(i18n::tr_utf8(lang_, p ? i18n::S::ToastPaused : i18n::S::ToastResumed));
             return;
         }
         if (chord == hotkeys_[static_cast<size_t>(HotkeyAction::ToggleRail)] && summary_mode_ == SummaryMode::None) {
@@ -4241,13 +4273,15 @@ void AppWindow::draw_processes_page(const theme::SemanticTheme& t, RectF area) {
     if (has_sel) {
         const RectF fb = make_rect(area.left, card.bottom + 6.0f, area.right, area.bottom);
         renderer_.draw_card(fb, t, 6.0f, true);
-        char info[380];
-        ht::win::fmt_a(info, sizeof(info), "PID %u  |  发布者: %s  |  描述: %s  |  优先级: %s  |  路径: %s",
+        char info[440];
+        const std::string det_fmt = i18n::tr_utf8(lang_, i18n::S::DetailBarFmt);
+        const std::string prot_path = i18n::tr_utf8(lang_, i18n::S::ProtectedSysProc);
+        ht::win::fmt_a(info, sizeof(info), det_fmt.c_str(),
                       selected_pid_,
                       selected_details_.company_name.empty() ? "—" : selected_details_.company_name.c_str(),
                       selected_details_.file_description.empty() ? "—" : selected_details_.file_description.c_str(),
                       core::priority_to_string(selected_details_.priority),
-                      selected_details_.full_path.empty() ? "受保护系统进程" : selected_details_.full_path.c_str());
+                      selected_details_.full_path.empty() ? prot_path.c_str() : selected_details_.full_path.c_str());
         renderer_.draw_text_utf8(info, make_rect(fb.left + 12.0f, fb.top, fb.right - 12.0f, fb.bottom),
                                  t.text_secondary, FontStyle::Small);
     }
@@ -4343,12 +4377,14 @@ void AppWindow::draw_perf_left_cards(const theme::SemanticTheme& t, RectF left_p
     // 2. Memory
     const double u_gb = static_cast<double>(snapshot_.sys.mem_used_bytes) / (1024.0 * 1024.0 * 1024.0);
     const double t_gb = std::max(0.1, static_cast<double>(snapshot_.sys.mem_total_bytes) / (1024.0 * 1024.0 * 1024.0));
+    const std::string mem_lbl = i18n::tr_utf8(lang_, i18n::S::PerfMemory);
+    const std::string phys_mem_lbl = i18n::tr_utf8(lang_, i18n::S::PerfPhysicalMem);
     if (hw_specs_.ram_hw.speed_mts > 0) {
         ht::win::fmt_a(m2, sizeof(m2), "%s · %u MT/s",
-                      hw_specs_.ram_hw.mem_type.empty() ? "内存" : hw_specs_.ram_hw.mem_type.c_str(),
+                      hw_specs_.ram_hw.mem_type.empty() ? mem_lbl.c_str() : hw_specs_.ram_hw.mem_type.c_str(),
                       hw_specs_.ram_hw.speed_mts);
     } else {
-        ht::win::fmt_a(m2, sizeof(m2), "%s", hw_specs_.ram_hw.mem_type.empty() ? "物理内存" : hw_specs_.ram_hw.mem_type.c_str());
+        ht::win::fmt_a(m2, sizeof(m2), "%s", hw_specs_.ram_hw.mem_type.empty() ? phys_mem_lbl.c_str() : hw_specs_.ram_hw.mem_type.c_str());
     }
     ht::win::fmt_a(m3, sizeof(m3), "%.1f/%.1f GB (%.0f%%)", u_gb, t_gb, snapshot_.sys.mem_load_percent);
     draw_res_card({PerfKind::Memory, 0}, L(i18n::S::PerfMemory), m2, m3, snapshot_.mem_history, 100.0f, t.mem_color);
@@ -4399,8 +4435,12 @@ void AppWindow::draw_perf_left_cards(const theme::SemanticTheme& t, RectF left_p
         char rx[24], tx[24];
         format_mbps(rxb, rx, sizeof(rx));
         format_mbps(txb, tx, sizeof(tx));
-        const char* net_line2 = (!n.ssid.empty()) ? n.ssid.c_str() : (n.name.empty() ? "—" : n.name.c_str());
-        ht::win::fmt_a(m3, sizeof(m3), "收 %s  发 %s", rx, tx);
+        const std::string no_nic = i18n::tr_utf8(lang_, i18n::S::PerfNoActiveNic);
+        const char* net_line2 = (!n.ssid.empty()) ? n.ssid.c_str()
+                                                  : (!n.name.empty() ? n.name.c_str() : (n.luid_value == 0 ? no_nic.c_str() : "—"));
+        const std::string rs = i18n::tr_utf8(lang_, i18n::S::PerfNetRecvShort);
+        const std::string ss = i18n::tr_utf8(lang_, i18n::S::PerfNetSendShort);
+        ht::win::fmt_a(m3, sizeof(m3), "%s %s  %s %s", rs.c_str(), rx, ss.c_str(), tx);
         draw_res_card({PerfKind::Network, static_cast<int>(ni)}, tbuf, net_line2, m3, rx_h, n_scale.ceiling, t.net_color);
     }
 
@@ -4409,7 +4449,8 @@ void AppWindow::draw_perf_left_cards(const theme::SemanticTheme& t, RectF left_p
         const auto& g = hw_specs_.gpus[gi];
         ht::win::fmt_w(tbuf, 96, L"GPU %u", g.gpu_index);
         const double vram_gb = static_cast<double>(g.dedicated_used_bytes + g.shared_used_bytes) / (1024.0 * 1024.0 * 1024.0);
-        ht::win::fmt_a(m3, sizeof(m3), "%.0f%%  (显存 %.1f GB)", g.util_overall, vram_gb);
+        const std::string vram_s = i18n::tr_utf8(lang_, i18n::S::PerfVramShort);
+        ht::win::fmt_a(m3, sizeof(m3), "%.0f%%  (%s %.1f GB)", g.util_overall, vram_s.c_str(), vram_gb);
         draw_res_card({PerfKind::Gpu, static_cast<int>(gi)}, tbuf, g.name.c_str(), m3, g.util_history, 100.0f, t.gpu_color);
     }
 
@@ -4494,7 +4535,7 @@ void AppWindow::draw_perf_cpu(const theme::SemanticTheme& t, RectF pane, bool co
     const float tick_sec = std::max(0.25f, static_cast<float>(refresh_ms_.load(std::memory_order_relaxed)) / 1000.0f);
     if (!cpu_logical_grid_) {
         Renderer::ChartHoverSpec hv{hover_x_, hover_y_, tick_sec, Renderer::ChartValueUnit::Percent, 1.0f, L(i18n::S::PerfUtilization), L(i18n::S::PerfKernelTime)};
-        renderer_.draw_text(L"% 利用率 (实线: 总计 · 虚线: 内核时间)",
+        renderer_.draw_text(L(i18n::S::PerfCpuChartTitle),
                             make_rect(chart_r.left, chart_r.top, chart_r.right - 46.0f, chart_r.top + 16.0f), t.text_muted, FontStyle::Small);
         renderer_.draw_area_chart(chart_r, disp_hist, &disp_khist, 100.0f,
                                   t.cpu_color, t.cpu_kernel_color, t, true, L"100%", true, &hv);
@@ -4570,10 +4611,11 @@ void AppWindow::draw_perf_cpu(const theme::SemanticTheme& t, RectF pane, bool co
     }
     ht::win::fmt_a(b, sizeof(b), "%u", sock ? sock->physical_cores : hw_specs_.cpu.physical_cores); draw_spec(L(i18n::S::PerfCores), b);
     ht::win::fmt_a(b, sizeof(b), "%u", sock ? sock->logical_cores : hw_specs_.cpu.logical_cores); draw_spec(L(i18n::S::PerfLogicalProcs), b);
-    draw_spec(L(i18n::S::PerfVirtualization), hw_specs_.cpu.virtualization_enabled ? "Enabled" : "Disabled");
-    format_cache_kb(hw_specs_.cpu.l1_cache_bytes, b, sizeof(b)); draw_spec(L"L1 缓存:", b);
-    format_cache_kb(hw_specs_.cpu.l2_cache_bytes, b, sizeof(b)); draw_spec(L"L2 缓存:", b);
-    format_cache_kb(hw_specs_.cpu.l3_cache_bytes, b, sizeof(b)); draw_spec(L"L3 缓存:", b);
+    draw_spec(L(i18n::S::PerfVirtualization),
+              i18n::tr_utf8(lang_, hw_specs_.cpu.virtualization_enabled ? i18n::S::StateEnabled : i18n::S::StateDisabled).c_str());
+    format_cache_kb(hw_specs_.cpu.l1_cache_bytes, b, sizeof(b)); draw_spec(L(i18n::S::PerfL1Cache), b);
+    format_cache_kb(hw_specs_.cpu.l2_cache_bytes, b, sizeof(b)); draw_spec(L(i18n::S::PerfL2Cache), b);
+    format_cache_kb(hw_specs_.cpu.l3_cache_bytes, b, sizeof(b)); draw_spec(L(i18n::S::PerfL3Cache), b);
 }
 
 void AppWindow::draw_perf_memory(const theme::SemanticTheme& t, RectF pane, bool compact_graph_only) {
@@ -4586,9 +4628,10 @@ void AppWindow::draw_perf_memory(const theme::SemanticTheme& t, RectF pane, bool
                       static_cast<double>(snapshot_.sys.mem_total_bytes) / (1024.0 * 1024.0 * 1024.0),
                       snapshot_.sys.mem_load_percent);
     } else {
+        const std::string phys_mem_lbl = i18n::tr_utf8(lang_, i18n::S::PerfPhysicalMem);
         ht::win::fmt_a(hdr_r, sizeof(hdr_r), "%.1f GB %s",
                       static_cast<double>(hw_specs_.installed_ram_bytes) / (1024.0 * 1024.0 * 1024.0),
-                      hw_specs_.ram_hw.mem_type.empty() ? "物理内存" : hw_specs_.ram_hw.mem_type.c_str());
+                      hw_specs_.ram_hw.mem_type.empty() ? phys_mem_lbl.c_str() : hw_specs_.ram_hw.mem_type.c_str());
     }
     renderer_.draw_text_utf8(hdr_r, make_rect(pane.left + 84.0f, pane.top + 2.0f, pane.right, pane.top + 26.0f),
                              compact_graph_only ? t.mem_color : t.text_secondary, FontStyle::Heading, TextAlign::Right);
@@ -4602,12 +4645,12 @@ void AppWindow::draw_perf_memory(const theme::SemanticTheme& t, RectF pane, bool
     Renderer::ChartHoverSpec mem_hv{hover_x_, hover_y_, tick_sec, Renderer::ChartValueUnit::MemoryGb, tot_gb, L(i18n::S::PerfMemInUse), nullptr};
     wchar_t max_ram_lbl[32];
     ht::win::fmt_w(max_ram_lbl, 32, L"%.1f GB", static_cast<double>(tot_gb));
-    renderer_.draw_text(L"内存使用量", make_rect(chart_r.left, chart_r.top, chart_r.left + 160.0f, chart_r.top + 16.0f), t.text_muted, FontStyle::Small);
+    renderer_.draw_text(L(i18n::S::PerfMemUsageTitle), make_rect(chart_r.left, chart_r.top, chart_r.left + 160.0f, chart_r.top + 16.0f), t.text_muted, FontStyle::Small);
     renderer_.draw_area_chart(chart_r, snapshot_.mem_history, nullptr, 100.0f, t.mem_color, t.mem_color, t, true, max_ram_lbl, true, &mem_hv);
 
     if (compact_graph_only) return;
 
-    renderer_.draw_text(L"内存组合 (使用中 · 系统缓存 · 可用)",
+    renderer_.draw_text(L(i18n::S::PerfMemCompTitle),
                         make_rect(pane.left, comp_top, pane.right, comp_top + 16.0f), t.text_muted, FontStyle::Small);
     const RectF bar = make_rect(pane.left, comp_top + 18.0f, pane.right, comp_top + 36.0f);
     const float bw = bar.width();
@@ -4668,7 +4711,12 @@ void AppWindow::draw_perf_memory(const theme::SemanticTheme& t, RectF pane, bool
         ht::win::fmt_a(b1, sizeof(b1), "%u / %u", hw_specs_.ram_hw.slots_used, hw_specs_.ram_hw.slots_total);
         spec(L(i18n::S::PerfMemSlots), b1);
     }
-    if (!hw_specs_.ram_hw.form_factor.empty()) spec(L(i18n::S::PerfMemFormFactor), hw_specs_.ram_hw.form_factor.c_str());
+    if (!hw_specs_.ram_hw.form_factor.empty()) {
+        std::string ff = hw_specs_.ram_hw.form_factor;
+        if (ff == "On-board") ff = i18n::tr_utf8(lang_, i18n::S::PerfRamOnBoard);
+        else if (ff == "Module") ff = i18n::tr_utf8(lang_, i18n::S::PerfRamModule);
+        spec(L(i18n::S::PerfMemFormFactor), ff.c_str());
+    }
     core::ProcessModel::format_bytes(hw_specs_.hardware_reserved_bytes, b1, sizeof(b1)); spec(L(i18n::S::PerfMemHwReserved), b1);
     core::ProcessModel::format_bytes(hw_specs_.installed_ram_bytes, b1, sizeof(b1)); spec(L(i18n::S::PerfMemInstalled), b1);
     ht::win::fmt_a(b1, sizeof(b1), "%u KB", hw_specs_.page_size_bytes / 1024u); spec(L(i18n::S::PerfMemPageSize), b1);
@@ -4701,15 +4749,19 @@ void AppWindow::draw_perf_disk(const theme::SemanticTheme& t, RectF pane, bool c
     ht::win::fmt_a(actb, sizeof(actb), "%.0f%%", d.active_percent);
     ht::win::fmt_a(respb, sizeof(respb), "%.1f ms", d.avg_response_ms);
 
+    const std::string disk_media = d.media_type.empty() ? i18n::tr_utf8(lang_, i18n::S::PerfDiskLocal) : d.media_type;
     if (compact_graph_only) {
         char sub[80];
         ht::win::fmt_a(sub, sizeof(sub), "%.0f%%  ·  %s / %s", d.active_percent, rb, wb);
         renderer_.draw_text_utf8(sub, make_rect(pane.left + title_w_px, pane.top + 2.0f, pane.right, pane.top + 26.0f),
                                  t.disk_color, FontStyle::Mono, TextAlign::Right);
     } else {
-        const std::string right_hdr = d.model.empty()
-                                          ? (d.media_type + " · " + std::to_string(dvols.size()) + " 个卷")
-                                          : d.model;
+        std::string right_hdr = d.model;
+        if (right_hdr.empty()) {
+            char vbuf[64];
+            ht::win::fmt_a(vbuf, sizeof(vbuf), i18n::tr_utf8(lang_, i18n::S::PerfVolumeCountFmt).c_str(), static_cast<unsigned>(dvols.size()));
+            right_hdr = disk_media + " · " + (dvols.empty() ? i18n::tr_utf8(lang_, i18n::S::PerfDiskFixed) : std::string(vbuf));
+        }
         renderer_.draw_text_utf8(right_hdr, make_rect(pane.left + title_w_px + 4.0f, pane.top + 4.0f, pane.right, pane.top + 26.0f),
                                  t.text_secondary, FontStyle::Heading, TextAlign::Right);
     }
@@ -4756,9 +4808,9 @@ void AppWindow::draw_perf_disk(const theme::SemanticTheme& t, RectF pane, bool c
     if (d.capacity_bytes > 0) {
         char capb[24];
         core::ProcessModel::format_bytes(d.capacity_bytes, capb, sizeof(capb));
-        ht::win::fmt_a(hdr_vol, sizeof(hdr_vol), "%s  ·  %s", d.media_type.c_str(), capb);
+        ht::win::fmt_a(hdr_vol, sizeof(hdr_vol), "%s  ·  %s", disk_media.c_str(), capb);
     } else {
-        ht::win::fmt_a(hdr_vol, sizeof(hdr_vol), "%s  ·  Volumes", d.media_type.c_str());
+        ht::win::fmt_a(hdr_vol, sizeof(hdr_vol), "%s  ·  %s", disk_media.c_str(), i18n::tr_utf8(lang_, i18n::S::PerfVolumesLabel).c_str());
     }
     renderer_.draw_text_utf8(hdr_vol, make_rect(split_x + 6.0f, bot_y, pane.right, bot_y + 19.0f), t.text_secondary, FontStyle::BodyMedium);
     float vy = bot_y + 24.0f;
@@ -4804,13 +4856,16 @@ void AppWindow::draw_perf_network(const theme::SemanticTheme& t, RectF pane, boo
     format_mbps(rxb, rx, sizeof(rx));
     format_mbps(txb, tx, sizeof(tx));
 
+    const std::string nic_disp_name = (!n.name.empty()) ? n.name : (n.luid_value == 0 ? i18n::tr_utf8(lang_, i18n::S::PerfNoActiveNic) : std::string("—"));
     if (compact_graph_only) {
         char sub[64];
-        ht::win::fmt_a(sub, sizeof(sub), "收 %s · 发 %s", rx, tx);
+        const std::string rs = i18n::tr_utf8(lang_, i18n::S::PerfNetRecvShort);
+        const std::string ss = i18n::tr_utf8(lang_, i18n::S::PerfNetSendShort);
+        ht::win::fmt_a(sub, sizeof(sub), "%s %s · %s %s", rs.c_str(), rx, ss.c_str(), tx);
         renderer_.draw_text_utf8(sub, make_rect(pane.left + 110.0f, pane.top + 2.0f, pane.right, pane.top + 26.0f),
                                  t.net_color, FontStyle::Mono, TextAlign::Right);
     } else {
-        renderer_.draw_text_utf8(n.name, make_rect(pane.left + 125.0f, pane.top + 4.0f, pane.right, pane.top + 26.0f),
+        renderer_.draw_text_utf8(nic_disp_name, make_rect(pane.left + 125.0f, pane.top + 4.0f, pane.right, pane.top + 26.0f),
                                  t.text_secondary, FontStyle::Heading, TextAlign::Right);
     }
 
@@ -4820,7 +4875,7 @@ void AppWindow::draw_perf_network(const theme::SemanticTheme& t, RectF pane, boo
     const float tick_sec = std::max(0.25f, static_cast<float>(refresh_ms_.load(std::memory_order_relaxed)) / 1000.0f);
     const auto scale = auto_scale_net_bps(rx_h, tx_h);
     Renderer::ChartHoverSpec net_hv{hover_x_, hover_y_, tick_sec, Renderer::ChartValueUnit::NetBitsPerSec, 1.0f, L(i18n::S::PerfNetRecv), L(i18n::S::PerfNetSend)};
-    renderer_.draw_text(L"吞吐量 (实线: 接收 · 虚线: 发送)",
+    renderer_.draw_text(L(i18n::S::PerfNetChartTitle),
                         make_rect(chart_r.left, chart_r.top, chart_r.right - 74.0f, chart_r.top + 16.0f), t.text_muted, FontStyle::Small);
     renderer_.draw_area_chart(chart_r, rx_h, &tx_h,
                               scale.ceiling, t.net_color, t.accent, t, true, scale.label, true, &net_hv);
@@ -4850,21 +4905,21 @@ void AppWindow::draw_perf_network(const theme::SemanticTheme& t, RectF pane, boo
         sy += spec_step;
     };
     if (!n.ssid.empty()) spec(L"SSID:", n.ssid.c_str());
-    spec(L"适配器名称:", n.name.c_str());
-    spec(L"连接类型:", n.type_label.c_str());
+    spec(L(i18n::S::PerfNetAdapterName), nic_disp_name.c_str());
+    spec(L(i18n::S::PerfNetConnType), n.type_label.c_str());
     char spd[32];
     if (n.link_speed_bps >= 1'000'000'000ULL) ht::win::fmt_a(spd, sizeof(spd), "%.1f Gbps", static_cast<double>(n.link_speed_bps) / 1e9);
     else if (n.link_speed_bps > 0) ht::win::fmt_a(spd, sizeof(spd), "%.0f Mbps", static_cast<double>(n.link_speed_bps) / 1e6);
     else ht::win::fmt_a(spd, sizeof(spd), "—");
-    spec(L"链路速度:", spd);
-    spec(L"IPv4 地址:", n.ipv4.c_str());
-    if (!n.ipv6.empty()) spec(L"IPv6 地址:", n.ipv6.c_str());
-    spec(L"累计接收 / 发送:", (std::string(trx) + " / " + ttx).c_str());
+    spec(L(i18n::S::PerfNetLinkSpeed), spd);
+    spec(L(i18n::S::PerfNetIpv4), n.ipv4.c_str());
+    if (!n.ipv6.empty()) spec(L(i18n::S::PerfNetIpv6), n.ipv6.c_str());
+    spec(L(i18n::S::PerfNetTotalRxTx), (std::string(trx) + " / " + ttx).c_str());
 }
 
 void AppWindow::draw_perf_gpu(const theme::SemanticTheme& t, RectF pane, bool compact_graph_only, int gpu_idx) {
     if (hw_specs_.gpus.empty() && !hw_specs_.gpu.available) {
-        renderer_.draw_text(L"未检测到硬件 GPU", pane, t.text_muted, FontStyle::Heading, TextAlign::Center);
+        renderer_.draw_text(L(i18n::S::PerfNoGpu), pane, t.text_muted, FontStyle::Heading, TextAlign::Center);
         return;
     }
     const size_t gi = hw_specs_.gpus.empty() ? 0 : std::clamp<size_t>(static_cast<size_t>(std::max(0, gpu_idx)), 0, hw_specs_.gpus.size() - 1);
@@ -4877,7 +4932,8 @@ void AppWindow::draw_perf_gpu(const theme::SemanticTheme& t, RectF pane, bool co
                         t.text_primary, compact_graph_only ? FontStyle::Heading : FontStyle::Title);
     if (compact_graph_only) {
         char sub[48];
-        ht::win::fmt_a(sub, sizeof(sub), "%.0f%%  (显存 %.1f GB)", g.util_overall,
+        const std::string vram_s = i18n::tr_utf8(lang_, i18n::S::PerfVramShort);
+        ht::win::fmt_a(sub, sizeof(sub), "%.0f%%  (%s %.1f GB)", g.util_overall, vram_s.c_str(),
                       static_cast<double>(g.dedicated_used_bytes + g.shared_used_bytes) / (1024.0 * 1024.0 * 1024.0));
         renderer_.draw_text_utf8(sub, make_rect(pane.left + 84.0f, pane.top + 2.0f, pane.right, pane.top + 26.0f),
                                  t.gpu_color, FontStyle::Mono, TextAlign::Right);
@@ -4948,7 +5004,7 @@ void AppWindow::draw_perf_gpu(const theme::SemanticTheme& t, RectF pane, bool co
     const float gmem_gb = static_cast<float>(static_cast<double>(mem_ceil) / (1024.0 * 1024.0 * 1024.0));
     const float g_tick_sec = std::max(0.25f, static_cast<float>(refresh_ms_.load(std::memory_order_relaxed)) / 1000.0f);
     Renderer::ChartHoverSpec gmem_hv{hover_x_, hover_y_, g_tick_sec, Renderer::ChartValueUnit::MemoryGb, gmem_gb, L"VRAM", nullptr};
-    renderer_.draw_text(use_dedicated ? L"专用 GPU 内存使用情况" : L"共享 GPU 内存使用情况",
+    renderer_.draw_text(L(use_dedicated ? i18n::S::PerfGpuDedMemChart : i18n::S::PerfGpuShrMemChart),
                         make_rect(pane.left, mem_top, pane.left + 260.0f, mem_top + 16.0f), t.text_secondary, FontStyle::SmallBold);
     renderer_.draw_area_chart(make_rect(pane.left, mem_top, pane.right, mem_bot),
                               g.mem_history, nullptr, 100.0f, t.gpu_color, t.gpu_color, t, true, mem_ceil_w, true, &gmem_hv);
@@ -4987,13 +5043,14 @@ void AppWindow::draw_perf_gpu(const theme::SemanticTheme& t, RectF pane, bool co
     spec(L(i18n::S::PerfGpuDriverVer), g.driver_version.empty() ? "—" : g.driver_version.c_str());
     spec(L(i18n::S::PerfGpuDriverDate), g.driver_date.empty() ? "—" : g.driver_date.c_str());
     spec(L(i18n::S::PerfGpuDxVer), g.directx_version.c_str());
-    spec(L(i18n::S::PerfGpuLocation), g.pcie_location.c_str());
-    spec(L(i18n::S::PerfGpuArch), use_dedicated ? "Dedicated VRAM" : "Unified Shared (UMA)");
+    const std::string pci_loc = g.pcie_location.empty() ? i18n::tr_utf8(lang_, i18n::S::PerfGpuPciBus0) : g.pcie_location;
+    spec(L(i18n::S::PerfGpuLocation), pci_loc.c_str());
+    spec(L(i18n::S::PerfGpuArch), i18n::tr_utf8(lang_, use_dedicated ? i18n::S::PerfGpuArchDedicated : i18n::S::PerfGpuArchUma).c_str());
 }
 
 void AppWindow::draw_perf_npu(const theme::SemanticTheme& t, RectF pane, bool compact_graph_only) {
     if (!hw_specs_.npu.available) {
-        renderer_.draw_text(L"未检测到硬件 NPU", pane, t.text_muted, FontStyle::Heading, TextAlign::Center);
+        renderer_.draw_text(L(i18n::S::PerfNoNpu), pane, t.text_muted, FontStyle::Heading, TextAlign::Center);
         return;
     }
     const auto& n = hw_specs_.npu;
@@ -5009,7 +5066,7 @@ void AppWindow::draw_perf_npu(const theme::SemanticTheme& t, RectF pane, bool co
 
     const float n_tick_sec = std::max(0.25f, static_cast<float>(refresh_ms_.load(std::memory_order_relaxed)) / 1000.0f);
     Renderer::ChartHoverSpec nu_hv{hover_x_, hover_y_, n_tick_sec, Renderer::ChartValueUnit::Percent, 1.0f, L"NPU", nullptr};
-    renderer_.draw_text(L"Compute / AI 推理利用率", make_rect(pane.left, charts_top, pane.left + 220.0f, charts_top + 16.0f), t.text_muted, FontStyle::Small);
+    renderer_.draw_text(L(i18n::S::PerfNpuUtilChart), make_rect(pane.left, charts_top, pane.left + 260.0f, charts_top + 16.0f), t.text_muted, FontStyle::Small);
     renderer_.draw_area_chart(make_rect(pane.left, charts_top, pane.right, charts_top + u_h),
                               n.util_history, nullptr, 100.0f, t.npu_color, t.npu_color, t, true, L"100%", true, &nu_hv);
 
@@ -5023,7 +5080,7 @@ void AppWindow::draw_perf_npu(const theme::SemanticTheme& t, RectF pane, bool co
 
     const float nmem_gb = static_cast<float>(static_cast<double>(n.shared_total_bytes) / (1024.0 * 1024.0 * 1024.0));
     Renderer::ChartHoverSpec nm_hv{hover_x_, hover_y_, n_tick_sec, Renderer::ChartValueUnit::MemoryGb, nmem_gb, L"NPU Mem", nullptr};
-    renderer_.draw_text(L"共享 NPU 内存使用情况", make_rect(pane.left, mem_top, pane.left + 220.0f, mem_top + 16.0f), t.text_muted, FontStyle::Small);
+    renderer_.draw_text(L(i18n::S::PerfNpuMemChart), make_rect(pane.left, mem_top, pane.left + 260.0f, mem_top + 16.0f), t.text_muted, FontStyle::Small);
     renderer_.draw_area_chart(make_rect(pane.left, mem_top, pane.right, bot_y - 10.0f),
                               n.mem_history, nullptr, 100.0f, t.npu_color, t.npu_color, t, true, mem_ceil_w, true, &nm_hv);
 
@@ -5226,7 +5283,7 @@ void AppWindow::draw_startup_page(const theme::SemanticTheme& t, RectF area) {
 
         renderer_.draw_text_utf8(disp_name, make_rect(cx[0] + 32.0f, ry, cx[1] - 6.0f, ry + kRowHeight), t.text_primary, FontStyle::BodyMedium);
         renderer_.draw_text_utf8(e.publisher_or_dir, make_rect(cx[1] + 10.0f, ry, cx[2] - 6.0f, ry + kRowHeight), t.text_secondary, FontStyle::MonoSmall);
-        renderer_.draw_text_utf8(e.scope, make_rect(cx[2] + 10.0f, ry, cx[3] - 6.0f, ry + kRowHeight), t.text_muted, FontStyle::Small);
+        renderer_.draw_text(L(e.is_hkcu ? i18n::S::ScopeCurrentUser : i18n::S::ScopeAllUsers), make_rect(cx[2] + 10.0f, ry, cx[3] - 6.0f, ry + kRowHeight), t.text_muted, FontStyle::Small);
         renderer_.draw_pill(make_rect(cx[3] + 10.0f, ry + 6.0f, cx[4] - 10.0f, ry + kRowHeight - 6.0f),
                             e.enabled ? L(i18n::S::StateEnabled) : L(i18n::S::StateDisabled),
                             theme::with_alpha(e.enabled ? t.ok : t.text_muted, 0.18f),
@@ -5590,7 +5647,11 @@ void AppWindow::draw_details_page(const theme::SemanticTheme& t, RectF area) {
                                      p.status == core::ProcessStatus::Efficiency ? t.ok : (p.status == core::ProcessStatus::Suspended ? t.suspended : t.text_secondary), FontStyle::Small);
         }
         if (det_col_vis_[3]) {
-            renderer_.draw_text_utf8(meta.user_name.empty() ? "—" : meta.user_name, make_rect(col_left[3] + 4, ry, col_right[3] - 2, ry + kRowHeight), t.text_secondary, FontStyle::Small);
+            if (meta.user_protected) {
+                renderer_.draw_text(L(i18n::S::UserProtected), make_rect(col_left[3] + 4, ry, col_right[3] - 2, ry + kRowHeight), t.text_secondary, FontStyle::Small);
+            } else {
+                renderer_.draw_text_utf8(meta.user_name.empty() ? "—" : meta.user_name, make_rect(col_left[3] + 4, ry, col_right[3] - 2, ry + kRowHeight), t.text_secondary, FontStyle::Small);
+            }
         }
         if (det_col_vis_[4]) {
             ht::win::fmt_a(cell, sizeof(cell), "%.1f%%", p.cpu_percent);
@@ -5711,7 +5772,7 @@ void AppWindow::draw_services_page(const theme::SemanticTheme& t, RectF area) {
         renderer_.draw_pill(make_rect(cx[3] + 10.0f, ry + 6.0f, cx[4] - 10.0f, ry + kRowHeight - 6.0f),
                             run ? L(i18n::S::StateRunning) : L(i18n::S::StateStopped),
                             theme::with_alpha(run ? t.ok : t.text_muted, 0.16f), run ? t.ok : t.text_muted, FontStyle::SmallBold);
-        renderer_.draw_text_utf8(s.group_hint, make_rect(cx[4] + 10.0f, ry, cx[5] - 8.0f, ry + kRowHeight), t.text_muted, FontStyle::Small);
+        renderer_.draw_text(L(s.is_shared_process ? i18n::S::SvcTypeShared : i18n::S::SvcTypeOwn), make_rect(cx[4] + 10.0f, ry, cx[5] - 8.0f, ry + kRowHeight), t.text_muted, FontStyle::Small);
     }
     renderer_.pop_clip();
 

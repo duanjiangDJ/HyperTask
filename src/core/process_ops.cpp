@@ -1,5 +1,6 @@
 #include "process_ops.hpp"
 #include "win_compat.hpp"
+#include "../theme/i18n.hpp"
 
 #include <windows.h>
 #include <shellapi.h>
@@ -39,14 +40,18 @@ std::wstring utf8_to_wide(const char* src) {
     return out;
 }
 
-std::string format_win32_error(const char* prefix, DWORD err) {
-    char buf[192];
+std::string format_win32_error(ht::i18n::S prefix_id, DWORD err) {
+    const std::string prefix = ht::i18n::tr_active_utf8(prefix_id);
+    char buf[256];
     if (err == ERROR_ACCESS_DENIED) {
-        ht::win::fmt_a(buf, sizeof(buf), "%s：拒绝访问（请以管理员身份运行）。", prefix);
+        const std::string fmt = ht::i18n::tr_active_utf8(ht::i18n::S::ErrAccessDeniedFmt);
+        ht::win::fmt_a(buf, sizeof(buf), fmt.c_str(), prefix.c_str());
     } else if (err == ERROR_INVALID_PARAMETER) {
-        ht::win::fmt_a(buf, sizeof(buf), "%s：目标进程已退出。", prefix);
+        const std::string fmt = ht::i18n::tr_active_utf8(ht::i18n::S::ErrProcessExitedFmt);
+        ht::win::fmt_a(buf, sizeof(buf), fmt.c_str(), prefix.c_str());
     } else {
-        ht::win::fmt_a(buf, sizeof(buf), "%s（错误码 %lu）。", prefix, static_cast<unsigned long>(err));
+        const std::string fmt = ht::i18n::tr_active_utf8(ht::i18n::S::ErrCodeFmt);
+        ht::win::fmt_a(buf, sizeof(buf), fmt.c_str(), prefix.c_str(), static_cast<unsigned long>(err));
     }
     return buf;
 }
@@ -190,11 +195,11 @@ LRESULT CALLBACK affinity_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             auto set_font = [&](HWND c) { SendMessageW(c, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE); };
 
             HWND lbl = CreateWindowExW(0, L"STATIC",
-                                       L"选择允许该进程在哪些逻辑处理器上运行：",
+                                       ht::i18n::tr_active(ht::i18n::S::DlgAffinityPrompt),
                                        WS_CHILD | WS_VISIBLE, 16, 12, 340, 20, hwnd, nullptr, nullptr, nullptr);
             set_font(lbl);
 
-            st->chk_all = CreateWindowExW(0, L"BUTTON", L"<所有处理器>",
+            st->chk_all = CreateWindowExW(0, L"BUTTON", ht::i18n::tr_active(ht::i18n::S::DlgAffinityAll),
                                           WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,
                                           16, 38, 160, 22, hwnd, reinterpret_cast<HMENU>(1000), nullptr, nullptr);
             set_font(st->chk_all);
@@ -222,10 +227,10 @@ LRESULT CALLBACK affinity_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
             const uint32_t rows = (shown + cols - 1) / cols;
             const int btn_y = 78 + static_cast<int>(rows) * 26;
-            HWND ok = CreateWindowExW(0, L"BUTTON", L"确定",
+            HWND ok = CreateWindowExW(0, L"BUTTON", ht::i18n::tr_active(ht::i18n::S::DlgOk),
                                       WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON,
                                       190, btn_y, 80, 28, hwnd, reinterpret_cast<HMENU>(IDOK), nullptr, nullptr);
-            HWND cancel = CreateWindowExW(0, L"BUTTON", L"取消",
+            HWND cancel = CreateWindowExW(0, L"BUTTON", ht::i18n::tr_active(ht::i18n::S::DlgCancel),
                                           WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
                                           278, btn_y, 80, 28, hwnd, reinterpret_cast<HMENU>(IDCANCEL), nullptr, nullptr);
             set_font(ok);
@@ -263,7 +268,8 @@ LRESULT CALLBACK affinity_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     }
                 }
                 if (mask == 0) {
-                    MessageBoxW(hwnd, L"进程必须至少关联一个逻辑处理器。", L"处理器相关性", MB_ICONWARNING);
+                    MessageBoxW(hwnd, ht::i18n::tr_active(ht::i18n::S::DlgAffinityNeedOne),
+                                ht::i18n::tr_active(ht::i18n::S::MenuSetAffinity), MB_ICONWARNING);
                     return 0;
                 }
                 st->proc_mask = mask;
@@ -289,50 +295,54 @@ LRESULT CALLBACK affinity_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 } // namespace
 
 const char* priority_to_string(ProcessPriority p) noexcept {
+    const ht::i18n::Lang lang = ht::i18n::active_lang();
     switch (p) {
-        case ProcessPriority::Idle: return "低";
-        case ProcessPriority::BelowNormal: return "低于正常";
-        case ProcessPriority::Normal: return "正常";
-        case ProcessPriority::AboveNormal: return "高于正常";
-        case ProcessPriority::High: return "高";
-        case ProcessPriority::Realtime: return "实时";
+        case ProcessPriority::Idle: return ht::i18n::priority_utf8(lang, 0);
+        case ProcessPriority::BelowNormal: return ht::i18n::priority_utf8(lang, 1);
+        case ProcessPriority::Normal: return ht::i18n::priority_utf8(lang, 2);
+        case ProcessPriority::AboveNormal: return ht::i18n::priority_utf8(lang, 3);
+        case ProcessPriority::High: return ht::i18n::priority_utf8(lang, 4);
+        case ProcessPriority::Realtime: return ht::i18n::priority_utf8(lang, 5);
         default: return "—";
     }
 }
 
 const char* status_to_string(ProcessStatus s) noexcept {
+    const ht::i18n::Lang lang = ht::i18n::active_lang();
     switch (s) {
-        case ProcessStatus::Running: return "正在运行";
-        case ProcessStatus::Suspended: return "已挂起";
-        case ProcessStatus::HighUsage: return "高占用";
-        case ProcessStatus::System: return "系统";
-        case ProcessStatus::Efficiency: return "效率模式";
-        default: return "正在运行";
+        case ProcessStatus::Running: return ht::i18n::proc_status_utf8(lang, 0);
+        case ProcessStatus::Suspended: return ht::i18n::proc_status_utf8(lang, 1);
+        case ProcessStatus::HighUsage: return ht::i18n::proc_status_utf8(lang, 2);
+        case ProcessStatus::System: return ht::i18n::proc_status_utf8(lang, 3);
+        case ProcessStatus::Efficiency: return ht::i18n::proc_status_utf8(lang, 4);
+        default: return ht::i18n::proc_status_utf8(lang, 0);
     }
 }
 
 ProcessActionResult terminate_process(uint32_t pid) {
     if (pid == 0 || pid == 4) {
-        return {false, ERROR_ACCESS_DENIED, "受保护的 Windows 内核进程无法结束。"};
+        return {false, ERROR_ACCESS_DENIED, ht::i18n::tr_active_utf8(ht::i18n::S::MsgProtectKernelTerm)};
     }
     if (pid == GetCurrentProcessId()) {
-        return {false, ERROR_ACCESS_DENIED, "已阻止结束 HyperTask 自身进程。"};
+        return {false, ERROR_ACCESS_DENIED, ht::i18n::tr_active_utf8(ht::i18n::S::MsgProtectSelfTerm)};
     }
     HANDLE h = OpenProcess(PROCESS_TERMINATE, FALSE, pid);
     if (!h) {
         const DWORD err = GetLastError();
-        return {false, err, format_win32_error("无法打开进程", err)};
+        return {false, err, format_win32_error(ht::i18n::S::MsgOpenProcFail, err)};
     }
     const BOOL ok = TerminateProcess(h, 1);
     const DWORD err = ok ? 0 : GetLastError();
     CloseHandle(h);
-    if (!ok) return {false, err, format_win32_error("结束进程失败", err)};
-    return {true, 0, "已结束进程 PID " + std::to_string(pid)};
+    if (!ok) return {false, err, format_win32_error(ht::i18n::S::MsgTermProcFail, err)};
+    char msg[128];
+    ht::win::fmt_a(msg, sizeof(msg), ht::i18n::tr_active_utf8(ht::i18n::S::MsgTermProcOkFmt).c_str(), pid);
+    return {true, 0, msg};
 }
 
 ProcessActionResult terminate_process_tree(uint32_t pid, const SystemSnapshot& snap) {
     if (pid == 0 || pid == 4) {
-        return {false, ERROR_ACCESS_DENIED, "受保护的 Windows 内核进程无法结束。"};
+        return {false, ERROR_ACCESS_DENIED, ht::i18n::tr_active_utf8(ht::i18n::S::MsgProtectKernelTerm)};
     }
     std::vector<uint32_t> order;
     std::unordered_set<uint32_t> seen;
@@ -353,9 +363,16 @@ ProcessActionResult terminate_process_tree(uint32_t pid, const SystemSnapshot& s
         if (r.ok) ++killed;
         else { ++failed; last_err = r.win32_error; }
     }
-    if (killed == 0) return {false, last_err, format_win32_error("结束进程树失败", last_err)};
-    return {true, 0, "已结束进程树中共 " + std::to_string(killed) + " 个进程" +
-                         (failed > 0 ? "（" + std::to_string(failed) + " 个受保护）" : "")};
+    if (killed == 0) return {false, last_err, format_win32_error(ht::i18n::S::MsgTermTreeFail, last_err)};
+    char msg[256];
+    ht::win::fmt_a(msg, sizeof(msg), ht::i18n::tr_active_utf8(ht::i18n::S::MsgTermTreeOkFmt).c_str(), killed);
+    std::string out(msg);
+    if (failed > 0) {
+        char pbuf[128];
+        ht::win::fmt_a(pbuf, sizeof(pbuf), ht::i18n::tr_active_utf8(ht::i18n::S::MsgTermTreeProtectedFmt).c_str(), failed);
+        out += pbuf;
+    }
+    return {true, 0, out};
 }
 
 bool is_explorer_process_name(const char* name) noexcept {
@@ -367,7 +384,7 @@ ProcessActionResult restart_explorer_process(uint32_t pid) {
         HANDLE h = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, pid);
         if (!h) {
             const DWORD err = GetLastError();
-            return {false, err, format_win32_error("无法结束 Windows 资源管理器", err)};
+            return {false, err, format_win32_error(ht::i18n::S::MsgExplorerStopFail, err)};
         }
         const BOOL ok = TerminateProcess(h, 0);
         if (ok) {
@@ -376,7 +393,7 @@ ProcessActionResult restart_explorer_process(uint32_t pid) {
         CloseHandle(h);
         if (!ok) {
             const DWORD err = GetLastError();
-            return {false, err, format_win32_error("结束 Windows 资源管理器失败", err)};
+            return {false, err, format_win32_error(ht::i18n::S::MsgExplorerTermFail, err)};
         }
     }
 
@@ -390,75 +407,81 @@ ProcessActionResult restart_explorer_process(uint32_t pid) {
     if (!CreateProcessW(exe.c_str(), nullptr, nullptr, nullptr, FALSE,
                         DETACHED_PROCESS, nullptr, win_dir, &si, &pi)) {
         const DWORD err = GetLastError();
-        return {false, err, format_win32_error("重启 Windows 资源管理器失败", err)};
+        return {false, err, format_win32_error(ht::i18n::S::MsgExplorerRestartFail, err)};
     }
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
-    return {true, 0, "已重新启动 Windows 资源管理器 (explorer.exe)"};
+    return {true, 0, ht::i18n::tr_active_utf8(ht::i18n::S::MsgExplorerRestartOk)};
 }
 
 ProcessActionResult suspend_process(uint32_t pid) {
     if (pid == 0 || pid == 4 || pid == GetCurrentProcessId()) {
-        return {false, ERROR_ACCESS_DENIED, "无法挂起受保护进程或自身。"};
+        return {false, ERROR_ACCESS_DENIED, ht::i18n::tr_active_utf8(ht::i18n::S::MsgSuspendProtect)};
     }
     static auto fn = reinterpret_cast<FnNtSuspendProcess>(
         reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtSuspendProcess")));
-    if (!fn) return {false, ERROR_PROC_NOT_FOUND, "NtSuspendProcess 不可用。"};
+    if (!fn) return {false, ERROR_PROC_NOT_FOUND, ht::i18n::tr_active_utf8(ht::i18n::S::MsgNtSuspendMissing)};
 
     HANDLE h = OpenProcess(PROCESS_SUSPEND_RESUME, FALSE, pid);
     if (!h) {
         const DWORD err = GetLastError();
-        return {false, err, format_win32_error("无法挂起进程", err)};
+        return {false, err, format_win32_error(ht::i18n::S::MsgSuspendOpenFail, err)};
     }
     const NTSTATUS st = fn(h);
     CloseHandle(h);
-    if (st < 0) return {false, static_cast<uint32_t>(st), "挂起进程失败。"};
-    return {true, 0, "已挂起进程 PID " + std::to_string(pid)};
+    if (st < 0) return {false, static_cast<uint32_t>(st), ht::i18n::tr_active_utf8(ht::i18n::S::MsgSuspendFail)};
+    char msg[128];
+    ht::win::fmt_a(msg, sizeof(msg), ht::i18n::tr_active_utf8(ht::i18n::S::MsgSuspendOkFmt).c_str(), pid);
+    return {true, 0, msg};
 }
 
 ProcessActionResult resume_process(uint32_t pid) {
     if (pid == 0 || pid == 4) {
-        return {false, ERROR_ACCESS_DENIED, "无法操作内核进程。"};
+        return {false, ERROR_ACCESS_DENIED, ht::i18n::tr_active_utf8(ht::i18n::S::MsgResumeProtect)};
     }
     static auto fn = reinterpret_cast<FnNtResumeProcess>(
         reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtResumeProcess")));
-    if (!fn) return {false, ERROR_PROC_NOT_FOUND, "NtResumeProcess 不可用。"};
+    if (!fn) return {false, ERROR_PROC_NOT_FOUND, ht::i18n::tr_active_utf8(ht::i18n::S::MsgNtResumeMissing)};
 
     HANDLE h = OpenProcess(PROCESS_SUSPEND_RESUME, FALSE, pid);
     if (!h) {
         const DWORD err = GetLastError();
-        return {false, err, format_win32_error("无法恢复进程", err)};
+        return {false, err, format_win32_error(ht::i18n::S::MsgResumeOpenFail, err)};
     }
     const NTSTATUS st = fn(h);
     CloseHandle(h);
-    if (st < 0) return {false, static_cast<uint32_t>(st), "恢复进程失败。"};
-    return {true, 0, "已恢复进程 PID " + std::to_string(pid)};
+    if (st < 0) return {false, static_cast<uint32_t>(st), ht::i18n::tr_active_utf8(ht::i18n::S::MsgResumeFail)};
+    char msg[128];
+    ht::win::fmt_a(msg, sizeof(msg), ht::i18n::tr_active_utf8(ht::i18n::S::MsgResumeOkFmt).c_str(), pid);
+    return {true, 0, msg};
 }
 
 ProcessActionResult set_process_priority(uint32_t pid, ProcessPriority priority) {
     if (pid == 0 || pid == 4) {
-        return {false, ERROR_ACCESS_DENIED, "无法修改内核进程优先级。"};
+        return {false, ERROR_ACCESS_DENIED, ht::i18n::tr_active_utf8(ht::i18n::S::MsgPrioProtect)};
     }
     HANDLE h = OpenProcess(PROCESS_SET_INFORMATION, FALSE, pid);
     if (!h) {
         const DWORD err = GetLastError();
-        return {false, err, format_win32_error("无法设置优先级", err)};
+        return {false, err, format_win32_error(ht::i18n::S::MsgPrioOpenFail, err)};
     }
     const BOOL ok = SetPriorityClass(h, enum_to_win32_priority(priority));
     const DWORD err = ok ? 0 : GetLastError();
     CloseHandle(h);
-    if (!ok) return {false, err, format_win32_error("设置优先级失败", err)};
-    return {true, 0, std::string("已将 PID ") + std::to_string(pid) + " 优先级设为：" + priority_to_string(priority)};
+    if (!ok) return {false, err, format_win32_error(ht::i18n::S::MsgPrioSetFail, err)};
+    char msg[192];
+    ht::win::fmt_a(msg, sizeof(msg), ht::i18n::tr_active_utf8(ht::i18n::S::MsgPrioOkFmt).c_str(), pid, priority_to_string(priority));
+    return {true, 0, msg};
 }
 
 ProcessActionResult set_efficiency_mode(uint32_t pid, bool enable) {
     if (pid == 0 || pid == 4 || pid == GetCurrentProcessId()) {
-        return {false, ERROR_ACCESS_DENIED, "无法对该进程切换效率模式。"};
+        return {false, ERROR_ACCESS_DENIED, ht::i18n::tr_active_utf8(ht::i18n::S::MsgEcoProtect)};
     }
     HANDLE h = OpenProcess(PROCESS_SET_INFORMATION, FALSE, pid);
     if (!h) {
         const DWORD err = GetLastError();
-        return {false, err, format_win32_error("无法切换效率模式", err)};
+        return {false, err, format_win32_error(ht::i18n::S::MsgEcoOpenFail, err)};
     }
 
     // Windows 11 EcoQoS: ProcessPowerThrottling (PROCESS_POWER_THROTTLING_EXECUTION_SPEED = 0x1).
@@ -481,10 +504,11 @@ ProcessActionResult set_efficiency_mode(uint32_t pid, bool enable) {
     CloseHandle(h);
 
     if (!ok_eco && !ok_prio) {
-        return {false, err, format_win32_error("效率模式设置失败", err)};
+        return {false, err, format_win32_error(ht::i18n::S::MsgEcoFail, err)};
     }
-    return {true, 0, std::string(enable ? "已为 PID " : "已关闭 PID ") + std::to_string(pid) +
-                         (enable ? " 启用效率模式 (EcoQoS)" : " 的效率模式")};
+    char msg[192];
+    ht::win::fmt_a(msg, sizeof(msg), ht::i18n::tr_active_utf8(enable ? ht::i18n::S::MsgEcoOnOkFmt : ht::i18n::S::MsgEcoOffOkFmt).c_str(), pid);
+    return {true, 0, msg};
 }
 
 bool get_process_affinity(uint32_t pid, uint64_t& proc_mask, uint64_t& sys_mask) {
@@ -504,24 +528,26 @@ bool get_process_affinity(uint32_t pid, uint64_t& proc_mask, uint64_t& sys_mask)
 
 ProcessActionResult set_process_affinity(uint32_t pid, uint64_t mask) {
     if (pid == 0 || pid == 4 || mask == 0) {
-        return {false, ERROR_INVALID_PARAMETER, "无效的进程或处理器掩码。"};
+        return {false, ERROR_INVALID_PARAMETER, ht::i18n::tr_active_utf8(ht::i18n::S::MsgAffinityInvalid)};
     }
     HANDLE h = OpenProcess(PROCESS_SET_INFORMATION, FALSE, pid);
     if (!h) {
         const DWORD err = GetLastError();
-        return {false, err, format_win32_error("无法修改相关性", err)};
+        return {false, err, format_win32_error(ht::i18n::S::MsgAffinityOpenFail, err)};
     }
     const BOOL ok = SetProcessAffinityMask(h, static_cast<DWORD_PTR>(mask));
     const DWORD err = ok ? 0 : GetLastError();
     CloseHandle(h);
-    if (!ok) return {false, err, format_win32_error("设置处理器相关性失败", err)};
-    return {true, 0, "已更新 PID " + std::to_string(pid) + " 的 CPU 相关性"};
+    if (!ok) return {false, err, format_win32_error(ht::i18n::S::MsgAffinitySetFail, err)};
+    char msg[128];
+    ht::win::fmt_a(msg, sizeof(msg), ht::i18n::tr_active_utf8(ht::i18n::S::MsgAffinityOkFmt).c_str(), pid);
+    return {true, 0, msg};
 }
 
 ProcessActionResult show_affinity_dialog(HWND owner, uint32_t pid, const char* proc_name) {
     uint64_t pm = 0, sm = 0;
     if (!get_process_affinity(pid, pm, sm)) {
-        return {false, GetLastError(), "无法读取该进程的处理器相关性（受保护进程需管理员权限）。"};
+        return {false, GetLastError(), ht::i18n::tr_active_utf8(ht::i18n::S::MsgAffinityReadFail)};
     }
 
     static bool cls_reg = false;
@@ -557,15 +583,17 @@ ProcessActionResult show_affinity_dialog(HWND owner, uint32_t pid, const char* p
     const int x = orc.left + ((orc.right - orc.left) - dlg_w) / 2;
     const int y = orc.top + ((orc.bottom - orc.top) - dlg_h) / 2;
 
-    std::wstring title = L"处理器相关性 — " + utf8_to_wide(proc_name ? proc_name : "");
+    wchar_t title[256];
+    const std::wstring wname = utf8_to_wide(proc_name ? proc_name : "");
+    ht::win::fmt_w(title, 256, ht::i18n::tr_active(ht::i18n::S::DlgAffinityTitleFmt), wname.c_str());
     HWND dlg = CreateWindowExW(
         WS_EX_DLGMODALFRAME,
         L"HyperTaskAffinityDlg",
-        title.c_str(),
+        title,
         WS_POPUP | WS_CAPTION | WS_SYSMENU,
         x, y, dlg_w, dlg_h,
         owner, nullptr, GetModuleHandleW(nullptr), &st);
-    if (!dlg) return {false, GetLastError(), "无法创建相关性设置窗口。"};
+    if (!dlg) return {false, GetLastError(), ht::i18n::tr_active_utf8(ht::i18n::S::MsgAffinityDlgFail)};
 
     EnableWindow(owner, FALSE);
     ShowWindow(dlg, SW_SHOW);
@@ -581,7 +609,7 @@ ProcessActionResult show_affinity_dialog(HWND owner, uint32_t pid, const char* p
     EnableWindow(owner, TRUE);
     SetForegroundWindow(owner);
 
-    if (!st.accepted) return {false, 0, "已取消相关性修改"};
+    if (!st.accepted) return {false, 0, ht::i18n::tr_active_utf8(ht::i18n::S::MsgAffinityCancelled)};
     return set_process_affinity(pid, st.proc_mask);
 }
 
@@ -611,33 +639,35 @@ ProcessActionResult open_file_location(uint32_t pid) {
     HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
     if (!h) {
         const DWORD err = GetLastError();
-        return {false, err, format_win32_error("无法查询映像路径", err)};
+        return {false, err, format_win32_error(ht::i18n::S::MsgPathQueryFail, err)};
     }
     wchar_t path_buf[MAX_PATH * 4]{};
     DWORD len = static_cast<DWORD>(std::size(path_buf));
     const BOOL ok = QueryFullProcessImageNameW(h, 0, path_buf, &len);
     const DWORD err = ok ? 0 : GetLastError();
     CloseHandle(h);
-    if (!ok || len == 0) return {false, err, format_win32_error("无法获取映像路径", err)};
+    if (!ok || len == 0) return {false, err, format_win32_error(ht::i18n::S::MsgPathGetFail, err)};
 
     std::wstring args = L"/select,\"" + std::wstring(path_buf, len) + L"\"";
     HINSTANCE res = lazy_shell_execute(nullptr, L"open", L"explorer.exe", args.c_str(), nullptr, SW_SHOWNORMAL);
-    if (reinterpret_cast<intptr_t>(res) <= 32) return {false, ERROR_GEN_FAILURE, "打开资源管理器失败。"};
-    return {true, 0, "已打开文件所在位置 (PID " + std::to_string(pid) + ")"};
+    if (reinterpret_cast<intptr_t>(res) <= 32) return {false, ERROR_GEN_FAILURE, ht::i18n::tr_active_utf8(ht::i18n::S::MsgOpenExplorerFail)};
+    char msg[128];
+    ht::win::fmt_a(msg, sizeof(msg), ht::i18n::tr_active_utf8(ht::i18n::S::MsgOpenFolderOkFmt).c_str(), pid);
+    return {true, 0, msg};
 }
 
 ProcessActionResult show_file_properties(HWND owner, uint32_t pid) {
     HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
     if (!h) {
         const DWORD err = GetLastError();
-        return {false, err, format_win32_error("无法查询进程文件属性", err)};
+        return {false, err, format_win32_error(ht::i18n::S::MsgPropsQueryFail, err)};
     }
     wchar_t path_buf[MAX_PATH * 4]{};
     DWORD len = static_cast<DWORD>(std::size(path_buf));
     const BOOL ok = QueryFullProcessImageNameW(h, 0, path_buf, &len);
     const DWORD err = ok ? 0 : GetLastError();
     CloseHandle(h);
-    if (!ok || len == 0) return {false, err, format_win32_error("映像路径不可用", err)};
+    if (!ok || len == 0) return {false, err, format_win32_error(ht::i18n::S::MsgPathUnavailable, err)};
 
     SHELLEXECUTEINFOW sei{};
     sei.cbSize = sizeof(sei);
@@ -647,16 +677,18 @@ ProcessActionResult show_file_properties(HWND owner, uint32_t pid) {
     sei.lpFile = path_buf;
     sei.nShow = SW_SHOW;
     if (!lazy_shell_execute_ex(&sei)) {
-        return {false, GetLastError(), "打开文件属性对话框失败。"};
+        return {false, GetLastError(), ht::i18n::tr_active_utf8(ht::i18n::S::MsgPropsDlgFail)};
     }
-    return {true, 0, "已打开属性窗口"};
+    return {true, 0, ht::i18n::tr_active_utf8(ht::i18n::S::MsgPropsOk)};
 }
 
 ProcessActionResult search_process_online(const char* proc_name) {
-    if (!proc_name || !proc_name[0]) return {false, 0, "无效进程名。"};
+    if (!proc_name || !proc_name[0]) return {false, 0, ht::i18n::tr_active_utf8(ht::i18n::S::MsgInvalidProcName)};
     std::wstring url = L"https://www.bing.com/search?q=windows+process+" + utf8_to_wide(proc_name);
     lazy_shell_execute(nullptr, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-    return {true, 0, std::string("已在浏览器中搜索：") + proc_name};
+    char msg[256];
+    ht::win::fmt_a(msg, sizeof(msg), ht::i18n::tr_active_utf8(ht::i18n::S::MsgSearchOnlineOkFmt).c_str(), proc_name);
+    return {true, 0, msg};
 }
 
 ProcessDetails query_process_details(uint32_t pid, bool query_version_info) {
@@ -882,32 +914,32 @@ bool is_taskmgr_replaced() noexcept {
 ProcessActionResult set_taskmgr_replaced_direct(bool enable) {
     if (enable) {
         const std::wstring self = get_self_exe_path_w();
-        if (self.empty()) return {false, ERROR_FILE_NOT_FOUND, "无法获取当前可执行文件路径。"};
+        if (self.empty()) return {false, ERROR_FILE_NOT_FOUND, ht::i18n::tr_active_utf8(ht::i18n::S::MsgSelfPathFail)};
         const std::wstring cmd = L"\"" + self + L"\" --replaced";
         HKEY key = nullptr;
         const LONG rc = RegCreateKeyExW(
             HKEY_LOCAL_MACHINE, kIfeoTaskMgrKey, 0, nullptr, 0,
             KEY_SET_VALUE | KEY_WOW64_64KEY, nullptr, &key, nullptr);
         if (rc != ERROR_SUCCESS) {
-            return {false, static_cast<uint32_t>(rc), "写入系统替换注册表需要管理员权限。"};
+            return {false, static_cast<uint32_t>(rc), ht::i18n::tr_active_utf8(ht::i18n::S::MsgIfeoWriteAdmin)};
         }
         const LONG s = RegSetValueExW(
             key, L"Debugger", 0, REG_SZ,
             reinterpret_cast<const BYTE*>(cmd.c_str()),
             static_cast<DWORD>((cmd.size() + 1) * sizeof(wchar_t)));
         RegCloseKey(key);
-        if (s != ERROR_SUCCESS) return {false, static_cast<uint32_t>(s), "设置 IFEO Debugger 失败。"};
-        return {true, 0, "已替换系统任务管理器（Ctrl+Shift+Esc / 任务栏 / taskmgr 均已接管）"};
+        if (s != ERROR_SUCCESS) return {false, static_cast<uint32_t>(s), ht::i18n::tr_active_utf8(ht::i18n::S::MsgIfeoSetFail)};
+        return {true, 0, ht::i18n::tr_active_utf8(ht::i18n::S::MsgIfeoReplacedOk)};
     } else {
         HKEY key = nullptr;
         const LONG rc = RegOpenKeyExW(
             HKEY_LOCAL_MACHINE, kIfeoTaskMgrKey, 0,
             KEY_SET_VALUE | KEY_QUERY_VALUE | KEY_WOW64_64KEY, &key);
         if (rc == ERROR_FILE_NOT_FOUND) {
-            return {true, 0, "已还原为 Windows 默认任务管理器"};
+            return {true, 0, ht::i18n::tr_active_utf8(ht::i18n::S::MsgIfeoRestoredOk)};
         }
         if (rc != ERROR_SUCCESS) {
-            return {false, static_cast<uint32_t>(rc), "还原系统任务管理器需要管理员权限。"};
+            return {false, static_cast<uint32_t>(rc), ht::i18n::tr_active_utf8(ht::i18n::S::MsgIfeoRestoreAdmin)};
         }
         RegDeleteValueW(key, L"Debugger");
         DWORD subkeys = 0, values = 0;
@@ -916,7 +948,7 @@ ProcessActionResult set_taskmgr_replaced_direct(bool enable) {
         if (subkeys == 0 && values == 0) {
             RegDeleteKeyExW(HKEY_LOCAL_MACHINE, kIfeoTaskMgrKey, KEY_WOW64_64KEY, 0);
         }
-        return {true, 0, "已还原为 Windows 默认任务管理器"};
+        return {true, 0, ht::i18n::tr_active_utf8(ht::i18n::S::MsgIfeoRestoredOk)};
     }
 }
 
@@ -925,7 +957,7 @@ ProcessActionResult set_taskmgr_replaced(bool enable, HWND owner) {
         return set_taskmgr_replaced_direct(enable);
     }
     const std::wstring self = get_self_exe_path_w();
-    if (self.empty()) return {false, ERROR_FILE_NOT_FOUND, "无法定位可执行文件。"};
+    if (self.empty()) return {false, ERROR_FILE_NOT_FOUND, ht::i18n::tr_active_utf8(ht::i18n::S::MsgLocateExeFail)};
 
     SHELLEXECUTEINFOW sei{};
     sei.cbSize = sizeof(sei);
@@ -937,7 +969,7 @@ ProcessActionResult set_taskmgr_replaced(bool enable, HWND owner) {
     sei.nShow = SW_HIDE;
     if (!lazy_shell_execute_ex(&sei)) {
         const DWORD err = GetLastError();
-        return {false, err, err == ERROR_CANCELLED ? "用户已取消 UAC 管理员授权。" : "请求管理员权限失败。"};
+        return {false, err, ht::i18n::tr_active_utf8(err == ERROR_CANCELLED ? ht::i18n::S::MsgUacCancelled : ht::i18n::S::MsgUacFailed)};
     }
     DWORD exit_code = 1;
     if (sei.hProcess) {
@@ -946,19 +978,19 @@ ProcessActionResult set_taskmgr_replaced(bool enable, HWND owner) {
         CloseHandle(sei.hProcess);
     }
     if (exit_code == 0 && is_taskmgr_replaced() == enable) {
-        return {true, 0, enable ? "已通过管理员授权替换系统任务管理器" : "已还原为 Windows 默认任务管理器"};
+        return {true, 0, ht::i18n::tr_active_utf8(enable ? ht::i18n::S::MsgIfeoReplacedAdminOk : ht::i18n::S::MsgIfeoRestoredOk)};
     }
-    return {false, exit_code, "修改系统任务管理器替换状态失败。"};
+    return {false, exit_code, ht::i18n::tr_active_utf8(ht::i18n::S::MsgIfeoToggleFail)};
 }
 
 ProcessActionResult relaunch_self_as_admin(HWND owner, const wchar_t* extra_args) {
     const std::wstring self = get_self_exe_path_w();
-    if (self.empty()) return {false, ERROR_FILE_NOT_FOUND, "无法定位可执行文件。"};
+    if (self.empty()) return {false, ERROR_FILE_NOT_FOUND, ht::i18n::tr_active_utf8(ht::i18n::S::MsgLocateExeFail)};
     HINSTANCE res = lazy_shell_execute(owner, L"runas", self.c_str(), extra_args, nullptr, SW_SHOWNORMAL);
     if (reinterpret_cast<intptr_t>(res) <= 32) {
-        return {false, GetLastError(), "取消或无法以管理员身份重启。"};
+        return {false, GetLastError(), ht::i18n::tr_active_utf8(ht::i18n::S::MsgAdminRestartFail)};
     }
-    return {true, 0, "正在以管理员身份重启..."};
+    return {true, 0, ht::i18n::tr_active_utf8(ht::i18n::S::MsgAdminRestarting)};
 }
 
 } // namespace ht::core

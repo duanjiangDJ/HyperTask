@@ -368,6 +368,29 @@ static void test_v9_i18n_identity_and_lazy_dlls() {
           std::wcscmp(ht::i18n::tr(ht::i18n::Lang::JaJP, ht::i18n::S::AppTitle), L"タスク マネージャー") == 0,
           "i18n lookup table returns localized strings for ZhCN/EnUS/JaJP");
 
+    bool all_i18n_non_empty = true;
+    for (size_t s = 0; s < static_cast<size_t>(ht::i18n::S::Count); ++s) {
+        for (size_t l = 0; l < static_cast<size_t>(ht::i18n::Lang::Count); ++l) {
+            const wchar_t* v = ht::i18n::tr(static_cast<ht::i18n::Lang>(l), static_cast<ht::i18n::S>(s));
+            if (!v || !v[0]) {
+                all_i18n_non_empty = false;
+                break;
+            }
+        }
+        if (!all_i18n_non_empty) break;
+    }
+    CHECK(all_i18n_non_empty, "All i18n::S entries are non-empty across all 4 languages");
+
+    const auto prev_lang = ht::i18n::active_lang();
+    ht::i18n::set_active_lang(ht::i18n::Lang::ZhCN);
+    const bool zh_ok = (std::strcmp(priority_to_string(ProcessPriority::High), "高") == 0) &&
+                       (std::strcmp(status_to_string(ProcessStatus::Running), "正在运行") == 0);
+    ht::i18n::set_active_lang(ht::i18n::Lang::EnUS);
+    const bool en_ok = (std::strcmp(priority_to_string(ProcessPriority::High), "High") == 0) &&
+                       (std::strcmp(status_to_string(ProcessStatus::Running), "Running") == 0);
+    ht::i18n::set_active_lang(prev_lang);
+    CHECK(zh_ok && en_ok, "priority_to_string and status_to_string switch dynamically with active_lang()");
+
     // 3. Startup command -> exe path extraction & PrivateExtractIconsW + MUI localized identity probe
     const std::wstring parsed_q = extract_exe_path_w("\"C:\\Windows\\System32\\notepad.exe\" --arg");
     CHECK(parsed_q == L"C:\\Windows\\System32\\notepad.exe", "extract_exe_path_w parses quoted command line");

@@ -90,7 +90,7 @@ struct DiskHardwareInfo {
 struct NetAdapterInfo {
     uint64_t luid_value = 0;
     GUID interface_guid{};
-    std::string alias;      // e.g. "WLAN", "Ethernet", "以太网 2"
+    std::string alias;      // e.g. "WLAN", "Ethernet"
     std::string name;
     std::string ssid;       // Live Wi-Fi network SSID when connected via WLAN
     std::string type_label; // "Wi-Fi" / "Ethernet"
@@ -120,7 +120,7 @@ struct GpuInfo {
     std::string driver_version;
     std::string driver_date;
     std::string directx_version = "12 (FL 12.1)";
-    std::string pcie_location = "PCI 总线 0";
+    std::string pcie_location;
     uint64_t dedicated_total_bytes = 0;
     uint64_t dedicated_used_bytes = 0;
     uint64_t shared_total_bytes = 0;
@@ -223,6 +223,7 @@ struct ServiceEntry {
     ServiceState state = ServiceState::Stopped;
     std::string state_text;
     std::string group_hint;
+    bool is_shared_process = false;
 };
 
 enum class ServiceAction : uint8_t {
@@ -250,6 +251,7 @@ struct CachedProcMeta {
     bool is_elevated = false;
     bool is_efficiency_mode = false;
     bool probed_details = false;
+    bool user_protected = false;
     std::string user_name;
     std::string full_path;
     std::string file_description;
@@ -303,7 +305,7 @@ private:
 };
 
 struct AppIdentity {
-    std::string friendly_name; // FileDescription (e.g. "Google Chrome", "Windows 资源管理器")
+    std::string friendly_name; // FileDescription (e.g. "Google Chrome", "Windows Explorer")
     HICON icon = nullptr;      // Crisp 16x16 native exe icon via user32!PrivateExtractIconsW
     bool probed = false;
 };

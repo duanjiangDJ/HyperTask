@@ -9,8 +9,10 @@
 
 #include <windows.h>
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <string>
 #include <string_view>
 
 namespace ht::i18n {
@@ -281,6 +283,183 @@ enum class S : uint16_t {
     BtnRelaunchAdmin,
     AdminBadge,
 
+    // Startup / Services / Details semantic labels
+    ScopeCurrentUser,
+    ScopeAllUsers,
+    SvcTypeShared,
+    SvcTypeOwn,
+    StatePaused,
+    StateStartPending,
+    StateStopPending,
+    StateUnknown,
+    UserProtected,
+    ProtectedSysProc,
+
+    // Performance cards & detail panes
+    PerfPhysicalMem,
+    PerfNetRecvShort,
+    PerfNetSendShort,
+    PerfVramShort,
+    PerfCpuChartTitle,
+    PerfL1Cache,
+    PerfL2Cache,
+    PerfL3Cache,
+    PerfMemUsageTitle,
+    PerfMemCompTitle,
+    PerfVolumesLabel,
+    PerfVolumeCountFmt,
+    PerfNetChartTitle,
+    PerfNetAdapterName,
+    PerfNetConnType,
+    PerfNetLinkSpeed,
+    PerfNetIpv4,
+    PerfNetIpv6,
+    PerfNetTotalRxTx,
+    PerfNoGpu,
+    PerfGpuDedMemChart,
+    PerfGpuShrMemChart,
+    PerfGpuPciBus0,
+    PerfGpuArchDedicated,
+    PerfGpuArchUma,
+    PerfNoNpu,
+    PerfNpuUtilChart,
+    PerfNpuMemChart,
+    PerfRamOnBoard,
+    PerfRamModule,
+    PerfDiskLocal,
+    PerfDiskFixed,
+    PerfNoActiveNic,
+
+    // Menus, Tray, Details Info Bar
+    TrayOpen,
+    TrayExit,
+    TrayTooltipFmt,
+    MenuGpuInitWait,
+    MenuResourceValues,
+    MenuValMem,
+    MenuValDisk,
+    MenuValNet,
+    MenuValPercent,
+    MenuValMemUnit,
+    MenuValDiskUnit,
+    MenuValNetUnit,
+    MenuResetColumns,
+    MenuPerfSummaryOverview,
+    MenuPerfSummaryGraph,
+    MenuPerfExitSummary,
+    MenuPerfToggleCpuGrid,
+    MenuPerfCopySummary,
+    DetailBarFmt,
+
+    // Dialogs
+    DlgAffinityTitleFmt,
+    DlgAffinityPrompt,
+    DlgAffinityAll,
+    DlgOk,
+    DlgCancel,
+    DlgAffinityNeedOne,
+    DlgRunTitle,
+    DlgRunDesc,
+
+    // Toasts & UI feedback
+    ToastColsReset,
+    ToastSvcNoProc,
+    ToastHistoryReset,
+    ToastAlwaysOnTopOn,
+    ToastAlwaysOnTopOff,
+    ToastMinTrayOn,
+    ToastMinTrayOff,
+    ToastStartPageSaved,
+    ToastPaused,
+    ToastResumed,
+    ToastIntervalSetFmt,
+    ToastMemTrimmed,
+    ToastPerfCopied,
+    ToastSelectService,
+    ToastSelectProcess,
+    ToastCopiedPidFmt,
+    ToastLiveResumed,
+    ToastAnimOn,
+    ToastAnimOff,
+
+    // Operation errors & status messages (process_ops / system_info)
+    ErrAccessDeniedFmt,
+    ErrProcessExitedFmt,
+    ErrCodeFmt,
+    MsgProtectKernelTerm,
+    MsgProtectSelfTerm,
+    MsgOpenProcFail,
+    MsgTermProcFail,
+    MsgTermProcOkFmt,
+    MsgTermTreeFail,
+    MsgTermTreeOkFmt,
+    MsgTermTreeProtectedFmt,
+    MsgExplorerStopFail,
+    MsgExplorerTermFail,
+    MsgExplorerRestartFail,
+    MsgExplorerRestartOk,
+    MsgSuspendProtect,
+    MsgNtSuspendMissing,
+    MsgSuspendOpenFail,
+    MsgSuspendFail,
+    MsgSuspendOkFmt,
+    MsgResumeProtect,
+    MsgNtResumeMissing,
+    MsgResumeOpenFail,
+    MsgResumeFail,
+    MsgResumeOkFmt,
+    MsgPrioProtect,
+    MsgPrioOpenFail,
+    MsgPrioSetFail,
+    MsgPrioOkFmt,
+    MsgEcoProtect,
+    MsgEcoOpenFail,
+    MsgEcoFail,
+    MsgEcoOnOkFmt,
+    MsgEcoOffOkFmt,
+    MsgAffinityInvalid,
+    MsgAffinityOpenFail,
+    MsgAffinitySetFail,
+    MsgAffinityOkFmt,
+    MsgAffinityReadFail,
+    MsgAffinityDlgFail,
+    MsgAffinityCancelled,
+    MsgPathQueryFail,
+    MsgPathGetFail,
+    MsgOpenExplorerFail,
+    MsgOpenFolderOkFmt,
+    MsgPropsQueryFail,
+    MsgPathUnavailable,
+    MsgPropsDlgFail,
+    MsgPropsOk,
+    MsgInvalidProcName,
+    MsgSearchOnlineOkFmt,
+    MsgSelfPathFail,
+    MsgIfeoWriteAdmin,
+    MsgIfeoSetFail,
+    MsgIfeoReplacedOk,
+    MsgIfeoRestoredOk,
+    MsgIfeoRestoreAdmin,
+    MsgLocateExeFail,
+    MsgUacCancelled,
+    MsgUacFailed,
+    MsgIfeoReplacedAdminOk,
+    MsgIfeoToggleFail,
+    MsgAdminRestartFail,
+    MsgAdminRestarting,
+    MsgStartupAdmin,
+    MsgStartupWriteFail,
+    MsgStartupEnabledFmt,
+    MsgStartupDisabledFmt,
+    MsgScmOpenFail,
+    MsgSvcAdmin,
+    MsgSvcOpenFail,
+    MsgSvcDeniedAdmin,
+    MsgSvcOpFailFmt,
+    MsgSvcStartedFmt,
+    MsgSvcStoppedFmt,
+    MsgSvcRestartedFmt,
+
     Count
 };
 
@@ -506,7 +685,265 @@ inline constexpr const wchar_t* kTable[static_cast<size_t>(S::Count)][static_cas
     {L"标准用户权限", L"標準使用者權限", L"Standard user", L"標準ユーザー"},
     {L"以管理员身份重启", L"以系統管理員身分重啟", L"Restart as administrator", L"管理者として再起動"},
     {L"管理员", L"管理員", L"Admin", L"管理者"},
+
+    // Startup / Services / Details semantic labels
+    {L"当前用户", L"目前使用者", L"Current user", L"現在のユーザー"},
+    {L"所有用户", L"所有使用者", L"All users", L"すべてのユーザー"},
+    {L"共享进程", L"共用處理程序", L"Shared process", L"共有プロセス"},
+    {L"独立进程", L"獨立處理程序", L"Own process", L"独立プロセス"},
+    {L"已暂停", L"已暫停", L"Paused", L"一時停止"},
+    {L"正在启动", L"正在啟動", L"Starting", L"開始中"},
+    {L"正在停止", L"正在停止", L"Stopping", L"停止中"},
+    {L"未知", L"未知", L"Unknown", L"不明"},
+    {L"受保护", L"受保護", L"Protected", L"保護済み"},
+    {L"受保护系统进程", L"受保護系統處理程序", L"Protected system process", L"保護されたシステム プロセス"},
+
+    // Performance cards & detail panes
+    {L"物理内存", L"實體記憶體", L"Physical memory", L"物理メモリ"},
+    {L"收", L"收", L"R:", L"受"},
+    {L"发", L"傳", L"S:", L"送"},
+    {L"显存", L"顯存", L"VRAM", L"VRAM"},
+    {L"% 利用率 (实线: 总计 · 虚线: 内核时间)", L"% 使用率 (實線: 總計 · 虛線: 核心時間)", L"% Utilization (Solid: Total · Dashed: Kernel)", L"% 使用率 (実線: 合計 · 破線: カーネル)"},
+    {L"L1 缓存:", L"L1 快取:", L"L1 cache:", L"L1 キャッシュ:"},
+    {L"L2 缓存:", L"L2 快取:", L"L2 cache:", L"L2 キャッシュ:"},
+    {L"L3 缓存:", L"L3 快取:", L"L3 cache:", L"L3 キャッシュ:"},
+    {L"内存使用量", L"記憶體使用量", L"Memory usage", L"メモリ使用量"},
+    {L"内存组合 (使用中 · 系统缓存 · 可用)", L"記憶體組合 (使用中 · 系統快取 · 可用)", L"Memory composition (In use · Cached · Available)", L"メモリ構成 (使用中 · キャッシュ · 利用可能)"},
+    {L"卷", L"磁碟區", L"Volumes", L"ボリューム"},
+    {L"%u 个卷", L"%u 個磁碟區", L"%u volumes", L"%u ボリューム"},
+    {L"吞吐量 (实线: 接收 · 虚线: 发送)", L"輸送量 (實線: 接收 · 虛線: 傳送)", L"Throughput (Solid: Receive · Dashed: Send)", L"スループット (実線: 受信 · 破線: 送信)"},
+    {L"适配器名称:", L"介面卡名稱:", L"Adapter name:", L"アダプター名:"},
+    {L"连接类型:", L"連線類型:", L"Connection type:", L"接続の種類:"},
+    {L"链路速度:", L"連結速度:", L"Link speed:", L"リンク速度:"},
+    {L"IPv4 地址:", L"IPv4 位址:", L"IPv4 address:", L"IPv4 アドレス:"},
+    {L"IPv6 地址:", L"IPv6 位址:", L"IPv6 address:", L"IPv6 アドレス:"},
+    {L"累计接收 / 发送:", L"累計接收 / 傳送:", L"Total recv / send:", L"累計受信 / 送信:"},
+    {L"未检测到硬件 GPU", L"未偵測到硬體 GPU", L"No hardware GPU detected", L"ハードウェア GPU が検出されません"},
+    {L"专用 GPU 内存使用情况", L"專用 GPU 記憶體使用情況", L"Dedicated GPU memory usage", L"専用 GPU メモリ使用量"},
+    {L"共享 GPU 内存使用情况", L"共用 GPU 記憶體使用情況", L"Shared GPU memory usage", L"共有 GPU メモリ使用量"},
+    {L"PCI 总线 0", L"PCI 匯流排 0", L"PCI bus 0", L"PCI バス 0"},
+    {L"独立显存", L"獨立顯存", L"Dedicated VRAM", L"専用 VRAM"},
+    {L"统一共享显存 (UMA)", L"統一共用記憶體 (UMA)", L"Unified Shared (UMA)", L"ユニファイド共有 (UMA)"},
+    {L"未检测到硬件 NPU", L"未偵測到硬體 NPU", L"No hardware NPU detected", L"ハードウェア NPU が検出されません"},
+    {L"Compute / AI 推理利用率", L"Compute / AI 推論使用率", L"Compute / AI inference utilization", L"Compute / AI 推論使用率"},
+    {L"共享 NPU 内存使用情况", L"共用 NPU 記憶體使用情況", L"Shared NPU memory usage", L"共有 NPU メモリ使用量"},
+    {L"板载芯片", L"板載晶片", L"On-board", L"オンボード"},
+    {L"内存模块", L"記憶體模組", L"Memory module", L"メモリ モジュール"},
+    {L"SSD / 本地磁盘", L"SSD / 本機磁碟", L"SSD / Local disk", L"SSD / ローカル ディスク"},
+    {L"本地固定磁盘", L"本機固定磁碟", L"Local fixed disk", L"ローカル固定ディスク"},
+    {L"无活动硬件网卡", L"無使用中硬體網卡", L"No active network adapter", L"アクティブなネットワーク アダプターなし"},
+
+    // Menus, Tray, Details Info Bar
+    {L"打开任务管理器", L"開啟工作管理員", L"Open Task Manager", L"タスク マネージャーを開く"},
+    {L"退出", L"結束", L"Exit", L"終了"},
+    {L"任务管理器 — CPU %.0f%% | 内存 %.0f%% | GPU %.0f%%", L"工作管理員 — CPU %.0f%% | 記憶體 %.0f%% | GPU %.0f%%", L"Task Manager — CPU %.0f%% | Memory %.0f%% | GPU %.0f%%", L"タスク マネージャー — CPU %.0f%% | メモリ %.0f%% | GPU %.0f%%"},
+    {L"等待 GPU 计数器初始化...", L"等待 GPU 計數器初始化...", L"Waiting for GPU counters...", L"GPU カウンター初期化待機中..."},
+    {L"资源值", L"資源值", L"Resource values", L"リソース値"},
+    {L"内存", L"記憶體", L"Memory", L"メモリ"},
+    {L"磁盘", L"磁碟", L"Disk", L"ディスク"},
+    {L"网络", L"網路", L"Network", L"ネットワーク"},
+    {L"百分比 (%)", L"百分比 (%)", L"Percents (%)", L"パーセント (%)"},
+    {L"值 (MB / GB)", L"值 (MB / GB)", L"Values (MB / GB)", L"値 (MB / GB)"},
+    {L"值 (MB/s)", L"值 (MB/s)", L"Values (MB/s)", L"値 (MB/s)"},
+    {L"值 (Mbps)", L"值 (Mbps)", L"Values (Mbps)", L"値 (Mbps)"},
+    {L"重置默认列宽、顺序与显示", L"重設預設欄寬、順序與顯示", L"Reset columns to default", L"列を既定にリセット"},
+    {L"概览摘要视图（全部硬件卡片）", L"概覽摘要檢視（全部硬體卡片）", L"Summary view (all hardware cards)", L"概要ビュー (すべてのハードウェア)"},
+    {L"图形摘要视图（仅当前硬件图表）", L"圖形摘要檢視（僅目前硬體圖表）", L"Graph summary view (current chart only)", L"グラフ概要ビュー (現在のグラフのみ)"},
+    {L"退出摘要视图", L"離開摘要檢視", L"Exit summary view", L"概要ビューを終了"},
+    {L"将图形更改为：逻辑处理器", L"將圖形變更為：邏輯處理器", L"Change graph to: Logical processors", L"グラフの変更: 論理プロセッサ"},
+    {L"复制硬件状态摘要", L"複製硬體狀態摘要", L"Copy hardware summary", L"ハードウェア概要をコピー"},
+    {L"PID %u  |  发布者: %s  |  描述: %s  |  优先级: %s  |  路径: %s", L"PID %u  |  發行者: %s  |  描述: %s  |  優先順序: %s  |  路徑: %s", L"PID %u  |  Publisher: %s  |  Description: %s  |  Priority: %s  |  Path: %s", L"PID %u  |  発行元: %s  |  説明: %s  |  優先度: %s  |  パス: %s"},
+
+    // Dialogs
+    {L"处理器相关性 — %ls", L"處理器親和性 — %ls", L"Processor affinity — %ls", L"プロセッサの関係 — %ls"},
+    {L"选择允许该进程在哪些逻辑处理器上运行：", L"選擇允許此處理程序在哪些邏輯處理器上執行：", L"Select which processors this process may run on:", L"このプロセスを実行できる論理プロセッサを選択:"},
+    {L"<所有处理器>", L"<所有處理器>", L"<All processors>", L"<すべてのプロセッサ>"},
+    {L"确定", L"確定", L"OK", L"OK"},
+    {L"取消", L"取消", L"Cancel", L"キャンセル"},
+    {L"进程必须至少关联一个逻辑处理器。", L"處理程序必須至少關聯一個邏輯處理器。", L"A process must be associated with at least one processor.", L"プロセスには少なくとも 1 つのプロセッサが必要です。"},
+    {L"新建任务", L"建立新工作", L"Create new task", L"新しいタスクの作成"},
+    {L"请键入程序、文件夹、文档或 Internet 资源的名称，Windows 将为您打开它。", L"請輸入程式、資料夾、文件或網際網路資源的名稱，Windows 將為您開啟。", L"Type the name of a program, folder, document, or Internet resource, and Windows will open it for you.", L"プログラム、フォルダー、ドキュメント、またはインターネット リソースの名前を入力してください。"},
+
+    // Toasts & UI feedback
+    {L"已重置列宽、顺序与默认列显示", L"已重設欄寬、順序與預設欄顯示", L"Columns reset to default", L"列の幅・順序・表示をリセットしました"},
+    {L"该服务当前未关联运行中的进程", L"此服務目前未關聯執行中的處理程序", L"This service has no running process", L"このサービスには実行中のプロセスがありません"},
+    {L"已重置应用使用历史记录基线", L"已重設應用程式使用歷程記錄基準", L"App history baseline reset", L"アプリの履歴の基準をリセットしました"},
+    {L"已开启：始终置顶", L"已開啟：永遠在最上層", L"Always on top: On", L"常に手前に表示: オン"},
+    {L"已关闭：始终置顶", L"已關閉：永遠在最上層", L"Always on top: Off", L"常に手前に表示: オフ"},
+    {L"已开启：最小化时隐藏到托盘", L"已開啟：最小化至系統匣", L"Minimize to tray: On", L"トレイに最小化: オン"},
+    {L"已关闭：最小化到托盘", L"已關閉：最小化至系統匣", L"Minimize to tray: Off", L"トレイに最小化: オフ"},
+    {L"已更新默认起始页（下次打开生效）", L"已更新預設起始頁（下次開啟生效）", L"Default start page saved (applies on next launch)", L"既定の開始ページを保存しました（次回起動時に反映）"},
+    {L"实时更新已暂停", L"即時更新已暫停", L"Updates paused", L"更新を一時停止しました"},
+    {L"已恢复实时更新", L"已恢復即時更新", L"Updates resumed", L"更新を再開しました"},
+    {L"更新间隔已设为 %d ms", L"更新間隔已設為 %d ms", L"Update interval set to %d ms", L"更新間隔を %d ms に設定しました"},
+    {L"已释放任务管理器冷内存工作集", L"已釋放工作管理員閒置記憶體", L"Released idle working set memory", L"待機メモリを解放しました"},
+    {L"已复制硬件状态摘要到剪贴板", L"已複製硬體狀態摘要到剪貼簿", L"Hardware summary copied to clipboard", L"ハードウェア概要をクリップボードにコピーしました"},
+    {L"请先选中一个服务", L"請先選取一個服務", L"Select a service first", L"先にサービスを選択してください"},
+    {L"请先选中一个进程", L"請先選取一個處理程序", L"Select a process first", L"先にプロセスを選択してください"},
+    {L"已复制 PID %u", L"已複製 PID %u", L"Copied PID %u", L"PID %u をコピーしました"},
+    {L"已恢复实时更新", L"已恢復即時更新", L"Live updates resumed", L"リアルタイム更新を再開しました"},
+    {L"界面动画：开", L"介面動畫：開", L"Animations: ON", L"アニメーション: オン"},
+    {L"界面动画：关", L"介面動畫：關", L"Animations: OFF", L"アニメーション: オフ"},
+
+    // Operation errors & status messages (process_ops / system_info)
+    {L"%s：拒绝访问（请以管理员身份运行）。", L"%s：拒絕存取（請以系統管理員身分執行）。", L"%s: Access denied (run as administrator).", L"%s: アクセスが拒否されました（管理者として実行してください）。"},
+    {L"%s：目标进程已退出。", L"%s：目標處理程序已結束。", L"%s: Target process has exited.", L"%s: 対象プロセスは既に終了しています。"},
+    {L"%s（错误码 %lu）。", L"%s（錯誤碼 %lu）。", L"%s (error %lu).", L"%s（エラー %lu）。"},
+    {L"受保护的 Windows 内核进程无法结束。", L"受保護的 Windows 核心處理程序無法結束。", L"Protected Windows kernel process cannot be terminated.", L"保護された Windows カーネル プロセスは終了できません。"},
+    {L"已阻止结束 HyperTask 自身进程。", L"已阻止結束 HyperTask 自身處理程序。", L"Blocked terminating HyperTask itself.", L"HyperTask 自身の終了をブロックしました。"},
+    {L"无法打开进程", L"無法開啟處理程序", L"Unable to open process", L"プロセスを開けません"},
+    {L"结束进程失败", L"結束處理程序失敗", L"Failed to terminate process", L"プロセスの終了に失敗しました"},
+    {L"已结束进程 PID %u", L"已結束處理程序 PID %u", L"Terminated process PID %u", L"プロセス PID %u を終了しました"},
+    {L"结束进程树失败", L"結束處理程序樹失敗", L"Failed to terminate process tree", L"プロセス ツリーの終了に失敗しました"},
+    {L"已结束进程树中共 %u 个进程", L"已結束處理程序樹中共 %u 個處理程序", L"Terminated %u processes in tree", L"プロセス ツリー内の %u 個のプロセスを終了しました"},
+    {L"（%u 个受保护）", L"（%u 個受保護）", L" (%u protected)", L"（%u 個は保護）"},
+    {L"无法结束 Windows 资源管理器", L"無法結束 Windows 檔案總管", L"Unable to stop Windows Explorer", L"エクスプローラーを停止できません"},
+    {L"结束 Windows 资源管理器失败", L"結束 Windows 檔案總管失敗", L"Failed to stop Windows Explorer", L"エクスプローラーの停止に失敗しました"},
+    {L"重启 Windows 资源管理器失败", L"重新啟動 Windows 檔案總管失敗", L"Failed to restart Windows Explorer", L"エクスプローラーの再起動に失敗しました"},
+    {L"已重新启动 Windows 资源管理器 (explorer.exe)", L"已重新啟動 Windows 檔案總管 (explorer.exe)", L"Restarted Windows Explorer (explorer.exe)", L"エクスプローラー (explorer.exe) を再起動しました"},
+    {L"无法挂起受保护进程或自身。", L"無法暫停受保護處理程序或自身。", L"Cannot suspend protected process or self.", L"保護されたプロセスまたは自身は中断できません。"},
+    {L"NtSuspendProcess 不可用。", L"NtSuspendProcess 無法使用。", L"NtSuspendProcess is unavailable.", L"NtSuspendProcess は利用できません。"},
+    {L"无法挂起进程", L"無法暫停處理程序", L"Unable to suspend process", L"プロセスを中断できません"},
+    {L"挂起进程失败。", L"暫停處理程序失敗。", L"Failed to suspend process.", L"プロセスの中断に失敗しました。"},
+    {L"已挂起进程 PID %u", L"已暫停處理程序 PID %u", L"Suspended process PID %u", L"プロセス PID %u を中断しました"},
+    {L"无法操作内核进程。", L"無法操作核心處理程序。", L"Cannot operate on kernel process.", L"カーネル プロセスは操作できません。"},
+    {L"NtResumeProcess 不可用。", L"NtResumeProcess 無法使用。", L"NtResumeProcess is unavailable.", L"NtResumeProcess は利用できません。"},
+    {L"无法恢复进程", L"無法繼續處理程序", L"Unable to resume process", L"プロセスを再開できません"},
+    {L"恢复进程失败。", L"繼續處理程序失敗。", L"Failed to resume process.", L"プロセスの再開に失敗しました。"},
+    {L"已恢复进程 PID %u", L"已繼續處理程序 PID %u", L"Resumed process PID %u", L"プロセス PID %u を再開しました"},
+    {L"无法修改内核进程优先级。", L"無法修改核心處理程序優先順序。", L"Cannot change kernel process priority.", L"カーネル プロセスの優先度は変更できません。"},
+    {L"无法设置优先级", L"無法設定優先順序", L"Unable to set priority", L"優先度を設定できません"},
+    {L"设置优先级失败", L"設定優先順序失敗", L"Failed to set priority", L"優先度の設定に失敗しました"},
+    {L"已将 PID %u 优先级设为：%s", L"已將 PID %u 優先順序設為：%s", L"Set PID %u priority to: %s", L"PID %u の優先度を変更: %s"},
+    {L"无法对该进程切换效率模式。", L"無法對該處理程序切換效率模式。", L"Cannot toggle Efficiency mode for this process.", L"このプロセスでは効率モードを切り替えられません。"},
+    {L"无法切换效率模式", L"無法切換效率模式", L"Unable to toggle Efficiency mode", L"効率モードを切り替えられません"},
+    {L"效率模式设置失败", L"效率模式設定失敗", L"Failed to set Efficiency mode", L"効率モードの設定に失敗しました"},
+    {L"已为 PID %u 启用效率模式 (EcoQoS)", L"已為 PID %u 啟用效率模式 (EcoQoS)", L"Enabled Efficiency mode (EcoQoS) for PID %u", L"PID %u の効率モード (EcoQoS) を有効化"},
+    {L"已关闭 PID %u 的效率模式", L"已關閉 PID %u 的效率模式", L"Disabled Efficiency mode for PID %u", L"PID %u の効率モードを無効化"},
+    {L"无效的进程或处理器掩码。", L"無效的處理程序或處理器遮罩。", L"Invalid process or processor mask.", L"無効なプロセスまたはプロセッサ マスクです。"},
+    {L"无法修改相关性", L"無法修改親和性", L"Unable to change affinity", L"関係を設定できません"},
+    {L"设置处理器相关性失败", L"設定處理器親和性失敗", L"Failed to set processor affinity", L"プロセッサの関係の設定に失敗しました"},
+    {L"已更新 PID %u 的 CPU 相关性", L"已更新 PID %u 的 CPU 親和性", L"Updated CPU affinity for PID %u", L"PID %u の CPU 関係を更新しました"},
+    {L"无法读取该进程的处理器相关性（受保护进程需管理员权限）。", L"無法讀取該處理程序的處理器親和性（受保護處理程序需系統管理員權限）。", L"Unable to read processor affinity (protected processes require admin).", L"プロセッサの関係を読み取れません（保護プロセスには管理者権限が必要）。"},
+    {L"无法创建相关性设置窗口。", L"無法建立親和性設定視窗。", L"Unable to create affinity dialog.", L"関係の設定ダイアログを作成できません。"},
+    {L"已取消相关性修改", L"已取消親和性修改", L"Affinity change cancelled", L"関係の変更をキャンセルしました"},
+    {L"无法查询映像路径", L"無法查詢映像路徑", L"Unable to query image path", L"イメージ パスを取得できません"},
+    {L"无法获取映像路径", L"無法取得映像路徑", L"Unable to get image path", L"イメージ パスを取得できません"},
+    {L"打开资源管理器失败。", L"開啟檔案總管失敗。", L"Failed to open Explorer.", L"エクスプローラーの起動に失敗しました。"},
+    {L"已打开文件所在位置 (PID %u)", L"已開啟檔案位置 (PID %u)", L"Opened file location (PID %u)", L"ファイルの場所を開きました (PID %u)"},
+    {L"无法查询进程文件属性", L"無法查詢處理程序檔案內容", L"Unable to query process file properties", L"ファイルのプロパティを取得できません"},
+    {L"映像路径不可用", L"映像路徑無法使用", L"Image path unavailable", L"イメージ パスは利用できません"},
+    {L"打开文件属性对话框失败。", L"開啟檔案內容對話方塊失敗。", L"Failed to open file properties dialog.", L"プロパティ ダイアログを開けません。"},
+    {L"已打开属性窗口", L"已開啟內容視窗", L"Opened properties window", L"プロパティ ウィンドウを開きました"},
+    {L"无效进程名。", L"無效的處理程序名稱。", L"Invalid process name.", L"無効なプロセス名です。"},
+    {L"已在浏览器中搜索：%s", L"已在瀏覽器中搜尋：%s", L"Searched online for: %s", L"ブラウザーで検索: %s"},
+    {L"无法获取当前可执行文件路径。", L"無法取得目前執行檔路徑。", L"Unable to get current executable path.", L"実行ファイルのパスを取得できません。"},
+    {L"写入系统替换注册表需要管理员权限。", L"寫入系統取代登錄需要系統管理員權限。", L"Administrator privileges are required to replace Task Manager.", L"置き換え設定には管理者権限が必要です。"},
+    {L"设置 IFEO Debugger 失败。", L"設定 IFEO Debugger 失敗。", L"Failed to set IFEO Debugger.", L"IFEO Debugger の設定に失敗しました。"},
+    {L"已替换系统任务管理器（Ctrl+Shift+Esc / 任务栏 / taskmgr 均已接管）", L"已取代系統工作管理員（Ctrl+Shift+Esc / 工作列 / taskmgr 均已接管）", L"Replaced Windows Task Manager (Ctrl+Shift+Esc / Taskbar / taskmgr)", L"Windows タスク マネージャーを置き換えました"},
+    {L"已还原为 Windows 默认任务管理器", L"已還原為 Windows 預設工作管理員", L"Restored default Windows Task Manager", L"既定の Windows タスク マネージャーに戻しました"},
+    {L"还原系统任务管理器需要管理员权限。", L"還原系統工作管理員需要系統管理員權限。", L"Administrator privileges are required to restore Task Manager.", L"復元には管理者権限が必要です。"},
+    {L"无法定位可执行文件。", L"無法定位執行檔。", L"Unable to locate executable.", L"実行ファイルが見つかりません。"},
+    {L"用户已取消 UAC 管理员授权。", L"使用者已取消 UAC 系統管理員授權。", L"UAC elevation was cancelled.", L"UAC 昇格がキャンセルされました。"},
+    {L"请求管理员权限失败。", L"要求系統管理員權限失敗。", L"Failed to request administrator privileges.", L"管理者権限の要求に失敗しました。"},
+    {L"已通过管理员授权替换系统任务管理器", L"已透過系統管理員授權取代系統工作管理員", L"Replaced Windows Task Manager with admin privileges", L"管理者権限でタスク マネージャーを置き換えました"},
+    {L"修改系统任务管理器替换状态失败。", L"修改系統工作管理員取代狀態失敗。", L"Failed to change Task Manager replacement state.", L"置き換え状態の変更に失敗しました。"},
+    {L"取消或无法以管理员身份重启。", L"取消或無法以系統管理員身分重啟。", L"Cancelled or unable to restart as administrator.", L"管理者としての再起動をキャンセルまたは失敗しました。"},
+    {L"正在以管理员身份重启...", L"正在以系統管理員身分重啟...", L"Restarting as administrator...", L"管理者として再起動中..."},
+    {L"修改系统级启动项需要管理员权限。", L"修改系統層級啟動項需要系統管理員權限。", L"Administrator privileges are required for all-user startup apps.", L"全ユーザーのスタートアップ変更には管理者権限が必要です。"},
+    {L"写入启动项状态失败。", L"寫入啟動項狀態失敗。", L"Failed to update startup item state.", L"スタートアップ状態の書き込みに失敗しました。"},
+    {L"已启用启动项：%s", L"已啟用啟動項：%s", L"Enabled startup app: %s", L"スタートアップを有効化: %s"},
+    {L"已禁用启动项：%s", L"已停用啟動項：%s", L"Disabled startup app: %s", L"スタートアップを無効化: %s"},
+    {L"无法打开服务控制管理器。", L"無法開啟服務控制管理員。", L"Unable to open Service Control Manager.", L"サービス コントロール マネージャーを開けません。"},
+    {L"控制服务需要管理员权限。", L"控制服務需要系統管理員權限。", L"Administrator privileges are required to control services.", L"サービス操作には管理者権限が必要です。"},
+    {L"无法打开目标服务。", L"無法開啟目標服務。", L"Unable to open target service.", L"対象サービスを開けません。"},
+    {L"拒绝访问（需要管理员权限）。", L"拒絕存取（需要系統管理員權限）。", L"Access denied (administrator privileges required).", L"アクセスが拒否されました（管理者権限が必要）。"},
+    {L"服务操作失败（错误码 %lu）。", L"服務操作失敗（錯誤碼 %lu）。", L"Service operation failed (error %lu).", L"サービス操作に失敗しました（エラー %lu）。"},
+    {L"已启动服务：%s", L"已啟動服務：%s", L"Started service: %s", L"サービスを開始: %s"},
+    {L"已停止服务：%s", L"已停止服務：%s", L"Stopped service: %s", L"サービスを停止: %s"},
+    {L"已重启服务：%s", L"已重新啟動服務：%s", L"Restarted service: %s", L"サービスを再起動: %s"},
 };
+
+static_assert(sizeof(kTable) / sizeof(kTable[0]) == static_cast<size_t>(S::Count),
+              "kTable row count must match i18n::S::Count");
+
+inline std::atomic<uint8_t>& active_lang_atom() noexcept {
+    static std::atomic<uint8_t> v{static_cast<uint8_t>(Lang::ZhCN)};
+    return v;
+}
+
+[[nodiscard]] inline Lang active_lang() noexcept {
+    return static_cast<Lang>(active_lang_atom().load(std::memory_order_relaxed));
+}
+
+inline void set_active_lang(Lang lang) noexcept {
+    active_lang_atom().store(static_cast<uint8_t>(lang), std::memory_order_relaxed);
+}
+
+[[nodiscard]] inline const wchar_t* tr(Lang lang, S id) noexcept;
+
+[[nodiscard]] inline const wchar_t* tr_active(S id) noexcept {
+    return tr(active_lang(), id);
+}
+
+[[nodiscard]] inline std::string wide_to_utf8_str(const wchar_t* src) {
+    if (!src || !src[0]) return {};
+    const int needed = WideCharToMultiByte(CP_UTF8, 0, src, -1, nullptr, 0, nullptr, nullptr);
+    if (needed <= 0) return {};
+    std::string out(static_cast<size_t>(needed), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, src, -1, out.data(), needed, nullptr, nullptr);
+    if (!out.empty() && out.back() == '\0') out.pop_back();
+    return out;
+}
+
+[[nodiscard]] inline std::string tr_utf8(Lang lang, S id) {
+    return wide_to_utf8_str(tr(lang, id));
+}
+
+[[nodiscard]] inline std::string tr_active_utf8(S id) {
+    return tr_utf8(active_lang(), id);
+}
+
+[[nodiscard]] inline const char* priority_utf8(Lang lang, uint8_t idx) noexcept {
+    static constexpr const char* kRows[6][4] = {
+        {"低", "低", "Low", "低"},
+        {"低于正常", "低於標準", "Below normal", "通常以下"},
+        {"正常", "標準", "Normal", "通常"},
+        {"高于正常", "高於標準", "Above normal", "通常以上"},
+        {"高", "高", "High", "高"},
+        {"实时", "即時", "Realtime", "リアルタイム"},
+    };
+    const size_t li = static_cast<size_t>(lang);
+    if (idx >= 6 || li >= 4) return "—";
+    return kRows[idx][li];
+}
+
+[[nodiscard]] inline const char* proc_status_utf8(Lang lang, uint8_t idx) noexcept {
+    static constexpr const char* kRows[5][4] = {
+        {"正在运行", "執行中", "Running", "実行中"},
+        {"已挂起", "已暫停", "Suspended", "中断"},
+        {"高占用", "高使用率", "High", "高負荷"},
+        {"系统", "系統", "System", "システム"},
+        {"效率模式", "效率模式", "Efficiency", "効率モード"},
+    };
+    const size_t li = static_cast<size_t>(lang);
+    const size_t c = li < 4 ? li : 0;
+    return (idx < 5) ? kRows[idx][c] : kRows[0][c];
+}
+
+[[nodiscard]] inline const char* svc_state_utf8(Lang lang, uint8_t idx) noexcept {
+    static constexpr const char* kRows[6][4] = {
+        {"正在运行", "執行中", "Running", "実行中"},
+        {"已停止", "已停止", "Stopped", "停止"},
+        {"已暂停", "已暫停", "Paused", "一時停止"},
+        {"正在启动", "正在啟動", "Starting", "開始中"},
+        {"正在停止", "正在停止", "Stopping", "停止中"},
+        {"未知", "未知", "Unknown", "不明"},
+    };
+    const size_t li = static_cast<size_t>(lang);
+    const size_t c = li < 4 ? li : 0;
+    return (idx < 6) ? kRows[idx][c] : kRows[5][c];
+}
 
 [[nodiscard]] inline const wchar_t* tr(Lang lang, S id) noexcept {
     const size_t r = static_cast<size_t>(id);
