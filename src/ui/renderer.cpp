@@ -1385,18 +1385,30 @@ void Renderer::draw_icon(theme::lucide::IconId icon, RectF rect, theme::Color co
     const uint32_t ca = color.a8();
 
     constexpr int kSz = theme::lucide::kIconMaskSize;
-    const uint8_t* mask = theme::lucide::kIconMasks[idx];
-    for (int i = 0; i < kSz * kSz; ++i) {
-        const uint32_t a = (static_cast<uint32_t>(mask[i]) * ca + 127u) / 255u;
-        if (a == 0) {
-            icon_pixels_[i] = 0;
+    constexpr int kTotal = kSz * kSz;
+    const uint32_t begin_off = theme::lucide::kIconMaskOffsets[idx];
+    const uint32_t end_off = theme::lucide::kIconMaskOffsets[idx + 1];
+    uint32_t pos = begin_off;
+    int i = 0;
+    while (i < kTotal && pos < end_off) {
+        const uint8_t v = theme::lucide::kIconMaskRle[pos++];
+        if (v == 0) {
+            const uint8_t run = (pos < end_off) ? theme::lucide::kIconMaskRle[pos++] : 0;
+            const int stop = std::min(kTotal, i + static_cast<int>(run));
+            while (i < stop) icon_pixels_[i++] = 0;
         } else {
-            const uint32_t pr = (r * a + 127u) / 255u;
-            const uint32_t pg = (g * a + 127u) / 255u;
-            const uint32_t pb = (b * a + 127u) / 255u;
-            icon_pixels_[i] = (a << 24) | (pr << 16) | (pg << 8) | pb;
+            const uint32_t a = (static_cast<uint32_t>(v) * ca + 127u) / 255u;
+            if (a == 0) {
+                icon_pixels_[i++] = 0;
+            } else {
+                const uint32_t pr = (r * a + 127u) / 255u;
+                const uint32_t pg = (g * a + 127u) / 255u;
+                const uint32_t pb = (b * a + 127u) / 255u;
+                icon_pixels_[i++] = (a << 24) | (pr << 16) | (pg << 8) | pb;
+            }
         }
     }
+    while (i < kTotal) icon_pixels_[i++] = 0;
 
     BLENDFUNCTION bf{};
     bf.BlendOp = AC_SRC_OVER;

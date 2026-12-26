@@ -38,14 +38,14 @@ $archFlags = if ($isArm64) {
 
 $optFlags = if ($Release) {
     if ($isArm64) {
-        @("-Os", "-DNDEBUG", "-flto",
+        @("-Oz", "-DNDEBUG", "-flto",
           "-fno-exceptions", "-fno-rtti", "-fno-threadsafe-statics",
           "-fno-unwind-tables", "-fno-asynchronous-unwind-tables", "-fno-ident",
           "-ffunction-sections", "-fdata-sections", "-fmerge-all-constants",
           "-Wl,--gc-sections", "-Wl,--icf=all", "-Wl,--strip-all",
           "-Xlinker", "--stack", "-Xlinker", "524288,16384")
     } else {
-        @("-Os", "-DNDEBUG") + $archFlags + @(
+        @("-Oz", "-DNDEBUG") + $archFlags + @(
           "-fno-exceptions", "-fno-rtti", "-fno-threadsafe-statics",
           "-fno-unwind-tables", "-fno-asynchronous-unwind-tables", "-fno-ident",
           "-ffunction-sections", "-fdata-sections", "-fmerge-all-constants", "-s",

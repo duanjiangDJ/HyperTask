@@ -460,6 +460,7 @@ private:
     uint64_t toast_expire_tick_ = 0;
 
     RectF search_rect_{};
+    RectF cap_pin_rect_{};
     RectF cap_min_rect_{};
     RectF cap_max_rect_{};
     RectF cap_close_rect_{};

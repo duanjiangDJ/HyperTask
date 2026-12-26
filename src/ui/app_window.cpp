@@ -94,6 +94,7 @@ enum HitKind : int {
     HitHotkeyReset = 55,
     HitSetStartPage = 56,
     HitToggleSmoothGraphs = 57,
+    HitCapPin = 58,
 };
 
 enum ContextMenuId : UINT {
@@ -448,6 +449,7 @@ AppWindow::AppWindow() {
     }
     animations_enabled_ = (i18n::load_pref_u32(L"Animations", def_anim ? 1u : 0u) != 0u);
     smooth_graphs_enabled_ = (i18n::load_pref_u32(L"SmoothGraphs", 1u) != 0u);
+    always_on_top_ = (i18n::load_pref_u32(L"AlwaysOnTop", 0u) != 0u);
     expand_groups_by_default_ = (i18n::load_pref_u32(L"ExpandGroupsDefault", 0u) != 0u);
     load_hotkeys();
     is_admin_ = core::is_current_process_elevated();
@@ -828,6 +830,9 @@ bool AppWindow::create(HINSTANCE instance, int show_cmd, int initial_tab) {
     start_sampler_thread();
 
     ShowWindow(hwnd_, show_cmd);
+    if (always_on_top_) {
+        SetWindowPos(hwnd_, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
     update_smooth_graph_pacer();
     if (bench_mode_ && bench_window_qpc_ == 0) {
         LARGE_INTEGER now{};
@@ -895,7 +900,8 @@ LRESULT AppWindow::handle_nchittest(POINT screen_pt) const {
     if (dy >= 0.0f && dy < tb_h) {
         if (point_in_rect(dx, dy, cap_close_rect_) ||
             point_in_rect(dx, dy, cap_max_rect_) ||
-            point_in_rect(dx, dy, cap_min_rect_)) {
+            point_in_rect(dx, dy, cap_min_rect_) ||
+            point_in_rect(dx, dy, cap_pin_rect_)) {
             return HTCLIENT;
         }
         if (in_summary) {
@@ -1180,7 +1186,10 @@ LRESULT AppWindow::handle_message(UINT msg, WPARAM wp, LPARAM lp) {
 
 void AppWindow::set_always_on_top(bool on) {
     always_on_top_ = on;
-    SetWindowPos(hwnd_, on ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+    i18n::save_pref_u32(L"AlwaysOnTop", on ? 1u : 0u);
+    if (hwnd_) {
+        SetWindowPos(hwnd_, on ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+    }
 }
 
 static BOOL lazy_shell_notify_icon(DWORD msg, NOTIFYICONDATAW* nid) {
@@ -2515,6 +2524,11 @@ void AppWindow::on_left_down(float x, float y, bool double_click) {
         pressed_hit_param_ = it->param;
         pressed_hit_extra_ = it->extra;
         switch (it->kind) {
+            case HitCapPin:
+                set_always_on_top(!always_on_top_);
+                show_toast(i18n::tr_utf8(lang_, always_on_top_ ? i18n::S::ToastAlwaysOnTopOn : i18n::S::ToastAlwaysOnTopOff));
+                InvalidateRect(hwnd_, nullptr, FALSE);
+                return;
             case HitCapMin:
                 ShowWindow(hwnd_, SW_MINIMIZE);
                 return;
@@ -3654,14 +3668,20 @@ void AppWindow::draw_titlebar(const theme::SemanticTheme& t, float w) {
     cap_close_rect_ = make_rect(w - bw, 0.0f, w, kTitleBarHeight - 1.0f);
     cap_max_rect_ = make_rect(w - bw * 2.0f, 0.0f, w - bw, kTitleBarHeight - 1.0f);
     cap_min_rect_ = make_rect(w - bw * 3.0f, 0.0f, w - bw * 2.0f, kTitleBarHeight - 1.0f);
+    cap_pin_rect_ = make_rect(w - bw * 4.0f, 0.0f, w - bw * 3.0f, kTitleBarHeight - 1.0f);
 
+    const bool hov_pin = point_in_rect(hover_x_, hover_y_, cap_pin_rect_);
     const bool hov_min = point_in_rect(hover_x_, hover_y_, cap_min_rect_);
     const bool hov_max = point_in_rect(hover_x_, hover_y_, cap_max_rect_);
     const bool hov_cls = point_in_rect(hover_x_, hover_y_, cap_close_rect_);
+    const bool prs_pin = is_pressed(HitCapPin);
     const bool prs_min = is_pressed(HitCapMin);
     const bool prs_max = is_pressed(HitCapMax);
     const bool prs_cls = is_pressed(HitCapClose);
 
+    if (prs_pin) renderer_.fill_rect(cap_pin_rect_, t.surface_selected);
+    else if (hov_pin) renderer_.fill_rect(cap_pin_rect_, t.surface_hover);
+    else if (always_on_top_) renderer_.fill_rect(cap_pin_rect_, theme::with_alpha(t.accent, 0.16f));
     if (prs_min) renderer_.fill_rect(cap_min_rect_, t.surface_selected);
     else if (hov_min) renderer_.fill_rect(cap_min_rect_, t.surface_hover);
     if (prs_max) renderer_.fill_rect(cap_max_rect_, t.surface_selected);
@@ -3670,6 +3690,12 @@ void AppWindow::draw_titlebar(const theme::SemanticTheme& t, float w) {
     else if (hov_cls) renderer_.fill_rect(cap_close_rect_, theme::Color{0.77f, 0.17f, 0.11f, 1.0f});
 
     const float cy = kTitleBarHeight * 0.5f;
+    const float pcx = (cap_pin_rect_.left + cap_pin_rect_.right) * 0.5f;
+    const theme::Color pin_col = always_on_top_ ? t.accent : (hov_pin ? t.text_primary : t.text_secondary);
+    renderer_.draw_icon(theme::lucide::IconId::Pin, make_rect(pcx - 7.0f, cy - 7.0f, pcx + 7.0f, cy + 7.0f), pin_col, 1.5f);
+    if (always_on_top_) {
+        renderer_.fill_rect(make_rect(cap_pin_rect_.left + 12.0f, cap_pin_rect_.bottom - 2.0f, cap_pin_rect_.right - 12.0f, cap_pin_rect_.bottom), t.accent);
+    }
     renderer_.draw_line(cap_min_rect_.left + 18.0f, cy, cap_min_rect_.right - 18.0f, cy, t.text_primary, 1.15f);
     const float mx = cap_max_rect_.left + 18.0f;
     if (IsZoomed(hwnd_)) {
@@ -3684,11 +3710,12 @@ void AppWindow::draw_titlebar(const theme::SemanticTheme& t, float w) {
     renderer_.draw_line(cx, cy - 5.0f, cx + 10.0f, cy + 5.0f, x_col, 1.25f);
     renderer_.draw_line(cx + 10.0f, cy - 5.0f, cx, cy + 5.0f, x_col, 1.25f);
 
+    add_hit(cap_pin_rect_, HitCapPin);
     add_hit(cap_min_rect_, HitCapMin);
     add_hit(cap_max_rect_, HitCapMax);
     add_hit(cap_close_rect_, HitCapClose);
 
-    const float max_search_right = cap_min_rect_.left - 18.0f;
+    const float max_search_right = cap_pin_rect_.left - 18.0f;
     const float min_search_left = std::max(current_rail_width() + 12.0f, left_end_x + 12.0f);
     const float avail_w = max_search_right - min_search_left;
     if (avail_w >= 160.0f) {
@@ -3870,6 +3897,7 @@ void AppWindow::draw_summary_view(const theme::SemanticTheme& t, float w, float 
     const wchar_t* mode_title = (summary_mode_ == SummaryMode::Overview) ? L(i18n::S::PerfSummaryOverview) : L(i18n::S::PerfSummaryGraph);
     renderer_.draw_text(mode_title, make_rect(28.0f, 0.0f, summary_btn1_rect_.left - 6.0f, kSummaryBarHeight), t.text_primary, FontStyle::SmallBold);
 
+    cap_pin_rect_ = make_rect(0, 0, 0, 0);
     cap_min_rect_ = make_rect(0, 0, 0, 0);
     cap_max_rect_ = make_rect(0, 0, 0, 0);
 

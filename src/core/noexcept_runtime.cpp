@@ -120,9 +120,25 @@ HT_USED [[noreturn]] void __throw_runtime_error(const char*) { fatal_oom_or_cont
 HT_USED [[noreturn]] void __throw_overflow_error(const char*) { fatal_oom_or_contract(); }
 HT_USED [[noreturn]] void __throw_underflow_error(const char*) { fatal_oom_or_contract(); }
 HT_USED [[noreturn]] void __throw_bad_function_call() { fatal_oom_or_contract(); }
+HT_USED [[noreturn]] void terminate() noexcept { fatal_oom_or_contract(); }
 } // namespace std
 
-#if defined(__SEH__)
+extern "C" HT_USED void* __cxa_allocate_exception(std::size_t) noexcept {
+    fatal_oom_or_contract();
+}
+extern "C" HT_USED void __cxa_free_exception(void*) noexcept {}
+extern "C" HT_USED [[noreturn]] void __cxa_throw(void*, void*, void (*)(void*)) {
+    fatal_oom_or_contract();
+}
+extern "C" HT_USED void* __cxa_begin_catch(void*) noexcept {
+    fatal_oom_or_contract();
+}
+extern "C" HT_USED void __cxa_end_catch() noexcept {}
+extern "C" HT_USED [[noreturn]] void __cxa_rethrow() {
+    fatal_oom_or_contract();
+}
+
+#if defined(_WIN64) && !defined(__aarch64__)
 extern "C" HT_USED int __gxx_personality_seh0(void*, void*, void*, void*) {
     return 1; // ExceptionContinueSearch
 }
