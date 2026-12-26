@@ -701,10 +701,12 @@ struct MultiDiskPerfMonitor {
         if (d_query > 0) {
             const double idle_ratio = (d_idle >= 0) ? (static_cast<double>(d_idle) / static_cast<double>(d_query)) : 0.0;
             disk_hw.active_percent = static_cast<float>(std::clamp((1.0 - idle_ratio) * 100.0, 0.0, 100.0));
+        } else {
+            disk_hw.active_percent = 0.0f;
         }
 
-        const uint64_t d_read_cnt = static_cast<uint64_t>(cur.ReadCount - ref.perf.ReadCount);
-        const uint64_t d_write_cnt = static_cast<uint64_t>(cur.WriteCount - ref.perf.WriteCount);
+        const uint64_t d_read_cnt = (cur.ReadCount >= ref.perf.ReadCount) ? static_cast<uint64_t>(cur.ReadCount - ref.perf.ReadCount) : 0ULL;
+        const uint64_t d_write_cnt = (cur.WriteCount >= ref.perf.WriteCount) ? static_cast<uint64_t>(cur.WriteCount - ref.perf.WriteCount) : 0ULL;
         const uint64_t d_ops = d_read_cnt + d_write_cnt;
         if (d_ops > 0) {
             const int64_t d_rt = (cur.ReadTime.QuadPart >= ref.perf.ReadTime.QuadPart)
@@ -717,14 +719,26 @@ struct MultiDiskPerfMonitor {
             disk_hw.avg_response_ms = 0.0f;
         }
 
+        constexpr uint64_t kMaxDiskBps = 100'000'000'000ULL; // 100 GB/s sanity ceiling
         const double dt_sec = (d_query > 0) ? (static_cast<double>(d_query) / 10'000'000.0) : qpc_sec;
         if (dt_sec > 0.005 && dt_sec < 30.0) {
             const uint64_t dr = (cur.BytesRead.QuadPart >= ref.perf.BytesRead.QuadPart)
                                     ? static_cast<uint64_t>(cur.BytesRead.QuadPart - ref.perf.BytesRead.QuadPart) : 0ULL;
             const uint64_t dw = (cur.BytesWritten.QuadPart >= ref.perf.BytesWritten.QuadPart)
                                     ? static_cast<uint64_t>(cur.BytesWritten.QuadPart - ref.perf.BytesWritten.QuadPart) : 0ULL;
-            disk_hw.read_bps = static_cast<uint64_t>(static_cast<double>(dr) / dt_sec);
-            disk_hw.write_bps = static_cast<uint64_t>(static_cast<double>(dw) / dt_sec);
+            const uint64_t rbps = static_cast<uint64_t>(static_cast<double>(dr) / dt_sec);
+            const uint64_t wbps = static_cast<uint64_t>(static_cast<double>(dw) / dt_sec);
+            if (rbps > kMaxDiskBps || wbps > kMaxDiskBps) {
+                disk_hw.read_bps = 0;
+                disk_hw.write_bps = 0;
+                disk_hw.active_percent = 0.0f;
+                st.ring[0] = SnapSlot{now_t, cur};
+                st.head = 0;
+                st.count = 1;
+                return true;
+            }
+            disk_hw.read_bps = rbps;
+            disk_hw.write_bps = wbps;
         } else {
             disk_hw.read_bps = 0;
             disk_hw.write_bps = 0;
@@ -838,11 +852,22 @@ struct MultiNicMonitor {
             }
             const auto& ref = st->ring[ref_idx];
             const double win_sec = (now_t > ref.qpc_us) ? (static_cast<double>(now_t - ref.qpc_us) / 1'000'000.0) : 0.0;
+            const uint64_t max_nic_bps = std::max<uint64_t>(n.link_speed_bps / 4ULL, 12'500'000'000ULL);
             if (win_sec > 0.005 && win_sec < 30.0) {
                 const uint64_t drx = (row.InOctets >= ref.rx) ? (row.InOctets - ref.rx) : 0ULL;
                 const uint64_t dtx = (row.OutOctets >= ref.tx) ? (row.OutOctets - ref.tx) : 0ULL;
-                n.rx_bps = static_cast<uint64_t>(static_cast<double>(drx) / win_sec);
-                n.tx_bps = static_cast<uint64_t>(static_cast<double>(dtx) / win_sec);
+                const uint64_t rbps = static_cast<uint64_t>(static_cast<double>(drx) / win_sec);
+                const uint64_t tbps = static_cast<uint64_t>(static_cast<double>(dtx) / win_sec);
+                if (rbps > max_nic_bps || tbps > max_nic_bps) {
+                    n.rx_bps = 0;
+                    n.tx_bps = 0;
+                    st->ring[0] = SnapSlot{now_t, row.InOctets, row.OutOctets};
+                    st->head = 0;
+                    st->count = 1;
+                    continue;
+                }
+                n.rx_bps = rbps;
+                n.tx_bps = tbps;
             } else {
                 n.rx_bps = 0;
                 n.tx_bps = 0;
@@ -1281,7 +1306,9 @@ struct PdhGpuNpuMonitor {
                             s_cached_mem[s_cached_mem_cnt] = LuidMem{luid, 0, 0};
                             ++s_cached_mem_cnt;
                         }
-                        const uint64_t v = items[i].FmtValue.largeValue > 0 ? static_cast<uint64_t>(items[i].FmtValue.largeValue) : 0ULL;
+                        constexpr LONGLONG kMaxVramBytes = (1LL << 46); // 64 TB sanity ceiling
+                        const LONGLONG raw_v = items[i].FmtValue.largeValue;
+                        const uint64_t v = (raw_v > 0 && raw_v < kMaxVramBytes) ? static_cast<uint64_t>(raw_v) : 0ULL;
                         if (is_ded) s_cached_mem[slot].ded = v;
                         else s_cached_mem[slot].shr = v;
                     }
@@ -1372,7 +1399,7 @@ struct PdhGpuNpuMonitor {
                         const wchar_t* name = items[i].szName;
                         if (!name) continue;
                         const double raw_v = items[i].FmtValue.doubleValue;
-                        const double val = (std::isfinite(raw_v) && raw_v > 0.001) ? raw_v : 0.0;
+                        const double val = (std::isfinite(raw_v) && raw_v > 0.001) ? std::min(raw_v, 100.0) : 0.0;
 
                         char ekey[32]{};
                         if (parse_engtype_key(name, ekey, sizeof(ekey)) == 0) continue;
@@ -1631,15 +1658,24 @@ struct TcpPidNetMonitor {
     };
 
     static constexpr size_t kNetAnchorCap = 4;
+    static constexpr uint64_t kMaxConnCounterBytes = (1ULL << 50); // 1 PB sanity ceiling per connection
+    struct ConnBytes {
+        uint64_t in_bytes = 0;
+        uint64_t out_bytes = 0;
+    };
+    struct EnabledState {
+        uint32_t gen = 0;
+        bool active = false;
+    };
     struct NetAnchor {
         uint64_t qpc = 0;
-        std::unordered_map<ConnKey, uint64_t, ConnKeyHash> conns;
+        std::unordered_map<ConnKey, ConnBytes, ConnKeyHash> conns;
     };
 
     std::array<NetAnchor, kNetAnchorCap> anchors_;
     size_t anchor_head_ = 0;
     size_t anchor_count_ = 0;
-    std::unordered_map<ConnKey, uint32_t, ConnKeyHash> enabled_conns;
+    std::unordered_map<ConnKey, EnabledState, ConnKeyHash> enabled_conns;
     std::vector<BYTE> v4_buf;
     std::vector<BYTE> v6_buf;
     double qpc_freq = 0.0;
@@ -1660,7 +1696,7 @@ struct TcpPidNetMonitor {
         enabled_conns.clear();
     }
 
-    void poll(std::unordered_map<uint32_t, uint64_t>& out_pid_bps) {
+    void poll(std::unordered_map<uint32_t, uint64_t>& out_pid_bps, uint64_t max_phys_net_bps = 1'250'000'000ULL) {
         if (qpc_freq == 0.0) {
             LARGE_INTEGER f{};
             QueryPerformanceFrequency(&f);
@@ -1673,6 +1709,16 @@ struct TcpPidNetMonitor {
         QueryPerformanceCounter(&now);
         const uint64_t now_qpc = static_cast<uint64_t>(now.QuadPart);
         ++gen;
+
+        // Sleep / hibernation / clock jump guard: discard stale anchors cleanly
+        if (anchor_count_ > 0) {
+            const uint64_t head_qpc = anchors_[anchor_head_].qpc;
+            const double head_gap = (now_qpc >= head_qpc) ? static_cast<double>(now_qpc - head_qpc) / qpc_freq : 999.0;
+            if (now_qpc < head_qpc || head_gap > 30.0) {
+                anchor_head_ = 0;
+                anchor_count_ = 0;
+            }
+        }
 
         // 4-slot staggered sliding anchor ring: commits a new anchor every >=150ms and diffs against
         // the newest anchor aged >=300ms (falling back to oldest during initial startup) -> true 30Hz smooth per-PID Net!
@@ -1739,29 +1785,50 @@ struct TcpPidNetMonitor {
                     row.dwRemoteAddr = r.dwRemoteAddr;
                     row.dwRemotePort = r.dwRemotePort;
 
+                    bool estats_active = false;
                     auto en_it = enabled_conns.find(key);
                     if (en_it == enabled_conns.end()) {
                         TCP_ESTATS_DATA_RW_v0 rw{};
                         rw.EnableCollection = TRUE;
-                        SetPerTcpConnectionEStats(&row, TcpConnectionEstatsData, reinterpret_cast<PUCHAR>(&rw), 0, sizeof(rw), 0);
-                        enabled_conns.emplace(key, gen);
+                        const DWORD set_rc = SetPerTcpConnectionEStats(
+                            &row, TcpConnectionEstatsData, reinterpret_cast<PUCHAR>(&rw), 0, sizeof(rw), 0);
+                        estats_active = (set_rc == NO_ERROR);
+                        enabled_conns.emplace(key, EnabledState{gen, estats_active});
                     } else {
-                        en_it->second = gen;
+                        en_it->second.gen = gen;
+                        estats_active = en_it->second.active;
                     }
+                    if (!estats_active) continue;
 
+                    TCP_ESTATS_DATA_RW_v0 rw_out{};
                     TCP_ESTATS_DATA_ROD_v0 rod{};
-                    if (GetPerTcpConnectionEStats(&row, TcpConnectionEstatsData, nullptr, 0, 0, nullptr, 0, 0,
+                    if (GetPerTcpConnectionEStats(&row, TcpConnectionEstatsData,
+                                                  reinterpret_cast<PUCHAR>(&rw_out), 0, sizeof(rw_out),
+                                                  nullptr, 0, 0,
                                                   reinterpret_cast<PUCHAR>(&rod), 0, sizeof(rod)) == NO_ERROR) {
-                        const uint64_t cur_bytes = static_cast<uint64_t>(rod.DataBytesIn) + static_cast<uint64_t>(rod.DataBytesOut);
-                        if (ref_anchor && win_sec > 0.025) {
+                        const bool col_on = (rw_out.EnableCollection != 0);
+                        const uint64_t cur_in = static_cast<uint64_t>(rod.DataBytesIn);
+                        const uint64_t cur_out = static_cast<uint64_t>(rod.DataBytesOut);
+                        if (!col_on || cur_in >= kMaxConnCounterBytes || cur_out >= kMaxConnCounterBytes) continue;
+
+                        bool store_ok = true;
+                        if (ref_anchor) {
                             auto it = ref_anchor->conns.find(key);
-                            if (it != ref_anchor->conns.end() && cur_bytes > it->second) {
-                                const uint64_t bps = static_cast<uint64_t>(static_cast<double>(cur_bytes - it->second) / win_sec);
-                                out_pid_bps[r.dwOwningPid] += bps;
+                            if (it != ref_anchor->conns.end()) {
+                                bool valid = false;
+                                const uint64_t bps = compute_tcp_estats_conn_bps(
+                                    col_on, it->second.in_bytes, it->second.out_bytes,
+                                    cur_in, cur_out, win_sec, max_phys_net_bps, valid);
+                                if (valid) {
+                                    uint64_t& slot = out_pid_bps[r.dwOwningPid];
+                                    slot = std::min(max_phys_net_bps, slot + bps);
+                                } else {
+                                    store_ok = false;
+                                }
                             }
                         }
-                        if (dst_anchor) {
-                            dst_anchor->conns.emplace(key, cur_bytes);
+                        if (dst_anchor && store_ok) {
+                            dst_anchor->conns.emplace(key, ConnBytes{cur_in, cur_out});
                         }
                     }
                 }
@@ -1801,29 +1868,50 @@ struct TcpPidNetMonitor {
                     row.dwRemoteScopeId = r.dwRemoteScopeId;
                     row.dwRemotePort = r.dwRemotePort;
 
+                    bool estats_active = false;
                     auto en_it = enabled_conns.find(key);
                     if (en_it == enabled_conns.end()) {
                         TCP_ESTATS_DATA_RW_v0 rw{};
                         rw.EnableCollection = TRUE;
-                        SetPerTcp6ConnectionEStats(&row, TcpConnectionEstatsData, reinterpret_cast<PUCHAR>(&rw), 0, sizeof(rw), 0);
-                        enabled_conns.emplace(key, gen);
+                        const DWORD set_rc = SetPerTcp6ConnectionEStats(
+                            &row, TcpConnectionEstatsData, reinterpret_cast<PUCHAR>(&rw), 0, sizeof(rw), 0);
+                        estats_active = (set_rc == NO_ERROR);
+                        enabled_conns.emplace(key, EnabledState{gen, estats_active});
                     } else {
-                        en_it->second = gen;
+                        en_it->second.gen = gen;
+                        estats_active = en_it->second.active;
                     }
+                    if (!estats_active) continue;
 
+                    TCP_ESTATS_DATA_RW_v0 rw_out{};
                     TCP_ESTATS_DATA_ROD_v0 rod{};
-                    if (GetPerTcp6ConnectionEStats(&row, TcpConnectionEstatsData, nullptr, 0, 0, nullptr, 0, 0,
+                    if (GetPerTcp6ConnectionEStats(&row, TcpConnectionEstatsData,
+                                                   reinterpret_cast<PUCHAR>(&rw_out), 0, sizeof(rw_out),
+                                                   nullptr, 0, 0,
                                                    reinterpret_cast<PUCHAR>(&rod), 0, sizeof(rod)) == NO_ERROR) {
-                        const uint64_t cur_bytes = static_cast<uint64_t>(rod.DataBytesIn) + static_cast<uint64_t>(rod.DataBytesOut);
-                        if (ref_anchor && win_sec > 0.025) {
+                        const bool col_on = (rw_out.EnableCollection != 0);
+                        const uint64_t cur_in = static_cast<uint64_t>(rod.DataBytesIn);
+                        const uint64_t cur_out = static_cast<uint64_t>(rod.DataBytesOut);
+                        if (!col_on || cur_in >= kMaxConnCounterBytes || cur_out >= kMaxConnCounterBytes) continue;
+
+                        bool store_ok = true;
+                        if (ref_anchor) {
                             auto it = ref_anchor->conns.find(key);
-                            if (it != ref_anchor->conns.end() && cur_bytes > it->second) {
-                                const uint64_t bps = static_cast<uint64_t>(static_cast<double>(cur_bytes - it->second) / win_sec);
-                                out_pid_bps[r.dwOwningPid] += bps;
+                            if (it != ref_anchor->conns.end()) {
+                                bool valid = false;
+                                const uint64_t bps = compute_tcp_estats_conn_bps(
+                                    col_on, it->second.in_bytes, it->second.out_bytes,
+                                    cur_in, cur_out, win_sec, max_phys_net_bps, valid);
+                                if (valid) {
+                                    uint64_t& slot = out_pid_bps[r.dwOwningPid];
+                                    slot = std::min(max_phys_net_bps, slot + bps);
+                                } else {
+                                    store_ok = false;
+                                }
                             }
                         }
-                        if (dst_anchor) {
-                            dst_anchor->conns.emplace(key, cur_bytes);
+                        if (dst_anchor && store_ok) {
+                            dst_anchor->conns.emplace(key, ConnBytes{cur_in, cur_out});
                         }
                     }
                 }
@@ -1838,7 +1926,7 @@ struct TcpPidNetMonitor {
         // Prune closed connections every 8 ticks
         if ((gen & 7u) == 0u) {
             for (auto it = enabled_conns.begin(); it != enabled_conns.end();) {
-                if (it->second != gen) it = enabled_conns.erase(it);
+                if (it->second.gen != gen) it = enabled_conns.erase(it);
                 else ++it;
             }
         }
@@ -2302,9 +2390,36 @@ void prime_pdh_gpu_baseline() {
     g_pdh_gpu.ensure_init();
 }
 
+uint64_t compute_tcp_estats_conn_bps(bool collection_enabled,
+                                   uint64_t prev_in,
+                                   uint64_t prev_out,
+                                   uint64_t cur_in,
+                                   uint64_t cur_out,
+                                   double win_sec,
+                                   uint64_t max_phys_net_bps,
+                                   bool& sample_valid) noexcept {
+    sample_valid = false;
+    constexpr uint64_t kMaxConnCounterBytes = (1ULL << 50); // 1 PB sanity ceiling per connection
+    if (!collection_enabled || !std::isfinite(win_sec) || win_sec <= 0.025 || win_sec >= 30.0) {
+        return 0;
+    }
+    if (prev_in >= kMaxConnCounterBytes || prev_out >= kMaxConnCounterBytes ||
+        cur_in >= kMaxConnCounterBytes || cur_out >= kMaxConnCounterBytes) {
+        return 0;
+    }
+    const uint64_t d_in = (cur_in >= prev_in) ? (cur_in - prev_in) : 0ULL;
+    const uint64_t d_out = (cur_out >= prev_out) ? (cur_out - prev_out) : 0ULL;
+    const double rate = static_cast<double>(d_in + d_out) / win_sec;
+    if (!std::isfinite(rate) || rate < 0.0 || rate > static_cast<double>(max_phys_net_bps)) {
+        return 0;
+    }
+    sample_valid = true;
+    return static_cast<uint64_t>(rate);
+}
+
 void prime_tcp_net_baseline() {
     std::unordered_map<uint32_t, uint64_t> dummy;
-    g_tcp_net.poll(dummy);
+    g_tcp_net.poll(dummy, 1'250'000'000ULL);
 }
 
 void init_hardware_specs(HardwareSpecs& specs) {
@@ -2421,7 +2536,13 @@ void update_hardware_dynamic(HardwareSpecs& specs, const SystemSnapshot& snap,
                        collect_pid_gpu, !disk_ioctl_ok, snap.sys.mem_total_bytes);
     }
     if (poll_proc_net) {
-        g_tcp_net.poll(specs.net_pid_bps);
+        uint64_t total_link_bytes_sec = 0;
+        for (const auto& n : specs.nics) {
+            total_link_bytes_sec += (n.link_speed_bps / 8ULL);
+        }
+        const uint64_t max_phys_net_bps = std::clamp<uint64_t>(
+            total_link_bytes_sec, 1'250'000'000ULL /* 10 Gbps */, 125'000'000'000ULL /* 1 Tbps */);
+        g_tcp_net.poll(specs.net_pid_bps, max_phys_net_bps);
     }
 
     // Per-socket CPU utilization & lockstep histories
@@ -2658,7 +2779,10 @@ std::vector<UserSessionEntry> query_user_sessions(const SystemSnapshot& snap) {
 
     std::vector<UserSessionEntry> out;
     out.reserve(by_sid.size());
-    for (auto& kv : by_sid) out.push_back(std::move(kv.second));
+    for (auto& kv : by_sid) {
+        kv.second.cpu_percent = std::clamp(kv.second.cpu_percent, 0.0f, 100.0f);
+        out.push_back(std::move(kv.second));
+    }
     std::sort(out.begin(), out.end(), [](const UserSessionEntry& a, const UserSessionEntry& b) {
         return a.session_id < b.session_id;
     });

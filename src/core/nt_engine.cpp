@@ -259,6 +259,7 @@ struct NtEngine::Impl {
         uint64_t qpc_us = 0;
         uint64_t a = 0;
         uint64_t b = 0;
+        uint64_t sig = 0;
     };
     std::array<PairRawSnap, kIoRingCap> disk_io_ring_{};
     size_t disk_io_head_ = 0;
@@ -414,11 +415,17 @@ struct NtEngine::Impl {
             static_cast<uint32_t>(ret_len / sizeof(HT_SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION)));
 
         const uint64_t now_t = now_us();
-        if (cpu_ring_count_ == 0) {
+        if (cpu_ring_count_ == 0 ||
+            now_t < cpu_ring_[cpu_ring_head_].qpc_us ||
+            (now_t - cpu_ring_[cpu_ring_head_].qpc_us) > 30'000'000ULL) {
             cpu_ring_[0].qpc_us = now_t;
             std::memcpy(cpu_ring_[0].cores.data(), cpu_cur.data(), count * sizeof(HT_SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION));
             cpu_ring_head_ = 0;
             cpu_ring_count_ = 1;
+            sys.total_cpu_percent = 0.0f;
+            sys.kernel_cpu_percent = 0.0f;
+            sys.user_cpu_percent = 0.0f;
+            for (uint32_t i = 0; i < count; ++i) sys.core_cpu_percent[i] = 0.0f;
             return;
         }
 
@@ -440,9 +447,12 @@ struct NtEngine::Impl {
         double sum_user = 0.0;
 
         for (uint32_t i = 0; i < count; ++i) {
-            const uint64_t d_idle = static_cast<uint64_t>(cpu_cur[i].IdleTime.QuadPart - cpu_ref[i].IdleTime.QuadPart);
-            const uint64_t d_kern_incl_idle = static_cast<uint64_t>(cpu_cur[i].KernelTime.QuadPart - cpu_ref[i].KernelTime.QuadPart);
-            const uint64_t d_user = static_cast<uint64_t>(cpu_cur[i].UserTime.QuadPart - cpu_ref[i].UserTime.QuadPart);
+            const uint64_t d_idle = (cpu_cur[i].IdleTime.QuadPart >= cpu_ref[i].IdleTime.QuadPart)
+                                        ? static_cast<uint64_t>(cpu_cur[i].IdleTime.QuadPart - cpu_ref[i].IdleTime.QuadPart) : 0ULL;
+            const uint64_t d_kern_incl_idle = (cpu_cur[i].KernelTime.QuadPart >= cpu_ref[i].KernelTime.QuadPart)
+                                                  ? static_cast<uint64_t>(cpu_cur[i].KernelTime.QuadPart - cpu_ref[i].KernelTime.QuadPart) : 0ULL;
+            const uint64_t d_user = (cpu_cur[i].UserTime.QuadPart >= cpu_ref[i].UserTime.QuadPart)
+                                        ? static_cast<uint64_t>(cpu_cur[i].UserTime.QuadPart - cpu_ref[i].UserTime.QuadPart) : 0ULL;
             const uint64_t d_kern = (d_kern_incl_idle > d_idle) ? (d_kern_incl_idle - d_idle) : 0ULL;
             const uint64_t d_sys = d_kern_incl_idle + d_user;
 
@@ -478,10 +488,11 @@ struct NtEngine::Impl {
             sys.mem_total_bytes = ms.ullTotalPhys;
             sys.mem_available_bytes = ms.ullAvailPhys;
             sys.mem_used_bytes = (ms.ullTotalPhys >= ms.ullAvailPhys) ? (ms.ullTotalPhys - ms.ullAvailPhys) : 0ULL;
-            sys.mem_load_percent = (ms.ullTotalPhys > 0)
-                                       ? static_cast<float>(static_cast<double>(sys.mem_used_bytes) /
-                                                            static_cast<double>(ms.ullTotalPhys) * 100.0)
-                                       : static_cast<float>(ms.dwMemoryLoad);
+            sys.mem_load_percent = static_cast<float>(std::clamp(
+                (ms.ullTotalPhys > 0)
+                    ? (static_cast<double>(sys.mem_used_bytes) / static_cast<double>(ms.ullTotalPhys) * 100.0)
+                    : static_cast<double>(ms.dwMemoryLoad),
+                0.0, 100.0));
         }
 
         PERFORMANCE_INFORMATION pi{};
@@ -541,19 +552,30 @@ struct NtEngine::Impl {
             }
 
             constexpr uint64_t kMinDiskWindowUs = 350'000ULL;
+            constexpr uint64_t kMaxDiskBps = 100'000'000'000ULL; // 100 GB/s sanity ceiling
             const size_t ref_idx = pick_rolling_ref(disk_io_ring_, disk_io_head_, disk_io_count_, now_t, kMinDiskWindowUs);
             const auto& ref = disk_io_ring_[ref_idx];
             const double win_sec = (now_t > ref.qpc_us) ? static_cast<double>(now_t - ref.qpc_us) / 1'000'000.0 : 0.0;
             if (win_sec > 0.005 && win_sec < 30.0) {
                 const uint64_t dr = (cur_r >= ref.a) ? (cur_r - ref.a) : 0ULL;
                 const uint64_t dw = (cur_w >= ref.b) ? (cur_w - ref.b) : 0ULL;
-                sys.disk_read_bps = static_cast<uint64_t>(static_cast<double>(dr) / win_sec);
-                sys.disk_write_bps = static_cast<uint64_t>(static_cast<double>(dw) / win_sec);
+                const uint64_t rbps = static_cast<uint64_t>(static_cast<double>(dr) / win_sec);
+                const uint64_t wbps = static_cast<uint64_t>(static_cast<double>(dw) / win_sec);
+                if (rbps > kMaxDiskBps || wbps > kMaxDiskBps) {
+                    sys.disk_read_bps = 0;
+                    sys.disk_write_bps = 0;
+                    disk_io_ring_[0] = PairRawSnap{now_t, cur_r, cur_w, 0};
+                    disk_io_head_ = 0;
+                    disk_io_count_ = 1;
+                    return;
+                }
+                sys.disk_read_bps = rbps;
+                sys.disk_write_bps = wbps;
             } else {
                 // Backward clock or huge suspend gap: re-anchor cleanly with zero spike
                 sys.disk_read_bps = 0;
                 sys.disk_write_bps = 0;
-                disk_io_ring_[0] = PairRawSnap{now_t, cur_r, cur_w};
+                disk_io_ring_[0] = PairRawSnap{now_t, cur_r, cur_w, 0};
                 disk_io_head_ = 0;
                 disk_io_count_ = 1;
                 return;
@@ -573,12 +595,17 @@ struct NtEngine::Impl {
 
         uint64_t total_rx = 0;
         uint64_t total_tx = 0;
+        uint64_t total_link_bytes_sec = 0;
+        uint64_t nic_sig = 14695981039346656037ULL;
         for (const auto& luid : active_nic_luids) {
             MIB_IF_ROW2 row{};
             row.InterfaceLuid = luid;
             if (GetIfEntry2(&row) == NO_ERROR && row.OperStatus == IfOperStatusUp) {
                 total_rx += row.InOctets;
                 total_tx += row.OutOctets;
+                total_link_bytes_sec += std::max(row.ReceiveLinkSpeed, row.TransmitLinkSpeed) / 8ULL;
+                nic_sig ^= static_cast<uint64_t>(luid.Value);
+                nic_sig *= 1099511628211ULL;
             }
         }
 
@@ -587,7 +614,7 @@ struct NtEngine::Impl {
 
         const uint64_t now_t = now_us();
         if (net_count_ == 0) {
-            net_ring_[0] = PairRawSnap{now_t, total_rx, total_tx};
+            net_ring_[0] = PairRawSnap{now_t, total_rx, total_tx, nic_sig};
             net_head_ = 0;
             net_count_ = 1;
             return;
@@ -597,23 +624,34 @@ struct NtEngine::Impl {
         const size_t ref_idx = pick_rolling_ref(net_ring_, net_head_, net_count_, now_t, kMinNetWindowUs);
         const auto& ref = net_ring_[ref_idx];
         const double win_sec = (now_t > ref.qpc_us) ? static_cast<double>(now_t - ref.qpc_us) / 1'000'000.0 : 0.0;
-        if (win_sec > 0.005 && win_sec < 30.0) {
+        const uint64_t max_net_bps = std::max<uint64_t>(total_link_bytes_sec * 2ULL, 12'500'000'000ULL);
+        if (nic_sig == ref.sig && win_sec > 0.005 && win_sec < 30.0) {
             const uint64_t drx = (total_rx >= ref.a) ? (total_rx - ref.a) : 0ULL;
             const uint64_t dtx = (total_tx >= ref.b) ? (total_tx - ref.b) : 0ULL;
-            sys.net_recv_bps = static_cast<uint64_t>(static_cast<double>(drx) / win_sec);
-            sys.net_send_bps = static_cast<uint64_t>(static_cast<double>(dtx) / win_sec);
+            const uint64_t rbps = static_cast<uint64_t>(static_cast<double>(drx) / win_sec);
+            const uint64_t tbps = static_cast<uint64_t>(static_cast<double>(dtx) / win_sec);
+            if (rbps > max_net_bps || tbps > max_net_bps) {
+                sys.net_recv_bps = 0;
+                sys.net_send_bps = 0;
+                net_ring_[0] = PairRawSnap{now_t, total_rx, total_tx, nic_sig};
+                net_head_ = 0;
+                net_count_ = 1;
+                return;
+            }
+            sys.net_recv_bps = rbps;
+            sys.net_send_bps = tbps;
         } else {
-            // Backward clock or huge suspend gap: re-anchor cleanly with zero spike
+            // NIC set changed, backward clock, or huge suspend gap: re-anchor cleanly with zero spike
             sys.net_recv_bps = 0;
             sys.net_send_bps = 0;
-            net_ring_[0] = PairRawSnap{now_t, total_rx, total_tx};
+            net_ring_[0] = PairRawSnap{now_t, total_rx, total_tx, nic_sig};
             net_head_ = 0;
             net_count_ = 1;
             return;
         }
 
         net_head_ = (net_head_ + 1) % kIoRingCap;
-        net_ring_[net_head_] = PairRawSnap{now_t, total_rx, total_tx};
+        net_ring_[net_head_] = PairRawSnap{now_t, total_rx, total_tx, nic_sig};
         if (net_count_ < kIoRingCap) ++net_count_;
     }
 };
@@ -818,6 +856,15 @@ bool NtEngine::sample(SystemSnapshot& out) noexcept {
     impl_->sample_memory(sys);
     impl_->sample_network(sys);
 
+    // Sleep / hibernation / clock jump guard for per-PID rolling anchors
+    if (impl_->pid_anchor_count_ > 0) {
+        const uint64_t head_t = impl_->pid_anchors_[impl_->pid_anchor_head_].qpc_us;
+        if (t0 < head_t || (t0 - head_t) > 30'000'000ULL) {
+            impl_->pid_anchor_head_ = 0;
+            impl_->pid_anchor_count_ = 0;
+        }
+    }
+
     // Pick rolling baseline anchor aged >=350ms (falling back to oldest during initial startup <350ms)
     constexpr uint64_t kMinProcWindowUs = 350'000ULL;
     constexpr uint64_t kAnchorCommitUs = 200'000ULL;
@@ -905,7 +952,8 @@ bool NtEngine::sample(SystemSnapshot& out) noexcept {
             rec.name_len = copy_ascii_inline("System", rec.name, kMaxNameLen);
         }
 
-        if (ref_anchor && win_sec > 0.02) {
+        constexpr uint64_t kMaxPidDiskBps = 100'000'000'000ULL; // 100 GB/s sanity ceiling
+        if (ref_anchor && win_sec > 0.02 && win_sec < 30.0) {
             if (const auto* prev = ref_anchor->map.find(rec.pid, rec.create_time_100ns, ref_anchor->gen)) {
                 if (rec.pid != 0 && rec.total_cpu_time_100ns >= prev->cpu_time_100ns && win_100ns > 1.0) {
                     const double dcpu = static_cast<double>(rec.total_cpu_time_100ns - prev->cpu_time_100ns);
@@ -913,10 +961,12 @@ bool NtEngine::sample(SystemSnapshot& out) noexcept {
                     rec.cpu_percent = static_cast<float>(std::clamp(pct, 0.0, 100.0));
                 }
                 if (cur_read >= prev->read_bytes) {
-                    rec.io_read_bps = static_cast<uint64_t>(static_cast<double>(cur_read - prev->read_bytes) / win_sec);
+                    const uint64_t rbps = static_cast<uint64_t>(static_cast<double>(cur_read - prev->read_bytes) / win_sec);
+                    rec.io_read_bps = (rbps <= kMaxPidDiskBps) ? rbps : 0ULL;
                 }
                 if (cur_write >= prev->write_bytes) {
-                    rec.io_write_bps = static_cast<uint64_t>(static_cast<double>(cur_write - prev->write_bytes) / win_sec);
+                    const uint64_t wbps = static_cast<uint64_t>(static_cast<double>(cur_write - prev->write_bytes) / win_sec);
+                    rec.io_write_bps = (wbps <= kMaxPidDiskBps) ? wbps : 0ULL;
                 }
             }
         }

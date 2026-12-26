@@ -435,12 +435,46 @@ static void test_v9_i18n_identity_and_lazy_dlls() {
               << ", Explorer=\"" << expl_desc << "\", DWM_MUI=\"" << dwm_desc << "\"\n";
 }
 
+static void test_tcp_estats_sanity() {
+    constexpr uint64_t kMax10GbpsBps = 1'250'000'000ULL;
+    bool valid = false;
+
+    // 1. Normal delta: 500 KB (in + out) in 0.5 s => 1,000,000 B/s
+    uint64_t bps = compute_tcp_estats_conn_bps(true, 1000, 2000, 301'000, 202'000, 0.5, kMax10GbpsBps, valid);
+    CHECK(valid && bps == 1'000'000ULL, "compute_tcp_estats_conn_bps computes valid byte/sec rate");
+
+    // 2. Disabled collection must be rejected
+    bps = compute_tcp_estats_conn_bps(false, 1000, 2000, 301'000, 202'000, 0.5, kMax10GbpsBps, valid);
+    CHECK(!valid && bps == 0ULL, "compute_tcp_estats_conn_bps rejects disabled EStats collection");
+
+    // 3. Exact 450902298762 Mbps (~5.636e16 B/s) tcpip.sys corruption must be rejected
+    bps = compute_tcp_estats_conn_bps(true, 0, 0, 56'362'787'345'250'000ULL, 0, 1.0, kMax10GbpsBps, valid);
+    CHECK(!valid && bps == 0ULL, "compute_tcp_estats_conn_bps rejects 450902298762 Mbps EStats corruption");
+
+    // 4. UINT64_MAX underflow/wrap and out-of-range windows must be rejected
+    bps = compute_tcp_estats_conn_bps(true, 0, 0, UINT64_MAX, 0, 0.5, kMax10GbpsBps, valid);
+    CHECK(!valid && bps == 0ULL, "compute_tcp_estats_conn_bps rejects UINT64_MAX EStats corruption");
+    bps = compute_tcp_estats_conn_bps(true, 0, 0, 10000, 0, 0.01, kMax10GbpsBps, valid);
+    CHECK(!valid && bps == 0ULL, "compute_tcp_estats_conn_bps rejects too-short sampling window");
+    bps = compute_tcp_estats_conn_bps(true, 0, 0, 10000, 0, 35.0, kMax10GbpsBps, valid);
+    CHECK(!valid && bps == 0ULL, "compute_tcp_estats_conn_bps rejects stale >30s sampling window");
+
+    // 5. Jump exceeding max_phys_net_bps must be rejected
+    bps = compute_tcp_estats_conn_bps(true, 0, 0, 2'000'000'000ULL, 0, 0.5, kMax10GbpsBps, valid);
+    CHECK(!valid && bps == 0ULL, "compute_tcp_estats_conn_bps rejects spike exceeding physical link ceiling");
+
+    // 6. Independent in/out reset (cur_in < prev_in while cur_out > prev_out) must not underflow
+    bps = compute_tcp_estats_conn_bps(true, 50'000, 1'000, 10'000, 51'000, 0.5, kMax10GbpsBps, valid);
+    CHECK(valid && bps == 100'000ULL, "compute_tcp_estats_conn_bps handles independent in/out reset without underflow");
+}
+
 int main() {
     std::cout << "=== HyperTask Core Unit Test Suite ===\n";
     test_v9_i18n_identity_and_lazy_dlls();
     test_ring_buffer();
     test_nt_engine_live();
     test_hardware_and_app_history();
+    test_tcp_estats_sanity();
     test_process_model_and_ops();
 
     if (g_failures == 0) {

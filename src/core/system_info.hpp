@@ -265,6 +265,18 @@ void init_hardware_specs(HardwareSpecs& specs);
 void prime_pdh_gpu_baseline();
 void prime_tcp_net_baseline();
 
+// Validates and converts per-connection TCP EStats cumulative byte deltas into bytes/sec,
+// rejecting disabled collection, tcpip.sys counter corruption (>1 PB), underflow, invalid windows,
+// and impossible spikes exceeding max_phys_net_bps.
+[[nodiscard]] uint64_t compute_tcp_estats_conn_bps(bool collection_enabled,
+                                                   uint64_t prev_in,
+                                                   uint64_t prev_out,
+                                                   uint64_t cur_in,
+                                                   uint64_t cur_out,
+                                                   double win_sec,
+                                                   uint64_t max_phys_net_bps,
+                                                   bool& sample_valid) noexcept;
+
 // Synchronously updates dynamic hardware metrics (IOCTL disk perf, CPU MHz, PDH GPU engines + VRAM, NPU, per-PID GPU/TCP net).
 void update_hardware_dynamic(HardwareSpecs& specs,
                              const SystemSnapshot& snap,

@@ -243,7 +243,12 @@ theme::Color win11_cell_heat(float ratio, const theme::SemanticTheme& t) noexcep
 
 void format_mbps(uint64_t bps, char* buf, size_t n) noexcept {
     const double mbps = static_cast<double>(bps) * 8.0 / 1'000'000.0;
-    if (mbps >= 100.0) ht::win::fmt_a(buf, n, "%.0f Mbps", mbps);
+    if (mbps >= 1000.0) {
+        const double gbps = mbps / 1000.0;
+        if (gbps >= 100.0) ht::win::fmt_a(buf, n, "%.0f Gbps", gbps);
+        else if (gbps >= 10.0) ht::win::fmt_a(buf, n, "%.1f Gbps", gbps);
+        else ht::win::fmt_a(buf, n, "%.2f Gbps", gbps);
+    } else if (mbps >= 100.0) ht::win::fmt_a(buf, n, "%.0f Mbps", mbps);
     else if (mbps >= 1.0) ht::win::fmt_a(buf, n, "%.1f Mbps", mbps);
     else {
         const double kbps = static_cast<double>(bps) * 8.0 / 1000.0;
