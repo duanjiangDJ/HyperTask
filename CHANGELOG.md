@@ -2,6 +2,32 @@
 
 All notable changes to **HyperTask** are documented in this file.
 
+## [1.5.1] - 2026-12-26
+
+[中文](#cn-v1.5.1) | [English](#en-v1.5.1)
+
+<h3 id="cn-v1.5.1">体验优化</h3>
+
+- 将多语言资源改为紧凑 UTF-8 统一存放并消除热路径字符串临时分配，缩小可执行文件体积并降低运行时内存与 CPU 开销。
+- 进程和性能页网络速率新增 `Gbps` 显示单位，高速网络下不再因位数过长被截断。
+
+### 问题修复
+
+- 修复单进程网络列偶尔出现异常超大读数的问题，过滤未生效或异常跳变的连接统计数据。
+- 修复网卡上下线、休眠唤醒或计数器重置时，系统网络、磁盘、CPU、GPU、NPU 和用户汇总可能出现的异常尖峰。
+- 补齐启动应用作用域、服务类型、详细信息状态/优先级/受保护用户、性能页卡片与图表标题、右键菜单、托盘菜单、对话框及提示消息的多语言切换。
+
+<h3 id="en-v1.5.1">Improvements</h3>
+
+- Moved localization tables into a compact UTF-8 unit and removed per-frame string allocations, reducing executable size and runtime CPU/memory usage.
+- Added `Gbps` formatting for network speeds so multi-gigabit throughput displays cleanly without clipping.
+
+### Bug Fixes
+
+- Fixed occasional huge spikes in per-process network readings by validating collection state and filtering corrupted connection counters.
+- Fixed potential spikes across system network, disk, CPU, GPU, NPU, and user totals during adapter changes, sleep/resume, or counter resets.
+- Completed multi-language switching across Startup scope, Services type, Details status/priority/protected user, Performance cards and chart labels, context menus, tray menu, dialogs, and toast messages.
+
 ## [1.5.0] - 2026-12-20
 
 [中文](#cn-v1.5.0) | [English](#en-v1.5.0)
