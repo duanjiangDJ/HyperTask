@@ -2,6 +2,34 @@
 
 All notable changes to **HyperTask** are documented in this file.
 
+## [1.6.0] - 2026-12-27
+
+[中文](#cn-v1.6.0) | [English](#en-v1.6.0)
+
+<h3 id="cn-v1.6.0">逐进程网速与监控权限</h3>
+
+- 修复下载时总网速有读数、各进程却一直显示 `0 Mbps` 的问题（[#1](https://github.com/duanjiangDJ/HyperTask/issues/1)）。当权限不足以读取速率时，网络列会显示活跃 TCP 连接数，或在有网络流量时用横线表示暂无数据。
+- 在 **设置 → 管理员权限** 中选择以管理员身份重启本次会话，或启用后台监控服务，即可查看各进程的 TCP 和 UDP 网速，包括浏览器的 HTTP/3 下载流量。后台监控服务也支持逐进程磁盘读写统计。
+- 新增两种长期方案，可选择让后台监控服务为普通权限窗口提供数据，或让 HyperTask 每次以管理员身份启动。两种方案可随时切换或关闭。
+
+### 其他更新
+
+- 点击标题栏的图钉即可让窗口保持置顶。
+- 支持在后台检查并下载更新。HyperTask 会校验下载文件的 SHA-256，并在下次启动时应用更新。
+- 调整 GPU 和 NPU 使用率的采集方式，修复部分显卡的显存读数问题。
+
+<h3 id="en-v1.6.0">Per-process network speeds and monitoring permissions</h3>
+
+- Fixed an issue where total network activity was visible during downloads but every process showed `0 Mbps` ([#1](https://github.com/duanjiangDJ/HyperTask/issues/1)). When permissions limit access to speed data, the Network column shows the active TCP connection count or a dash during network activity.
+- In **Settings**, restart HyperTask as administrator for this session or enable the background monitoring service to see TCP and UDP traffic by process, including HTTP/3 browser downloads. The service also reports disk reads and writes by process.
+- For future sessions, choose between running the monitoring service with a standard HyperTask window and starting HyperTask as administrator. You can switch modes or turn both off at any time.
+
+### Other changes
+
+- Use the pin in the title bar to keep HyperTask on top.
+- HyperTask can check for updates and download them in the background. It verifies the SHA-256 checksum and applies the update on the next launch.
+- Changed how HyperTask measures GPU and NPU usage and corrected video memory readings on some GPUs.
+
 ## [1.5.1] - 2026-12-26
 
 [中文](#cn-v1.5.1) | [English](#en-v1.5.1)
