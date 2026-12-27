@@ -105,8 +105,8 @@ static void test_nt_engine_live() {
     int nonzero_self_cpu_ticks = 0;
     uint64_t f5_allocs = 0;
     for (int k = 0; k < 14; ++k) {
-        Sleep(25);
-        busy_spin_ms(5.0);
+        Sleep(20);
+        busy_spin_ms(10.0);
         engine.sample(snap);
         if (k >= 2) f5_allocs += snap.sys.heap_allocs_per_tick;
         if (k >= 6 && snap.sys.self_cpu_percent > 0.0f) {

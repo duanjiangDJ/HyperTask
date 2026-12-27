@@ -47,7 +47,7 @@ Download the executable for your architecture from the [Releases](https://github
 
 HyperTask works as a regular user, though Windows requires Administrator privileges for complete per-process network throughput (TCP and UDP/QUIC) and physical disk I/O. Without elevation, HyperTask reads whatever TCP statistics Windows already exposes, shows active TCP connection counts for other processes, and displays a dismissible prompt to restart as Administrator (with a "Don't show again" button).
 
-Settings > Administrator privileges offers two optional ways to get full per-process telemetry without confirming UAC every time:
+Settings > Administrator privileges separates elevation into a temporary one-time restart and two mutually exclusive permanent options:
 
 - **Background telemetry service.** Manually opt in (after a confirmation prompt explaining what it installs) to register `HyperTaskTelemetry`, a local Windows service that collects per-process network and disk I/O and shares it with the non-admin window over read-only shared memory. It sleeps at 0% CPU when HyperTask is closed.
 - **Silent Admin launch.** Creates an on-demand Windows scheduled task (`HyperTaskAdmin`) that launches HyperTask elevated whenever you open it.

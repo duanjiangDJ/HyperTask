@@ -699,7 +699,7 @@ def _render_app_icon_rgba(size):
 
 
 def generate_app_icon():
-    sizes = [16, 24, 32, 48, 64]
+    sizes = [16, 32, 48]
     pngs = []
     for sz in sizes:
         rgba = _render_app_icon_rgba(sz)

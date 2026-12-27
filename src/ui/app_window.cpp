@@ -100,11 +100,10 @@ enum HitKind : int {
     HitToggleAutoUpdate = 59,
     HitCheckUpdateNow = 60,
     HitApplyUpdateNow = 61,
-    HitToggleSilentAdmin = 62,
     HitDismissNetBanner = 63,
     HitHideNetBannerForever = 64,
-    HitToggleTelemetryService = 65,
     HitOpenAdminSettings = 66,
+    HitSetPermAdminMode = 67,
 };
 
 enum ContextMenuId : UINT {
@@ -1107,6 +1106,13 @@ LRESULT AppWindow::handle_message(UINT msg, WPARAM wp, LPARAM lp) {
                         finish_page_transition();
                     }
                 }
+                if (admin_highlight_active_) {
+                    LARGE_INTEGER now{};
+                    QueryPerformanceCounter(&now);
+                    if (static_cast<double>(now.QuadPart - admin_highlight_start_qpc_) / anim_qpc_freq_ms_ >= 1700.0) {
+                        admin_highlight_active_ = false;
+                    }
+                }
                 update_anim_timer();
                 InvalidateRect(hwnd_, nullptr, FALSE);
             }
@@ -1867,7 +1873,7 @@ float AppWindow::nav_item_y(NavPage p, float h) const noexcept {
 
 void AppWindow::update_anim_timer() {
     if (!hwnd_) return;
-    const bool need = anim_active_ || rail_anim_active_;
+    const bool need = anim_active_ || rail_anim_active_ || admin_highlight_active_;
     if (need && !anim_timer_running_) {
         SetTimer(hwnd_, kAnimTimerId, 16, nullptr);
         anim_timer_running_ = true;
@@ -1987,6 +1993,10 @@ void AppWindow::switch_page(NavPage p, bool allow_animate) {
 
     page_ = p;
     active_page_atomic_.store(static_cast<uint8_t>(p), std::memory_order_relaxed);
+    if (p != NavPage::Settings && admin_highlight_active_) {
+        admin_highlight_active_ = false;
+        update_anim_timer();
+    }
     scroll_offset_ = 0.0f;
     horiz_scroll_ = 0.0f;
     hovered_row_ = -1;
@@ -3016,9 +3026,21 @@ void AppWindow::on_left_down(float x, float y, bool double_click) {
                 return;
             }
 
-            case HitToggleSilentAdmin: {
-                const bool target = !silent_admin_enabled_;
-                if (target) {
+            case HitSetPermAdminMode: {
+                const int target_i = std::clamp(it->param, 0, 2);
+                const auto target = static_cast<core::PermanentAdminMode>(target_i);
+                const int cur_i = telemetry_svc_enabled_ ? 1 : (silent_admin_enabled_ ? 2 : 0);
+                const bool both_on = telemetry_svc_enabled_ && silent_admin_enabled_;
+                if (target_i == cur_i && !both_on) return;
+
+                if (target == core::PermanentAdminMode::TelemetryService) {
+                    const int ans = MessageBoxW(
+                        hwnd_,
+                        L(i18n::S::DlgSvcHelperBody),
+                        L(i18n::S::DlgSvcHelperTitle),
+                        MB_YESNO | MB_ICONINFORMATION);
+                    if (ans != IDYES) return;
+                } else if (target == core::PermanentAdminMode::SilentAdmin) {
                     const int ans = MessageBoxW(
                         hwnd_,
                         L(i18n::S::DlgSilentAdminBody),
@@ -3026,25 +3048,10 @@ void AppWindow::on_left_down(float x, float y, bool double_click) {
                         MB_YESNO | MB_ICONINFORMATION);
                     if (ans != IDYES) return;
                 }
-                auto res = core::set_silent_admin_task(target, hwnd_);
-                silent_admin_enabled_ = core::is_silent_admin_task_enabled();
-                show_toast(res.message, !res.ok);
-                InvalidateRect(hwnd_, nullptr, FALSE);
-                return;
-            }
 
-            case HitToggleTelemetryService: {
-                const bool target = !telemetry_svc_enabled_;
-                if (target) {
-                    const int ans = MessageBoxW(
-                        hwnd_,
-                        L(i18n::S::DlgSvcHelperBody),
-                        L(i18n::S::DlgSvcHelperTitle),
-                        MB_YESNO | MB_ICONINFORMATION);
-                    if (ans != IDYES) return;
-                }
-                auto res = core::set_telemetry_service(target, hwnd_);
+                auto res = core::set_permanent_admin_mode(target, hwnd_);
                 telemetry_svc_enabled_ = core::is_telemetry_service_installed() && core::is_telemetry_service_running();
+                silent_admin_enabled_ = core::is_silent_admin_task_enabled();
                 core::reset_telemetry_service_client();
                 show_toast(res.message, !res.ok);
                 trigger_immediate_sample();
@@ -3052,11 +3059,17 @@ void AppWindow::on_left_down(float x, float y, bool double_click) {
                 return;
             }
 
-            case HitOpenAdminSettings:
-                scroll_settings_to_bottom_ = true;
+            case HitOpenAdminSettings: {
                 switch_page(NavPage::Settings, false);
+                scroll_settings_to_bottom_ = true;
+                LARGE_INTEGER now{};
+                QueryPerformanceCounter(&now);
+                admin_highlight_start_qpc_ = now.QuadPart;
+                admin_highlight_active_ = true;
+                update_anim_timer();
                 InvalidateRect(hwnd_, nullptr, FALSE);
                 return;
+            }
 
             case HitDismissNetBanner:
                 net_admin_banner_dismissed_ = true;
@@ -4253,7 +4266,7 @@ void AppWindow::draw_processes_page(const theme::SemanticTheme& t, RectF area) {
         renderer_.draw_icon(theme::lucide::IconId::Shield, make_rect(br.left + 8.0f, br.top + 8.0f, br.left + 22.0f, br.top + 22.0f), t.accent, 1.6f);
         renderer_.draw_text(L(i18n::S::NetAdminBanner), make_rect(br.left + 28.0f, br.top, std::max(br.left + 40.0f, text_right), br.bottom),
                             t.text_primary, FontStyle::SmallBold);
-        add_hit(make_rect(br.left, br.top, std::max(br.left, text_right + 4.0f), br.bottom), HitRelaunchAdmin);
+        add_hit(make_rect(br.left, br.top, std::max(br.left, text_right + 4.0f), br.bottom), HitOpenAdminSettings);
 
         if (show_cfg) {
             const theme::Color cbg = cfg_hov
@@ -6393,26 +6406,139 @@ void AppWindow::draw_settings_page(const theme::SemanticTheme& t, RectF area) {
         y += 92.0f;
     }
 
-    // ── Section 6: 管理员权限 (Administrator Privileges) ──
-    draw_section_hdr(L(i18n::S::SetSecAdmin));
-    draw_toggle_row(L(i18n::S::SetSvcHelperTitle), L(i18n::S::SetSvcHelperDesc), telemetry_svc_enabled_, HitToggleTelemetryService);
-    draw_toggle_row(L(i18n::S::SetSilentAdminTitle), L(i18n::S::SetSilentAdminDesc), silent_admin_enabled_, HitToggleSilentAdmin);
+    // ── Section 6: 管理员权限 (Administrator Privileges: Temporary vs Mutually Exclusive Permanent) ──
     {
-        const RectF r = make_rect(x0, y, x0 + max_w, y + 80.0f);
-        if (r.bottom >= list_viewport_.top && r.top <= list_viewport_.bottom) {
-            renderer_.draw_card(r, t, 8.0f);
-            renderer_.draw_text(L(i18n::S::SetAdminDesc), make_rect(r.left + 16.0f, r.top + 10.0f, r.right - 16.0f, r.top + 30.0f), t.text_muted, FontStyle::Small);
-            const std::wstring status_line = std::wstring(L(i18n::S::AdminStatusLabel)) +
-                                             (is_admin_ ? L(i18n::S::AdminStatusElevated) : L(i18n::S::AdminStatusStandard));
-            const float btn_w = is_admin_ ? 0.0f : measure_button_w(theme::lucide::IconId::Count, L(i18n::S::BtnRelaunchAdmin), 120.0f);
-            renderer_.draw_text(status_line, make_rect(r.left + 16.0f, r.top + 38.0f, r.right - btn_w - 28.0f, r.top + 66.0f),
-                                is_admin_ ? t.ok : t.text_primary, FontStyle::BodyMedium);
-            if (!is_admin_) {
-                draw_action_button(t, make_rect(r.right - 16.0f - btn_w, r.top + 38.0f, r.right - 16.0f, r.top + 66.0f),
-                                   theme::lucide::IconId::Count, L(i18n::S::BtnRelaunchAdmin), t.accent, HitRelaunchAdmin, true, 0, true);
+        y += 10.0f;
+        constexpr float kHdrH = 28.0f;
+        constexpr float kTempCardH = 72.0f;
+        constexpr float kPermHdrH = 54.0f;
+        constexpr float kRadioRowH = 56.0f;
+        constexpr float kPermCardH = kPermHdrH + 3.0f * kRadioRowH + 8.0f;
+
+        float pulse = 0.0f;
+        if (admin_highlight_active_) {
+            LARGE_INTEGER now{};
+            QueryPerformanceCounter(&now);
+            const double el_ms = static_cast<double>(now.QuadPart - admin_highlight_start_qpc_) / anim_qpc_freq_ms_;
+            if (el_ms >= 0.0 && el_ms < 1700.0) {
+                const float norm = static_cast<float>(el_ms / 1700.0);
+                const float b2 = norm * 2.0f;
+                const float beat = b2 - static_cast<float>(static_cast<int>(b2));
+                const float arch = 4.0f * beat * (1.0f - beat);
+                pulse = arch * arch * (1.0f - 0.25f * norm);
             }
         }
-        y += 88.0f;
+        const theme::Color pulse_wash = theme::with_alpha(t.accent, 0.14f * pulse);
+        const theme::Color pulse_ring = theme::with_alpha(t.accent, 0.90f * pulse);
+
+        // Section heading + live status badge
+        const RectF hdr_r = make_rect(x0 + 2.0f, y, x0 + max_w, y + 24.0f);
+        if (hdr_r.bottom >= list_viewport_.top && hdr_r.top <= list_viewport_.bottom) {
+            const float title_x = (pulse > 0.01f) ? (x0 + 10.0f) : (x0 + 2.0f);
+            if (pulse > 0.01f) {
+                renderer_.fill_rounded_rect(make_rect(x0 + 1.0f, y + 3.0f, x0 + 4.5f, y + 21.0f), 2.0f,
+                                            theme::with_alpha(t.accent, std::min(1.0f, 0.35f + 0.65f * pulse)));
+            }
+            const wchar_t* sec_lbl = L(i18n::S::SetSecAdmin);
+            const float sec_w = std::ceil(renderer_.measure_text_width(sec_lbl, FontStyle::Heading));
+            renderer_.draw_text(sec_lbl, make_rect(title_x, y, title_x + sec_w + 4.0f, y + 24.0f),
+                                pulse > 0.15f ? t.accent : t.text_primary, FontStyle::Heading);
+
+            const wchar_t* badge_lbl = is_admin_
+                                           ? L(i18n::S::AdminStatusElevated)
+                                           : (telemetry_svc_enabled_ ? L(i18n::S::AdminStatusSvcActive) : L(i18n::S::AdminStatusStandard));
+            const theme::Color badge_fg = (is_admin_ || telemetry_svc_enabled_) ? t.ok : t.text_secondary;
+            const theme::Color badge_bg = (is_admin_ || telemetry_svc_enabled_)
+                                              ? theme::blend_over(theme::with_alpha(t.ok, 0.14f), t.surface_card)
+                                              : t.surface_subtle;
+            const float badge_w = std::ceil(renderer_.measure_text_width(badge_lbl, FontStyle::SmallBold)) + 16.0f;
+            const float bx = title_x + sec_w + 12.0f;
+            if (bx + badge_w <= x0 + max_w) {
+                renderer_.draw_pill(make_rect(bx, y + 2.0f, bx + badge_w, y + 22.0f), badge_lbl, badge_bg, badge_fg, FontStyle::SmallBold);
+            }
+        }
+        y += kHdrH;
+
+        // Card A: Temporary — This Session Only
+        {
+            const RectF r = make_rect(x0, y, x0 + max_w, y + kTempCardH);
+            if (r.bottom >= list_viewport_.top && r.top <= list_viewport_.bottom) {
+                renderer_.draw_card(r, t, 8.0f);
+                if (pulse > 0.01f) renderer_.fill_rounded_rect(r, 8.0f, theme::blend_over(pulse_wash, t.surface_card));
+                const float btn_w = is_admin_ ? 0.0f : measure_button_w(theme::lucide::IconId::Shield, L(i18n::S::BtnRelaunchAdmin), 132.0f);
+                const float text_r = is_admin_ ? (r.right - 16.0f) : (r.right - btn_w - 28.0f);
+                renderer_.draw_text(L(i18n::S::SetAdminTempTitle), make_rect(r.left + 16.0f, r.top + 12.0f, text_r, r.top + 32.0f),
+                                    t.text_primary, FontStyle::BodyMedium);
+                renderer_.draw_text(L(is_admin_ ? i18n::S::SetAdminTempActiveDesc : i18n::S::SetAdminTempDesc),
+                                    make_rect(r.left + 16.0f, r.top + 35.0f, text_r, r.bottom - 10.0f),
+                                    t.text_muted, FontStyle::Small);
+                if (!is_admin_) {
+                    draw_action_button(t, make_rect(r.right - 16.0f - btn_w, r.top + 21.0f, r.right - 16.0f, r.bottom - 21.0f),
+                                       theme::lucide::IconId::Shield, L(i18n::S::BtnRelaunchAdmin), t.accent, HitRelaunchAdmin, true, 0, true);
+                }
+                if (pulse > 0.01f) renderer_.stroke_rounded_rect(r, 8.0f, pulse_ring, 2.0f);
+            }
+            y += kTempCardH + 8.0f;
+        }
+
+        // Card B: Permanent Fix — Mutually Exclusive Radio Group (Off / Background Service / Silent Admin)
+        {
+            const RectF r = make_rect(x0, y, x0 + max_w, y + kPermCardH);
+            if (r.bottom >= list_viewport_.top && r.top <= list_viewport_.bottom) {
+                renderer_.draw_card(r, t, 8.0f);
+                if (pulse > 0.01f) renderer_.fill_rounded_rect(r, 8.0f, theme::blend_over(pulse_wash, t.surface_card));
+                renderer_.draw_text(L(i18n::S::SetAdminPermTitle), make_rect(r.left + 16.0f, r.top + 10.0f, r.right - 16.0f, r.top + 30.0f),
+                                    t.text_primary, FontStyle::BodyMedium);
+                renderer_.draw_text(L(i18n::S::SetAdminPermDesc), make_rect(r.left + 16.0f, r.top + 31.0f, r.right - 16.0f, r.top + 49.0f),
+                                    t.text_muted, FontStyle::Small);
+                renderer_.draw_line(r.left + 14.0f, r.top + kPermHdrH, r.right - 14.0f, r.top + kPermHdrH, t.border_subtle, 1.0f);
+
+                const int active_perm = telemetry_svc_enabled_ ? 1 : (silent_admin_enabled_ ? 2 : 0);
+                static constexpr i18n::S kOptTitle[3] = {
+                    i18n::S::SetAdminPermOffTitle, i18n::S::SetSvcHelperTitle, i18n::S::SetSilentAdminTitle};
+                static constexpr i18n::S kOptDesc[3] = {
+                    i18n::S::SetAdminPermOffDesc, i18n::S::SetSvcHelperDesc, i18n::S::SetSilentAdminDesc};
+
+                float ry = r.top + kPermHdrH + 4.0f;
+                for (int i = 0; i < 3; ++i) {
+                    const RectF row_r = make_rect(r.left + 8.0f, ry, r.right - 8.0f, ry + kRadioRowH - 4.0f);
+                    const bool sel = (active_perm == i);
+                    const bool hov = point_in_rect(hover_x_, hover_y_, row_r);
+                    const bool prs = is_pressed(HitSetPermAdminMode, i);
+
+                    if (sel || hov || prs) {
+                        const theme::Color rbg = prs ? theme::blend_over(theme::with_alpha(t.accent, 0.14f), t.surface_card)
+                                                     : (sel ? theme::blend_over(theme::with_alpha(t.accent, hov ? 0.12f : 0.08f), t.surface_card)
+                                                            : theme::blend_over(t.surface_hover, t.surface_card));
+                        renderer_.fill_rounded_rect(row_r, 6.0f, rbg);
+                    }
+                    if (sel) {
+                        renderer_.stroke_rounded_rect(row_r, 6.0f, theme::blend_over(theme::with_alpha(t.accent, 0.45f), t.border_subtle), 1.0f);
+                    }
+
+                    const float rx_c = row_r.left + 19.0f;
+                    const float ry_c = (row_r.top + row_r.bottom) * 0.5f;
+                    const RectF outer_c = make_rect(rx_c - 9.0f, ry_c - 9.0f, rx_c + 9.0f, ry_c + 9.0f);
+                    if (sel) {
+                        renderer_.fill_rounded_rect(outer_c, 9.0f, t.accent);
+                        const theme::Color dot_col = t.is_dark ? theme::Color{0.08f, 0.08f, 0.10f, 1.0f} : theme::Color{1.0f, 1.0f, 1.0f, 1.0f};
+                        renderer_.fill_rounded_rect(make_rect(rx_c - 4.0f, ry_c - 4.0f, rx_c + 4.0f, ry_c + 4.0f), 4.0f, dot_col);
+                    } else {
+                        renderer_.fill_rounded_rect(outer_c, 9.0f, hov ? t.surface_hover : t.surface_subtle);
+                        renderer_.stroke_rounded_rect(outer_c, 9.0f, hov ? t.accent : t.text_muted, 1.35f);
+                    }
+
+                    renderer_.draw_text(L(kOptTitle[i]), make_rect(row_r.left + 38.0f, row_r.top + 6.0f, row_r.right - 12.0f, row_r.top + 26.0f),
+                                        t.text_primary, sel ? FontStyle::BodyMedium : FontStyle::Body);
+                    renderer_.draw_text(L(kOptDesc[i]), make_rect(row_r.left + 38.0f, row_r.top + 27.0f, row_r.right - 12.0f, row_r.bottom - 5.0f),
+                                        t.text_muted, FontStyle::Small);
+                    add_hit(row_r, HitSetPermAdminMode, i);
+                    ry += kRadioRowH;
+                }
+                if (pulse > 0.01f) renderer_.stroke_rounded_rect(r, 8.0f, pulse_ring, 2.0f);
+            }
+            y += kPermCardH + 10.0f;
+        }
     }
 
     renderer_.pop_clip();

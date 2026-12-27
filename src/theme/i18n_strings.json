@@ -1141,18 +1141,6 @@
       "待機メモリを解放"
     ],
     [
-      "以管理员身份运行可访问需要提升权限的系统管理功能。",
-      "以系統管理員身分執行可存取需要提升權限的系統管理功能。",
-      "Run as administrator to access elevated system management features.",
-      "管理者として実行すると昇格が必要なシステム管理機能にアクセスできます。"
-    ],
-    [
-      "当前状态：",
-      "目前狀態：",
-      "Current status: ",
-      "現在の状態: "
-    ],
-    [
       "已获得管理员权限",
       "已取得系統管理員權限",
       "Administrator privileges granted",
@@ -2167,10 +2155,10 @@
       "サービスを再起動: %s"
     ],
     [
-      "进程网络监控需要管理员权限（点击以管理员身份重启）",
-      "處理程序網路監控需要系統管理員權限（點擊以系統管理員身分重新啟動）",
-      "Per-process network requires Administrator privileges (click to relaunch)",
-      "プロセス別ネットワーク監視には管理者権限が必要です（クリックして再起動）"
+      "普通权限下逐进程网络与物理磁盘速率不完整，点击前往「管理员权限」设置启用",
+      "普通權限下逐處理程序網路與實體磁碟速率不完整，點擊前往「系統管理員權限」設定啟用",
+      "Per-process network & disk rates require elevation — open Administrator privileges settings",
+      "一般権限ではプロセス別ネットワーク・物理ディスクが不完全です。「管理者権限」設定から有効化できます"
     ],
     [
       "自动更新",
@@ -2341,10 +2329,10 @@
       "バックグラウンド監視サービスを停止して削除しました"
     ],
     [
-      "去设置永久开启",
-      "前往設定永久開啟",
-      "Enable permanently",
-      "設定で常時有効化"
+      "前往设置",
+      "前往設定",
+      "Open Settings",
+      "設定を開く"
     ],
     [
       "启用静默管理员启动",
@@ -2357,6 +2345,60 @@
       "開啟此項將會執行以下操作：\n\n1. 建立一個按需觸發的 Windows 工作排程（HyperTaskAdmin），需要一次系統管理員權限確認（UAC）。\n2. 該工作排程無常駐背景處理程序；下次開啟 HyperTask 時，會自動以系統管理員身分啟動且不再彈出 UAC 確認視窗。\n3. 請先將 HyperTask.exe 放在固定資料夾；後續可隨時在本設定頁關閉開關並刪除該工作排程。\n\n是否繼續？",
       "Enabling this option will:\n\n1. Create an on-demand Windows scheduled task (HyperTaskAdmin) using this executable path (requires one UAC confirmation).\n2. It runs no background process. The next time you open HyperTask, it will launch elevated without prompting for UAC.\n3. Keep HyperTask.exe in a permanent folder. Turning this switch off deletes the scheduled task.\n\nContinue?",
       "このオプションを有効にすると以下を実行します：\n\n1. 現在の実行ファイルでオンデマンドのタスク スケジューラ（HyperTaskAdmin）を作成します（UAC 確認が 1 回必要）。\n2. 常駐プロセスは起動しません。次回 HyperTask を開くと UAC なしで管理者として起動します。\n3. HyperTask.exe は固定フォルダに配置してください。設定オフでタスクを削除できます。\n\n続行しますか？"
+    ],
+    [
+      "后台服务采集中",
+      "背景服務擷取中",
+      "Service active",
+      "監視サービス稼働中"
+    ],
+    [
+      "临时方案：仅本次生效",
+      "臨時方案：僅本次生效",
+      "Temporary: this session only",
+      "一時的：今回のみ有効"
+    ],
+    [
+      "立即以管理员身份重启，仅修复本次运行的监控权限，不改动任何系统配置。",
+      "立即以系統管理員身分重新啟動，僅修復本次執行的監控權限，不更動任何系統設定。",
+      "Relaunch as Administrator for this session only without modifying system settings.",
+      "今回のみ管理者権限で再起動します。システム設定は一切変更しません。"
+    ],
+    [
+      "当前已以管理员身份运行，本次会话已拥有完整的逐进程网络与物理磁盘监控能力。",
+      "目前已以系統管理員身分執行，本次工作階段已具備完整的逐處理程序網路與實體磁碟監控能力。",
+      "Already running as Administrator with full per-process network and physical disk telemetry.",
+      "現在管理者権限で実行中のため、プロセス別ネットワーク・物理ディスク監視が有効です。"
+    ],
+    [
+      "长期方案（二选一）",
+      "長期方案（二選一）",
+      "Permanent fix (choose one)",
+      "恒久的な設定（いずれか1つを選択）"
+    ],
+    [
+      "以下两种长期方案互斥，启用其中一项会自动停用另一项；建议先将程序放到固定目录。",
+      "以下兩種長期方案互斥，啟用其中一項會自動停用另一項；建議先將程式放在固定資料夾。",
+      "Mutually exclusive: enabling one disables the other. Keep HyperTask in a permanent folder first.",
+      "2つの方式は排他的です（片方を有効にすると他方は自動で無効になります）。実行ファイルは固定フォルダに配置してください。"
+    ],
+    [
+      "关闭（默认，仅按需手动提权）",
+      "關閉（預設，僅按需手動提權）",
+      "Off (default, manual elevation only)",
+      "オフ（既定・必要時のみ手動昇格）"
+    ],
+    [
+      "不注册系统服务或计划任务，保持纯绿色单文件运行。",
+      "不註冊系統服務或工作排程，維持純綠色單檔執行。",
+      "Registers no service or scheduled task; stays a standalone portable executable.",
+      "サービスやタスクを登録せず、単一実行ファイルのまま動作します。"
+    ],
+    [
+      "已关闭长期提权方案",
+      "已關閉長期提權方案",
+      "Permanent elevation mode disabled",
+      "恒久的な権限設定をオフにしました"
     ]
   ],
   "proc_names": [

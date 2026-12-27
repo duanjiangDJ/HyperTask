@@ -414,9 +414,26 @@ ProcessActionResult set_telemetry_service_direct(bool enable) {
     }
 }
 
-ProcessActionResult set_telemetry_service(bool enable, HWND owner) {
+ProcessActionResult set_permanent_admin_mode_direct(PermanentAdminMode mode) {
+    if (mode == PermanentAdminMode::Off) {
+        auto r1 = set_telemetry_service_direct(false);
+        auto r2 = set_silent_admin_task_direct(false);
+        if (!r1.ok) return r1;
+        if (!r2.ok) return r2;
+        return {true, 0, ht::i18n::tr_active_utf8(ht::i18n::S::ToastPermAdminOff)};
+    }
+    if (mode == PermanentAdminMode::TelemetryService) {
+        (void)set_silent_admin_task_direct(false);
+        return set_telemetry_service_direct(true);
+    }
+    // PermanentAdminMode::SilentAdmin
+    (void)set_telemetry_service_direct(false);
+    return set_silent_admin_task_direct(true);
+}
+
+ProcessActionResult set_permanent_admin_mode(PermanentAdminMode mode, HWND owner) {
     if (is_current_process_elevated()) {
-        return set_telemetry_service_direct(enable);
+        return set_permanent_admin_mode_direct(mode);
     }
     const std::wstring self = get_self_exe_path_svc();
     if (self.empty()) return {false, ERROR_FILE_NOT_FOUND, ht::i18n::tr_active_utf8(ht::i18n::S::MsgLocateExeFail)};
@@ -429,13 +446,16 @@ ProcessActionResult set_telemetry_service(bool enable, HWND owner) {
         return {false, ERROR_MOD_NOT_FOUND, ht::i18n::tr_active_utf8(ht::i18n::S::MsgUacFailed)};
     }
 
+    const wchar_t* param = (mode == PermanentAdminMode::TelemetryService)
+                               ? L"--set-perm-mode=1"
+                               : (mode == PermanentAdminMode::SilentAdmin ? L"--set-perm-mode=2" : L"--set-perm-mode=0");
     SHELLEXECUTEINFOW sei{};
     sei.cbSize = sizeof(sei);
     sei.fMask = SEE_MASK_NOCLOSEPROCESS;
     sei.hwnd = owner;
     sei.lpVerb = L"runas";
     sei.lpFile = self.c_str();
-    sei.lpParameters = enable ? L"--install-service" : L"--uninstall-service";
+    sei.lpParameters = param;
     sei.nShow = SW_HIDE;
     const BOOL ok = p_exec(&sei);
     const DWORD err = ok ? 0 : GetLastError();
@@ -450,7 +470,11 @@ ProcessActionResult set_telemetry_service(bool enable, HWND owner) {
         CloseHandle(sei.hProcess);
     }
     if (exit_code == 0) {
-        return {true, 0, ht::i18n::tr_active_utf8(enable ? ht::i18n::S::ToastSvcHelperOn : ht::i18n::S::ToastSvcHelperOff)};
+        ht::i18n::save_pref_u32(L"SilentAdmin", mode == PermanentAdminMode::SilentAdmin ? 1u : 0u);
+        const auto msg_id = (mode == PermanentAdminMode::TelemetryService)
+                                ? ht::i18n::S::ToastSvcHelperOn
+                                : (mode == PermanentAdminMode::SilentAdmin ? ht::i18n::S::ToastSilentAdminOn : ht::i18n::S::ToastPermAdminOff);
+        return {true, 0, ht::i18n::tr_active_utf8(msg_id)};
     }
     return {false, exit_code, ht::i18n::tr_active_utf8(ht::i18n::S::MsgIfeoToggleFail)};
 }

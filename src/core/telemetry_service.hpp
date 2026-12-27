@@ -61,7 +61,16 @@ void reset_telemetry_service_client() noexcept;
 [[nodiscard]] bool is_telemetry_service_installed() noexcept;
 [[nodiscard]] bool is_telemetry_service_running() noexcept;
 ProcessActionResult set_telemetry_service_direct(bool enable);
-ProcessActionResult set_telemetry_service(bool enable, HWND owner);
+
+// Mutually exclusive permanent privilege mode (Off / Background Telemetry Service / Silent Admin Task)
+enum class PermanentAdminMode : uint8_t {
+    Off = 0,
+    TelemetryService = 1,
+    SilentAdmin = 2,
+};
+
+ProcessActionResult set_permanent_admin_mode_direct(PermanentAdminMode mode);
+ProcessActionResult set_permanent_admin_mode(PermanentAdminMode mode, HWND owner);
 
 // Internal hooks supplied by system_info.cpp so the service reuses the exact same ETW engine
 bool start_shared_etw_monitor() noexcept;

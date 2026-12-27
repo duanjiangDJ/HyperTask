@@ -71,6 +71,10 @@ int main() {
             auto res = ht::core::set_telemetry_service_direct(false);
             return res.ok ? 0 : 1;
         }
+        if (a.size() == 17 && _wcsnicmp(a.c_str(), L"--set-perm-mode=", 16) == 0 && a[16] >= L'0' && a[16] <= L'2') {
+            auto res = ht::core::set_permanent_admin_mode_direct(static_cast<ht::core::PermanentAdminMode>(a[16] - L'0'));
+            return res.ok ? 0 : 1;
+        }
         if (iequals_w(a, L"--install-replace")) {
             auto res = ht::core::set_taskmgr_replaced_direct(true);
             return res.ok ? 0 : 1;

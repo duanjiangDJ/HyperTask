@@ -373,6 +373,8 @@ private:
     bool telemetry_svc_enabled_ = false;
     bool net_admin_banner_dismissed_ = false;
     bool scroll_settings_to_bottom_ = false;
+    bool admin_highlight_active_ = false;
+    int64_t admin_highlight_start_qpc_ = 0;
     bool icon_probe_timer_running_ = false;
     NavPage page_ = NavPage::Processes;
     NavPage default_start_page_ = NavPage::Processes;

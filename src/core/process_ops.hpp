@@ -40,7 +40,6 @@ ProcessActionResult set_taskmgr_replaced_direct(bool enable);
 ProcessActionResult set_taskmgr_replaced(bool enable, HWND owner);
 bool is_silent_admin_task_enabled() noexcept;
 ProcessActionResult set_silent_admin_task_direct(bool enable);
-ProcessActionResult set_silent_admin_task(bool enable, HWND owner);
 bool try_launch_via_silent_admin_task() noexcept;
 ProcessActionResult relaunch_self_as_admin(HWND owner, const wchar_t* extra_args = nullptr);
 

@@ -1124,38 +1124,6 @@ ProcessActionResult set_silent_admin_task_direct(bool enable) {
     }
 }
 
-ProcessActionResult set_silent_admin_task(bool enable, HWND owner) {
-    if (is_current_process_elevated()) {
-        return set_silent_admin_task_direct(enable);
-    }
-    const std::wstring self = get_self_exe_path_w();
-    if (self.empty()) return {false, ERROR_FILE_NOT_FOUND, ht::i18n::tr_active_utf8(ht::i18n::S::MsgLocateExeFail)};
-
-    SHELLEXECUTEINFOW sei{};
-    sei.cbSize = sizeof(sei);
-    sei.fMask = SEE_MASK_NOCLOSEPROCESS;
-    sei.hwnd = owner;
-    sei.lpVerb = L"runas";
-    sei.lpFile = self.c_str();
-    sei.lpParameters = enable ? L"--install-silent-admin" : L"--uninstall-silent-admin";
-    sei.nShow = SW_HIDE;
-    if (!lazy_shell_execute_ex(&sei)) {
-        const DWORD err = GetLastError();
-        return {false, err, ht::i18n::tr_active_utf8(err == ERROR_CANCELLED ? ht::i18n::S::MsgUacCancelled : ht::i18n::S::MsgUacFailed)};
-    }
-    DWORD exit_code = 1;
-    if (sei.hProcess) {
-        WaitForSingleObject(sei.hProcess, 15000);
-        GetExitCodeProcess(sei.hProcess, &exit_code);
-        CloseHandle(sei.hProcess);
-    }
-    if (exit_code == 0) {
-        ht::i18n::save_pref_u32(L"SilentAdmin", enable ? 1u : 0u);
-        return {true, 0, ht::i18n::tr_active_utf8(enable ? ht::i18n::S::ToastSilentAdminOn : ht::i18n::S::ToastSilentAdminOff)};
-    }
-    return {false, exit_code, ht::i18n::tr_active_utf8(ht::i18n::S::MsgIfeoToggleFail)};
-}
-
 bool try_launch_via_silent_admin_task() noexcept {
     if (is_current_process_elevated() || !is_silent_admin_task_enabled()) return false;
     DWORD exit_code = 1;

@@ -278,8 +278,6 @@ enum class S : uint16_t {
     BtnOpenServices,
     BtnTrimMem,
 
-    SetAdminDesc,
-    AdminStatusLabel,
     AdminStatusElevated,
     AdminStatusStandard,
     BtnRelaunchAdmin,
@@ -495,6 +493,15 @@ enum class S : uint16_t {
     BtnOpenAdminSettings,
     DlgSilentAdminTitle,
     DlgSilentAdminBody,
+    AdminStatusSvcActive,
+    SetAdminTempTitle,
+    SetAdminTempDesc,
+    SetAdminTempActiveDesc,
+    SetAdminPermTitle,
+    SetAdminPermDesc,
+    SetAdminPermOffTitle,
+    SetAdminPermOffDesc,
+    ToastPermAdminOff,
 
     Count
 };
