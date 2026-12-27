@@ -2267,6 +2267,36 @@
       "已關閉自動更新",
       "Automatic updates disabled",
       "自動アップデートを無効にしました"
+    ],
+    [
+      "静默管理员启动（免 UAC 弹窗）",
+      "靜默系統管理員啟動（免 UAC 彈窗）",
+      "Silent Admin launch (skip UAC)",
+      "サイレント管理者起動（UAC 省略）"
+    ],
+    [
+      "通过按需计划任务自动提权启动，无需常驻后台服务即可解锁完整进程网络与磁盘监控。",
+      "透過按需排程工作自動提權啟動，無需常駐背景服務即可解鎖完整處理程序網路與磁碟監控。",
+      "Auto-launch elevated via an on-demand scheduled task (no background service) for full network & disk telemetry.",
+      "オンデマンドのタスク スケジューラで管理者起動（常駐サービス不要）し、ネットワーク・ディスク監視を解放します。"
+    ],
+    [
+      "已开启静默管理员启动，下次启动生效",
+      "已開啟靜默系統管理員啟動，下次啟動生效",
+      "Silent Admin launch enabled (takes effect next launch)",
+      "サイレント管理者起動を有効にしました（次回起動から適用）"
+    ],
+    [
+      "已关闭静默管理员启动",
+      "已關閉靜默系統管理員啟動",
+      "Silent Admin launch disabled",
+      "サイレント管理者起動を無効にしました"
+    ],
+    [
+      "%u 连接",
+      "%u 連線",
+      "%u conn",
+      "%u 接続"
     ]
   ],
   "proc_names": [

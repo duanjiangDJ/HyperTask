@@ -33,11 +33,15 @@ bool query_pid_image_path_w(uint32_t pid, wchar_t* out_buf, uint32_t buf_chars) 
 std::wstring resolve_system_fallback_exe_w(const char* image_name);
 std::wstring extract_exe_path_w(const std::string& raw_cmd_or_path);
 
-// Windows Task Manager IFEO replacement & UAC elevation helpers
+// Windows Task Manager IFEO replacement, silent on-demand Admin task, & UAC elevation helpers
 bool is_current_process_elevated() noexcept;
 bool is_taskmgr_replaced() noexcept;
 ProcessActionResult set_taskmgr_replaced_direct(bool enable);
 ProcessActionResult set_taskmgr_replaced(bool enable, HWND owner);
+bool is_silent_admin_task_enabled() noexcept;
+ProcessActionResult set_silent_admin_task_direct(bool enable);
+ProcessActionResult set_silent_admin_task(bool enable, HWND owner);
+bool try_launch_via_silent_admin_task() noexcept;
 ProcessActionResult relaunch_self_as_admin(HWND owner, const wchar_t* extra_args = nullptr);
 
 const char* priority_to_string(ProcessPriority p) noexcept;

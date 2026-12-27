@@ -175,10 +175,14 @@ struct HardwareSpecs {
     // Legacy primary-device mirrors (always synced from disks[0] / nics[0] / gpus[0])
     GpuInfo gpu;
     NpuInfo npu;
-    std::unordered_map<uint32_t, float> gpu_pid_util;   // Per-PID live GPU utilization (%) from PDH
-    std::unordered_map<uint32_t, uint64_t> net_pid_bps; // Per-PID live network bytes/sec (ETW TCP+UDP/QUIC or TCP EStats)
+    std::unordered_map<uint32_t, float> gpu_pid_util;    // Per-PID live GPU utilization (%) via D3DKMT (or PDH fallback)
+    std::unordered_map<uint32_t, uint64_t> net_pid_bps;  // Per-PID live network bytes/sec (ETW TCP+UDP/QUIC or TCP EStats)
+    std::unordered_map<uint32_t, uint64_t> net_pid_conns;// Per-PID active established TCP socket count (works non-admin!)
+    std::unordered_map<uint32_t, uint64_t> disk_pid_bps; // Per-PID physical disk I/O bytes/sec (ETW DiskIo when Admin)
     bool pid_net_etw_active = false;
+    bool pid_disk_etw_active = false;
     bool pid_net_requires_admin = false;
+    bool gpu_d3dkmt_active = false;
 
     RingBuffer<float, kHistoryCapacity> disk_active_history;    // 0..100% disk active time
     RingBuffer<float, kHistoryCapacity> disk_read_bps_history;  // bytes/sec for exact auto-scaling
@@ -287,8 +291,19 @@ void prime_tcp_net_baseline();
                                        uint32_t& out_pid,
                                        uint32_t& out_bytes) noexcept;
 
-// Cleanly shuts down background kernel telemetry sessions (e.g. private ETW network logger) on process exit.
+// Parses raw kernel DiskIo ETW event payloads (physical disk Read/Write), returning issuing TID and byte count.
+[[nodiscard]] bool parse_etw_disk_event(const GUID& provider_guid,
+                                        uint8_t opcode,
+                                        const uint8_t* user_data,
+                                        uint16_t user_data_len,
+                                        uint32_t& out_tid,
+                                        uint32_t& out_bytes) noexcept;
+
+// Cleanly shuts down background kernel telemetry sessions (e.g. private ETW network/disk logger) on process exit.
 void shutdown_hardware_monitors() noexcept;
+
+// Applies ETW physical disk I/O bytes/sec onto snap.processes when Admin ETW DiskIo is active.
+void apply_disk_pid_bps(SystemSnapshot& snap, const HardwareSpecs& specs) noexcept;
 
 // Synchronously updates dynamic hardware metrics (IOCTL disk perf, CPU MHz, PDH GPU engines + VRAM, NPU, per-PID GPU/TCP net).
 void update_hardware_dynamic(HardwareSpecs& specs,

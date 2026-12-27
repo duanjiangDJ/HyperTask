@@ -480,6 +480,11 @@ enum class S : uint16_t {
     ToastUpdateReadyFmt,
     ToastAutoUpdateOn,
     ToastAutoUpdateOff,
+    SetSilentAdminTitle,
+    SetSilentAdminDesc,
+    ToastSilentAdminOn,
+    ToastSilentAdminOff,
+    NetConnShortFmt,
 
     Count
 };

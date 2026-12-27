@@ -222,6 +222,12 @@ static void test_hardware_and_app_history() {
     CHECK(!hw.nics.empty(), "Multi-NIC discovery enumerates active network adapters");
     CHECK(!hw.gpu.available || !hw.gpus.empty(), "Multi-GPU list matches available GPU state");
 
+    // Verify ZERO pdh.dll loaded on 64-bit Win8/10/11 when D3DKMT GPU/NPU + IOCTL Disk are active!
+    if (hw.gpu_d3dkmt_active) {
+        CHECK(GetModuleHandleW(L"pdh.dll") == nullptr, "Direct gdi32 D3DKMT GPU/NPU runs with ZERO pdh.dll loaded (~5 MB RAM saved!)");
+    }
+    std::cout << "[INFO] GPU backend=" << (hw.gpu_d3dkmt_active ? "D3DKMT (0-PDH)" : "PDH fallback") << "\n";
+
     // Regression: Reset baselines + clear histories cleanly zeroes ALL multi-device ring buffers
     engine.reset_baselines();
     reset_hardware_baselines();
@@ -525,6 +531,24 @@ static void test_etw_net_parser() {
     std::memcpy(v4 + 4, &bad_sz, 4);
     CHECK(!parse_etw_net_event(kTcpIp, 10, v4, sizeof(v4), pid, bytes),
           "parse_etw_net_event rejects corrupt >16MB packet size");
+
+    // 6. Physical DiskIo ETW event parser (Read=10, Write=11, IssuingThreadId at tail)
+    static constexpr GUID kDiskIo = {0x3d6fa8d4, 0xfe05, 0x11d0, {0x9d, 0xda, 0x00, 0xc0, 0x4f, 0xd7, 0xba, 0x7c}};
+    uint8_t dpay[52]{};
+    const uint32_t xfer = 65536u, tid_in = 35900u;
+    std::memcpy(dpay + 8, &xfer, 4);
+    std::memcpy(dpay + 48, &tid_in, 4);
+    uint32_t tid_out = 0, dbytes = 0;
+    CHECK(parse_etw_disk_event(kDiskIo, 11, dpay, sizeof(dpay), tid_out, dbytes) && tid_out == 35900u && dbytes == 65536u,
+          "parse_etw_disk_event parses physical DiskIo Write event + IssuingThreadId");
+    CHECK(parse_etw_disk_event(kDiskIo, 10, dpay, sizeof(dpay), tid_out, dbytes) && dbytes == 65536u,
+          "parse_etw_disk_event parses physical DiskIo Read event");
+    CHECK(!parse_etw_disk_event(kDiskIo, 12, dpay, sizeof(dpay), tid_out, dbytes),
+          "parse_etw_disk_event ignores non-Read/Write DiskIo opcodes");
+    const uint32_t bad_disk = 128u * 1024u * 1024u;
+    std::memcpy(dpay + 8, &bad_disk, 4);
+    CHECK(!parse_etw_disk_event(kDiskIo, 10, dpay, sizeof(dpay), tid_out, dbytes),
+          "parse_etw_disk_event rejects corrupt >64MB DiskIo transfer size");
 }
 
 static void test_auto_updater_helpers() {

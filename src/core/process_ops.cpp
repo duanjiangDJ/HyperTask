@@ -983,6 +983,102 @@ ProcessActionResult set_taskmgr_replaced(bool enable, HWND owner) {
     return {false, exit_code, ht::i18n::tr_active_utf8(ht::i18n::S::MsgIfeoToggleFail)};
 }
 
+namespace {
+constexpr wchar_t kSilentAdminTaskReg[] =
+    L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Schedule\\TaskCache\\Tree\\HyperTaskAdmin";
+
+bool run_hidden_exe(const std::wstring& cmd_line, DWORD& out_exit_code) noexcept {
+    out_exit_code = 1;
+    std::vector<wchar_t> mut(cmd_line.begin(), cmd_line.end());
+    mut.push_back(L'\0');
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(nullptr, mut.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+        return false;
+    }
+    WaitForSingleObject(pi.hProcess, 8000);
+    GetExitCodeProcess(pi.hProcess, &out_exit_code);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return true;
+}
+
+bool silent_admin_task_exists_reg() noexcept {
+    HKEY key = nullptr;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, kSilentAdminTaskReg, 0, KEY_READ | KEY_WOW64_64KEY, &key) != ERROR_SUCCESS) {
+        return false;
+    }
+    RegCloseKey(key);
+    return true;
+}
+} // namespace
+
+bool is_silent_admin_task_enabled() noexcept {
+    return ht::i18n::load_pref_u32(L"SilentAdmin", 0u) != 0u && silent_admin_task_exists_reg();
+}
+
+ProcessActionResult set_silent_admin_task_direct(bool enable) {
+    DWORD exit_code = 1;
+    if (enable) {
+        const std::wstring self = get_self_exe_path_w();
+        if (self.empty()) return {false, ERROR_FILE_NOT_FOUND, ht::i18n::tr_active_utf8(ht::i18n::S::MsgSelfPathFail)};
+        // On-demand scheduled task (1999 date never auto-triggers; only runs when explicitly invoked!)
+        const std::wstring cmd =
+            L"schtasks.exe /Create /TN \"HyperTaskAdmin\" /TR \"\\\"" + self +
+            L"\\\" --elevated-relaunch\" /SC ONCE /ST 00:00 /SD 1999/01/01 /RL HIGHEST /F";
+        if (!run_hidden_exe(cmd, exit_code) || exit_code != 0) {
+            return {false, exit_code, ht::i18n::tr_active_utf8(ht::i18n::S::MsgIfeoToggleFail)};
+        }
+        ht::i18n::save_pref_u32(L"SilentAdmin", 1u);
+        return {true, 0, ht::i18n::tr_active_utf8(ht::i18n::S::ToastSilentAdminOn)};
+    } else {
+        run_hidden_exe(L"schtasks.exe /Delete /TN \"HyperTaskAdmin\" /F", exit_code);
+        ht::i18n::save_pref_u32(L"SilentAdmin", 0u);
+        return {true, 0, ht::i18n::tr_active_utf8(ht::i18n::S::ToastSilentAdminOff)};
+    }
+}
+
+ProcessActionResult set_silent_admin_task(bool enable, HWND owner) {
+    if (is_current_process_elevated()) {
+        return set_silent_admin_task_direct(enable);
+    }
+    const std::wstring self = get_self_exe_path_w();
+    if (self.empty()) return {false, ERROR_FILE_NOT_FOUND, ht::i18n::tr_active_utf8(ht::i18n::S::MsgLocateExeFail)};
+
+    SHELLEXECUTEINFOW sei{};
+    sei.cbSize = sizeof(sei);
+    sei.fMask = SEE_MASK_NOCLOSEPROCESS;
+    sei.hwnd = owner;
+    sei.lpVerb = L"runas";
+    sei.lpFile = self.c_str();
+    sei.lpParameters = enable ? L"--install-silent-admin" : L"--uninstall-silent-admin";
+    sei.nShow = SW_HIDE;
+    if (!lazy_shell_execute_ex(&sei)) {
+        const DWORD err = GetLastError();
+        return {false, err, ht::i18n::tr_active_utf8(err == ERROR_CANCELLED ? ht::i18n::S::MsgUacCancelled : ht::i18n::S::MsgUacFailed)};
+    }
+    DWORD exit_code = 1;
+    if (sei.hProcess) {
+        WaitForSingleObject(sei.hProcess, 15000);
+        GetExitCodeProcess(sei.hProcess, &exit_code);
+        CloseHandle(sei.hProcess);
+    }
+    if (exit_code == 0) {
+        ht::i18n::save_pref_u32(L"SilentAdmin", enable ? 1u : 0u);
+        return {true, 0, ht::i18n::tr_active_utf8(enable ? ht::i18n::S::ToastSilentAdminOn : ht::i18n::S::ToastSilentAdminOff)};
+    }
+    return {false, exit_code, ht::i18n::tr_active_utf8(ht::i18n::S::MsgIfeoToggleFail)};
+}
+
+bool try_launch_via_silent_admin_task() noexcept {
+    if (is_current_process_elevated() || !is_silent_admin_task_enabled()) return false;
+    DWORD exit_code = 1;
+    return run_hidden_exe(L"schtasks.exe /Run /TN \"HyperTaskAdmin\"", exit_code) && exit_code == 0;
+}
+
 ProcessActionResult relaunch_self_as_admin(HWND owner, const wchar_t* extra_args) {
     const std::wstring self = get_self_exe_path_w();
     if (self.empty()) return {false, ERROR_FILE_NOT_FOUND, ht::i18n::tr_active_utf8(ht::i18n::S::MsgLocateExeFail)};

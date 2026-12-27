@@ -100,6 +100,7 @@ enum HitKind : int {
     HitToggleAutoUpdate = 59,
     HitCheckUpdateNow = 60,
     HitApplyUpdateNow = 61,
+    HitToggleSilentAdmin = 62,
 };
 
 enum ContextMenuId : UINT {
@@ -396,8 +397,12 @@ void sync_hw_dynamic_fields(core::HardwareSpecs& dst, const core::HardwareSpecs&
     sync_gpu_info_dynamic(dst.gpu, src.gpu);
     dst.gpu_pid_util = src.gpu_pid_util;
     dst.net_pid_bps = src.net_pid_bps;
+    dst.net_pid_conns = src.net_pid_conns;
+    dst.disk_pid_bps = src.disk_pid_bps;
     dst.pid_net_etw_active = src.pid_net_etw_active;
+    dst.pid_disk_etw_active = src.pid_disk_etw_active;
     dst.pid_net_requires_admin = src.pid_net_requires_admin;
+    dst.gpu_d3dkmt_active = src.gpu_d3dkmt_active;
 
     dst.npu.util_percent = src.npu.util_percent;
     dst.npu.shared_used_bytes = src.npu.shared_used_bytes;
@@ -462,6 +467,7 @@ AppWindow::AppWindow() {
     load_hotkeys();
     is_admin_ = core::is_current_process_elevated();
     taskmgr_replaced_ = core::is_taskmgr_replaced();
+    silent_admin_enabled_ = core::is_silent_admin_task_enabled();
 }
 
 AppWindow::~AppWindow() {
@@ -1488,7 +1494,10 @@ void AppWindow::run_sampler_loop() {
             engine_.sample_hybrid(local_snap);
             core::update_hardware_dynamic(local_hw, local_snap, want_pdh_startup, init_p == NavPage::Processes);
             if (want_pdh_startup) core::apply_gpu_pid_util(local_snap, local_hw);
-            if (init_p == NavPage::Processes) core::apply_net_pid_bps(local_snap, local_hw);
+            if (init_p == NavPage::Processes) {
+                core::apply_net_pid_bps(local_snap, local_hw);
+                core::apply_disk_pid_bps(local_snap, local_hw);
+            }
             {
                 SrwGuard lk(snap_lock_);
                 back_snapshot_.sequence = local_snap.sequence;
@@ -1593,6 +1602,7 @@ void AppWindow::run_sampler_loop() {
             if (need_proc_list) {
                 core::apply_gpu_pid_util(local_snap, local_hw);
                 core::apply_net_pid_bps(local_snap, local_hw);
+                core::apply_disk_pid_bps(local_snap, local_hw);
             }
 
             {
@@ -2234,6 +2244,7 @@ void AppWindow::rebuild_grouped_rows() {
         uint64_t sum_mem = 0;
         uint64_t sum_disk = 0;
         uint64_t sum_net = 0;
+        uint32_t sum_conns = 0;
         uint32_t sum_threads = 0;
         bool has_app_window = false;
     };
@@ -2275,6 +2286,12 @@ void AppWindow::rebuild_grouped_rows() {
             }
         }
 
+        auto lookup_conns = [&](uint32_t pid) noexcept -> uint32_t {
+            if (hw_specs_.net_pid_conns.empty()) return 0;
+            auto cit = hw_specs_.net_pid_conns.find(pid);
+            return (cit != hw_specs_.net_pid_conns.end()) ? static_cast<uint32_t>(cit->second) : 0u;
+        };
+
         auto it = group_map.find(key);
         if (it == group_map.end()) {
             const size_t idx = groups.size();
@@ -2293,6 +2310,7 @@ void AppWindow::rebuild_grouped_rows() {
             g.sum_mem = p.private_bytes;
             g.sum_disk = p.io_read_bps + p.io_write_bps;
             g.sum_net = p.net_bps;
+            g.sum_conns = lookup_conns(p.pid);
             g.sum_threads = p.thread_count;
             groups.push_back(std::move(g));
         } else {
@@ -2303,6 +2321,7 @@ void AppWindow::rebuild_grouped_rows() {
             g.sum_mem += p.private_bytes;
             g.sum_disk += p.io_read_bps + p.io_write_bps;
             g.sum_net += p.net_bps;
+            g.sum_conns += lookup_conns(p.pid);
             g.sum_threads += p.thread_count;
             const std::string own_k = to_lower_ascii(std::string_view(p.name, p.name_len));
             if (own_k == g.key && is_helper_child(to_lower_ascii(std::string_view(snapshot_.processes[g.primary_rec_idx].name, snapshot_.processes[g.primary_rec_idx].name_len)))) {
@@ -2329,7 +2348,10 @@ void AppWindow::rebuild_grouped_rows() {
             case core::SortColumn::Cpu: c = (a.sum_cpu > b.sum_cpu) - (a.sum_cpu < b.sum_cpu); break;
             case core::SortColumn::Memory: c = (a.sum_mem > b.sum_mem) - (a.sum_mem < b.sum_mem); break;
             case core::SortColumn::DiskIo: c = (a.sum_disk > b.sum_disk) - (a.sum_disk < b.sum_disk); break;
-            case core::SortColumn::Network: c = (a.sum_net > b.sum_net) - (a.sum_net < b.sum_net); break;
+            case core::SortColumn::Network:
+                c = (a.sum_net > b.sum_net) - (a.sum_net < b.sum_net);
+                if (c == 0) c = (a.sum_conns > b.sum_conns) - (a.sum_conns < b.sum_conns);
+                break;
             case core::SortColumn::Gpu: c = (a.sum_gpu > b.sum_gpu) - (a.sum_gpu < b.sum_gpu); break;
             case core::SortColumn::Threads: c = (a.sum_threads > b.sum_threads) - (a.sum_threads < b.sum_threads); break;
             case core::SortColumn::Status: c = static_cast<int>(pa.status) - static_cast<int>(pb.status); break;
@@ -2355,6 +2377,7 @@ void AppWindow::rebuild_grouped_rows() {
             item.agg_mem = p.private_bytes;
             item.agg_disk_bps = p.io_read_bps + p.io_write_bps;
             item.agg_net_bps = p.net_bps;
+            item.agg_net_conns = g.sum_conns;
             item.agg_threads = p.thread_count;
             grouped_rows_.push_back(std::move(item));
         } else {
@@ -2373,6 +2396,7 @@ void AppWindow::rebuild_grouped_rows() {
             parent.agg_mem = g.sum_mem;
             parent.agg_disk_bps = g.sum_disk;
             parent.agg_net_bps = g.sum_net;
+            parent.agg_net_conns = g.sum_conns;
             parent.agg_threads = g.sum_threads;
             grouped_rows_.push_back(std::move(parent));
 
@@ -2389,6 +2413,10 @@ void AppWindow::rebuild_grouped_rows() {
                     child.agg_mem = p.private_bytes;
                     child.agg_disk_bps = p.io_read_bps + p.io_write_bps;
                     child.agg_net_bps = p.net_bps;
+                    if (!hw_specs_.net_pid_conns.empty()) {
+                        auto cit = hw_specs_.net_pid_conns.find(p.pid);
+                        if (cit != hw_specs_.net_pid_conns.end()) child.agg_net_conns = static_cast<uint32_t>(cit->second);
+                    }
                     child.agg_threads = p.thread_count;
                     grouped_rows_.push_back(std::move(child));
                 }
@@ -2978,6 +3006,15 @@ void AppWindow::on_left_down(float x, float y, bool double_click) {
                 const bool target = !taskmgr_replaced_;
                 auto res = core::set_taskmgr_replaced(target, hwnd_);
                 taskmgr_replaced_ = core::is_taskmgr_replaced();
+                show_toast(res.message, !res.ok);
+                InvalidateRect(hwnd_, nullptr, FALSE);
+                return;
+            }
+
+            case HitToggleSilentAdmin: {
+                const bool target = !silent_admin_enabled_;
+                auto res = core::set_silent_admin_task(target, hwnd_);
+                silent_admin_enabled_ = core::is_silent_admin_task_enabled();
                 show_toast(res.message, !res.ok);
                 InvalidateRect(hwnd_, nullptr, FALSE);
                 return;
@@ -4426,9 +4463,12 @@ void AppWindow::draw_processes_page(const theme::SemanticTheme& t, RectF area) {
             }
         }
         if (proc_col_vis_[5]) {
-            const bool net_admin_blocked = hw_specs_.pid_net_requires_admin && disp_net == 0 &&
-                                           (snapshot_.sys.net_recv_bps + snapshot_.sys.net_send_bps) >= 1024ULL;
-            if (net_admin_blocked) {
+            const bool net_admin_blocked = hw_specs_.pid_net_requires_admin && disp_net == 0;
+            if (net_admin_blocked && gr.agg_net_conns > 0) {
+                ht::win::fmt_a(cell, sizeof(cell), i18n::tr_utf8(lang_, i18n::S::NetConnShortFmt), gr.agg_net_conns);
+                renderer_.draw_text_utf8(cell, make_rect(col_left[5] + 4.0f, ry, col_right[5] - 8.0f, ry + kRowHeight),
+                                         theme::blend_over(theme::with_alpha(t.net_color, 0.72f), row_bg), FontStyle::MonoSmall, TextAlign::Right);
+            } else if (net_admin_blocked && (snapshot_.sys.net_recv_bps + snapshot_.sys.net_send_bps) >= 1024ULL) {
                 renderer_.draw_text(L"—", make_rect(col_left[5] + 4.0f, ry, col_right[5] - 8.0f, ry + kRowHeight),
                                     t.text_muted, FontStyle::MonoSmall, TextAlign::Right);
             } else if (net_as_percent_) {
@@ -6259,6 +6299,7 @@ void AppWindow::draw_settings_page(const theme::SemanticTheme& t, RectF area) {
 
     // ── Section 6: 管理员权限 (Administrator Privileges) ──
     draw_section_hdr(L(i18n::S::SetSecAdmin));
+    draw_toggle_row(L(i18n::S::SetSilentAdminTitle), L(i18n::S::SetSilentAdminDesc), silent_admin_enabled_, HitToggleSilentAdmin);
     {
         const RectF r = make_rect(x0, y, x0 + max_w, y + 80.0f);
         if (r.bottom >= list_viewport_.top && r.top <= list_viewport_.bottom) {

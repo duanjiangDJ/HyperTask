@@ -112,6 +112,7 @@ struct GroupedRowItem {
     uint64_t agg_mem = 0;
     uint64_t agg_disk_bps = 0;
     uint64_t agg_net_bps = 0;
+    uint32_t agg_net_conns = 0;
     uint32_t agg_threads = 0;
 };
 
@@ -367,6 +368,7 @@ private:
     i18n::Lang lang_ = i18n::Lang::ZhCN;
     bool is_admin_ = false;
     bool taskmgr_replaced_ = false;
+    bool silent_admin_enabled_ = false;
     bool icon_probe_timer_running_ = false;
     NavPage page_ = NavPage::Processes;
     NavPage default_start_page_ = NavPage::Processes;

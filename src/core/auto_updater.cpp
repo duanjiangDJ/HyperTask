@@ -707,8 +707,9 @@ void AutoUpdater::run_worker(bool manual, uint32_t delay_ms) {
         if (active_connect_) { http.p_close(active_connect_); active_connect_ = nullptr; }
     };
 
+    using FnChunkSink = bool(*)(const uint8_t*, DWORD, void*);
     auto https_get_stream = [&](const std::wstring& url, const wchar_t* extra_hdrs,
-                                auto&& on_chunk, uint64_t max_bytes) -> bool {
+                                FnChunkSink on_chunk, void* sink_ctx, uint64_t max_bytes) -> bool {
         URL_COMPONENTSW uc{};
         uc.dwStructSize = sizeof(uc);
         wchar_t host[256]{};
@@ -767,7 +768,7 @@ void AutoUpdater::run_worker(bool manual, uint32_t delay_ms) {
                     }
                     if (rd == 0) break;
                     total += rd;
-                    if (total > max_bytes || !on_chunk(chunk.data(), rd)) {
+                    if (total > max_bytes || !on_chunk(chunk.data(), rd, sink_ctx)) {
                         ok = false;
                         break;
                     }
@@ -779,16 +780,21 @@ void AutoUpdater::run_worker(bool manual, uint32_t delay_ms) {
         return ok;
     };
 
+    auto append_str_sink = [](const uint8_t* p, DWORD n, void* ctx) -> bool {
+        static_cast<std::string*>(ctx)->append(reinterpret_cast<const char*>(p), n);
+        return true;
+    };
+    auto write_file_sink = [](const uint8_t* p, DWORD n, void* ctx) -> bool {
+        DWORD wr = 0;
+        return WriteFile(static_cast<HANDLE>(ctx), p, n, &wr, nullptr) && wr == n;
+    };
+
     // 1. Fetch GitHub latest release metadata
     std::string api_json;
     const bool api_ok = https_get_stream(
         L"https://api.github.com/repos/duanjiangDJ/HyperTask/releases/latest",
         L"Accept: application/vnd.github+json\r\n",
-        [&](const uint8_t* p, DWORD n) {
-            api_json.append(reinterpret_cast<const char*>(p), n);
-            return true;
-        },
-        kMaxApiBytes);
+        append_str_sink, &api_json, kMaxApiBytes);
 
     auto cleanup_session = [&]() {
         SrwEx lk(http_lock_);
@@ -838,11 +844,7 @@ void AutoUpdater::run_worker(bool manual, uint32_t delay_ms) {
     std::string sums_txt;
     const bool sums_ok = https_get_stream(
         utf8_to_wide_s(sums_url), nullptr,
-        [&](const uint8_t* p, DWORD n) {
-            sums_txt.append(reinterpret_cast<const char*>(p), n);
-            return true;
-        },
-        kMaxSumsBytes);
+        append_str_sink, &sums_txt, kMaxSumsBytes);
     std::string expected_sha;
     if (!sums_ok || !parse_sha256sums_line(sums_txt, kReleaseAssetName, expected_sha)) {
         cleanup_session();
@@ -867,11 +869,7 @@ void AutoUpdater::run_worker(bool manual, uint32_t delay_ms) {
 
     const bool dl_ok = https_get_stream(
         utf8_to_wide_s(exe_url), nullptr,
-        [&](const uint8_t* p, DWORD n) {
-            DWORD wr = 0;
-            return WriteFile(fh, p, n, &wr, nullptr) && wr == n;
-        },
-        kMaxExeBytes);
+        write_file_sink, fh, kMaxExeBytes);
     CloseHandle(fh);
     cleanup_session();
 

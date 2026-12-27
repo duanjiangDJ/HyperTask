@@ -67,6 +67,14 @@ int main() {
             auto res = ht::core::set_taskmgr_replaced_direct(false);
             return res.ok ? 0 : 1;
         }
+        if (iequals_w(a, L"--install-silent-admin")) {
+            auto res = ht::core::set_silent_admin_task_direct(true);
+            return res.ok ? 0 : 1;
+        }
+        if (iequals_w(a, L"--uninstall-silent-admin")) {
+            auto res = ht::core::set_silent_admin_task_direct(false);
+            return res.ok ? 0 : 1;
+        }
         if (iequals_w(a, L"--replaced")) {
             // Skip the forwarded original "C:\Windows\System32\taskmgr.exe" path passed by Windows IFEO
             if (i + 1 < args.size()) {
@@ -115,6 +123,10 @@ int main() {
         if (HWND existing = FindWindowW(L"HyperTaskMainWindow", nullptr)) {
             PostMessageW(existing, WM_APP + 3, static_cast<WPARAM>(initial_tab), 0);
             SetForegroundWindow(existing);
+            return 0;
+        }
+        // Optional silent Admin elevation via on-demand Scheduled Task (0 UAC prompts, 0 background service!)
+        if (bench_out.empty() && ht::core::try_launch_via_silent_admin_task()) {
             return 0;
         }
     } else {
