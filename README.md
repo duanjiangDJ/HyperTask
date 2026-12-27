@@ -45,9 +45,12 @@ Download the executable for your architecture from the [Releases](https://github
 
 ## Notes on Administrator privileges
 
-HyperTask works as a regular user, though Windows requires Administrator privileges for complete per-process network throughput (TCP and UDP/QUIC) and physical disk I/O. Without elevation, HyperTask reads whatever TCP statistics Windows already exposes, shows active TCP connection counts for other processes, and displays a dismissible prompt to restart as Administrator.
+HyperTask works as a regular user, though Windows requires Administrator privileges for complete per-process network throughput (TCP and UDP/QUIC) and physical disk I/O. Without elevation, HyperTask reads whatever TCP statistics Windows already exposes, shows active TCP connection counts for other processes, and displays a dismissible prompt to restart as Administrator (with a "Don't show again" button).
 
-If you want HyperTask to open elevated automatically without a UAC prompt each time, enable **Silent Admin launch** under Settings > Administrator privileges. It creates an on-demand Windows scheduled task (`HyperTaskAdmin`) that only runs when you launch HyperTask.
+Settings > Administrator privileges offers two optional ways to get full per-process telemetry without confirming UAC every time:
+
+- **Background telemetry service.** Manually opt in (after a confirmation prompt explaining what it installs) to register `HyperTaskTelemetry`, a local Windows service that collects per-process network and disk I/O and shares it with the non-admin window over read-only shared memory. It sleeps at 0% CPU when HyperTask is closed.
+- **Silent Admin launch.** Creates an on-demand Windows scheduled task (`HyperTaskAdmin`) that launches HyperTask elevated whenever you open it.
 
 ## Replacing Windows Task Manager
 
@@ -80,6 +83,7 @@ The x64 executable is 549 KB and links only 8 built-in Windows DLLs (`KERNEL32`,
 | `/d`, `-m`, `--minimized` | Start minimized |
 | `--install-replace` / `--uninstall-replace` | Enable or disable Task Manager replacement (Admin) |
 | `--install-silent-admin` / `--uninstall-silent-admin` | Create or delete the `HyperTaskAdmin` task (Admin) |
+| `--install-service` / `--uninstall-service` | Install or remove the `HyperTaskTelemetry` service (Admin) |
 | `--force-new` | Start a new window instead of focusing an existing instance |
 | `--bench-startup <path>` | Write startup timing JSON to `<path>` |
 

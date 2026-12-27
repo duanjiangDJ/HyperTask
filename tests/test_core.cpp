@@ -3,6 +3,7 @@
 #include "../src/core/process_model.hpp"
 #include "../src/core/process_ops.hpp"
 #include "../src/core/system_info.hpp"
+#include "../src/core/telemetry_service.hpp"
 #include "../src/core/types.hpp"
 #include "../src/core/win_compat.hpp"
 #include "../src/theme/i18n.hpp"
@@ -591,6 +592,37 @@ static void test_auto_updater_helpers() {
           "compute_sha256_bytes matches FIPS 180-4 SHA-256('abc') vector via advapi32 CryptoAPI");
 }
 
+static void test_telemetry_shm_ipc() {
+    TelemetryShmBlock blk{};
+    std::unordered_map<uint32_t, uint64_t> net_in{{1001u, 125000ULL}, {2002u, 8000ULL}};
+    std::unordered_map<uint32_t, uint64_t> disk_in{{2002u, 409600ULL}, {3003u, 65536ULL}};
+
+    write_telemetry_shm_block(blk, net_in, disk_in, 10000ULL);
+    CHECK(blk.magic == kTelemetryShmMagic && blk.version == kTelemetryShmVersion &&
+              (blk.seq.load() & 1u) == 0u && blk.count == 3u,
+          "write_telemetry_shm_block merges net+disk PIDs and finalizes even seqlock");
+
+    std::unordered_map<uint32_t, uint64_t> net_out, disk_out;
+    const bool ok = read_telemetry_shm_block(blk, net_out, disk_out, 11000ULL, 4500ULL);
+    CHECK(ok && net_out.size() == 2u && disk_out.size() == 2u &&
+              net_out[1001u] == 125000ULL && net_out[2002u] == 8000ULL &&
+              disk_out[2002u] == 409600ULL && disk_out[3003u] == 65536ULL,
+          "read_telemetry_shm_block recovers exact net and disk rates for all PIDs");
+
+    // Reject stale snapshot (> max_stale_ms)
+    CHECK(!read_telemetry_shm_block(blk, net_out, disk_out, 20000ULL, 4500ULL),
+          "read_telemetry_shm_block rejects stale snapshots");
+
+    // Reject corrupt magic
+    blk.magic = 0xDEADBEEFu;
+    CHECK(!read_telemetry_shm_block(blk, net_out, disk_out, 11000ULL, 4500ULL),
+          "read_telemetry_shm_block rejects invalid magic");
+
+    // Read-only SCM query must never throw or mutate system services
+    const bool installed = is_telemetry_service_installed();
+    std::cout << "[INFO] HyperTaskTelemetry service installed=" << (installed ? "yes" : "no") << "\n";
+}
+
 int main() {
     std::cout << "=== HyperTask Core Unit Test Suite ===\n";
     test_v9_i18n_identity_and_lazy_dlls();
@@ -600,6 +632,7 @@ int main() {
     test_tcp_estats_sanity();
     test_etw_net_parser();
     test_auto_updater_helpers();
+    test_telemetry_shm_ipc();
     test_process_model_and_ops();
 
     if (g_failures == 0) {

@@ -102,6 +102,8 @@ enum HitKind : int {
     HitApplyUpdateNow = 61,
     HitToggleSilentAdmin = 62,
     HitDismissNetBanner = 63,
+    HitHideNetBannerForever = 64,
+    HitToggleTelemetryService = 65,
 };
 
 enum ContextMenuId : UINT {
@@ -465,10 +467,12 @@ AppWindow::AppWindow() {
     always_on_top_ = (i18n::load_pref_u32(L"AlwaysOnTop", 0u) != 0u);
     expand_groups_by_default_ = (i18n::load_pref_u32(L"ExpandGroupsDefault", 0u) != 0u);
     auto_update_enabled_ = (i18n::load_pref_u32(L"AutoUpdate", 1u) != 0u);
+    net_admin_banner_dismissed_ = (i18n::load_pref_u32(L"HideNetAdminBanner", 0u) != 0u);
     load_hotkeys();
     is_admin_ = core::is_current_process_elevated();
     taskmgr_replaced_ = core::is_taskmgr_replaced();
     silent_admin_enabled_ = core::is_silent_admin_task_enabled();
+    telemetry_svc_enabled_ = core::is_telemetry_service_installed() && core::is_telemetry_service_running();
 }
 
 AppWindow::~AppWindow() {
@@ -3021,8 +3025,32 @@ void AppWindow::on_left_down(float x, float y, bool double_click) {
                 return;
             }
 
+            case HitToggleTelemetryService: {
+                const bool target = !telemetry_svc_enabled_;
+                if (target) {
+                    const int ans = MessageBoxW(
+                        hwnd_,
+                        L(i18n::S::DlgSvcHelperBody),
+                        L(i18n::S::DlgSvcHelperTitle),
+                        MB_YESNO | MB_ICONINFORMATION);
+                    if (ans != IDYES) return;
+                }
+                auto res = core::set_telemetry_service(target, hwnd_);
+                telemetry_svc_enabled_ = core::is_telemetry_service_installed() && core::is_telemetry_service_running();
+                show_toast(res.message, !res.ok);
+                trigger_immediate_sample();
+                InvalidateRect(hwnd_, nullptr, FALSE);
+                return;
+            }
+
             case HitDismissNetBanner:
                 net_admin_banner_dismissed_ = true;
+                InvalidateRect(hwnd_, nullptr, FALSE);
+                return;
+
+            case HitHideNetBannerForever:
+                net_admin_banner_dismissed_ = true;
+                i18n::save_pref_u32(L"HideNetAdminBanner", 1u);
                 InvalidateRect(hwnd_, nullptr, FALSE);
                 return;
 
@@ -4183,16 +4211,28 @@ void AppWindow::draw_processes_page(const theme::SemanticTheme& t, RectF area) {
     if (hw_specs_.pid_net_requires_admin && proc_col_vis_[5] && !net_admin_banner_dismissed_) {
         const RectF br = make_rect(area.left, y, area.right, y + 26.0f);
         const RectF x_r = make_rect(br.right - 26.0f, br.top + 2.0f, br.right - 2.0f, br.bottom - 2.0f);
+        const wchar_t* dont_lbl = L(i18n::S::BtnDontShowAgain);
+        const float dont_w = std::ceil(renderer_.measure_text_width(dont_lbl, FontStyle::Small)) + 14.0f;
+        const RectF dont_r = make_rect(x_r.left - 4.0f - dont_w, br.top + 2.0f, x_r.left - 4.0f, br.bottom - 2.0f);
         const bool x_hov = point_in_rect(hover_x_, hover_y_, x_r);
-        const bool bhov = !x_hov && point_in_rect(hover_x_, hover_y_, br);
+        const bool dont_hov = !x_hov && point_in_rect(hover_x_, hover_y_, dont_r);
+        const bool bhov = !x_hov && !dont_hov && point_in_rect(hover_x_, hover_y_, br);
         const theme::Color bbg = theme::blend_over(theme::with_alpha(t.accent, bhov ? 0.16f : 0.10f), t.surface_card);
         const theme::Color bbd = theme::blend_over(theme::with_alpha(t.accent, bhov ? 0.65f : 0.35f), t.border_subtle);
         renderer_.fill_rounded_rect(br, 6.0f, bbg);
         renderer_.stroke_rounded_rect(br, 6.0f, bbd, 1.0f);
         renderer_.draw_icon(theme::lucide::IconId::Shield, make_rect(br.left + 8.0f, br.top + 6.0f, br.left + 22.0f, br.top + 20.0f), t.accent, 1.6f);
-        renderer_.draw_text(L(i18n::S::NetAdminBanner), make_rect(br.left + 28.0f, br.top, x_r.left - 6.0f, br.bottom),
+        renderer_.draw_text(L(i18n::S::NetAdminBanner), make_rect(br.left + 28.0f, br.top, std::max(br.left + 40.0f, dont_r.left - 6.0f), br.bottom),
                             t.text_primary, FontStyle::SmallBold);
-        add_hit(make_rect(br.left, br.top, x_r.left, br.bottom), HitRelaunchAdmin);
+        add_hit(make_rect(br.left, br.top, std::max(br.left, dont_r.left), br.bottom), HitRelaunchAdmin);
+        if (dont_r.left > br.left + 64.0f) {
+            if (dont_hov) {
+                renderer_.fill_rounded_rect(dont_r, 4.0f, theme::blend_over(t.surface_hover, bbg));
+            }
+            renderer_.stroke_rounded_rect(dont_r, 4.0f, dont_hov ? bbd : theme::with_alpha(t.border_subtle, 0.7f), 1.0f);
+            renderer_.draw_text(dont_lbl, dont_r, dont_hov ? t.text_primary : t.text_muted, FontStyle::Small, TextAlign::Center);
+            add_hit(dont_r, HitHideNetBannerForever);
+        }
         if (x_hov) {
             renderer_.fill_rounded_rect(x_r, 4.0f, theme::blend_over(t.surface_hover, bbg));
         }
@@ -6316,6 +6356,7 @@ void AppWindow::draw_settings_page(const theme::SemanticTheme& t, RectF area) {
 
     // ── Section 6: 管理员权限 (Administrator Privileges) ──
     draw_section_hdr(L(i18n::S::SetSecAdmin));
+    draw_toggle_row(L(i18n::S::SetSvcHelperTitle), L(i18n::S::SetSvcHelperDesc), telemetry_svc_enabled_, HitToggleTelemetryService);
     draw_toggle_row(L(i18n::S::SetSilentAdminTitle), L(i18n::S::SetSilentAdminDesc), silent_admin_enabled_, HitToggleSilentAdmin);
     {
         const RectF r = make_rect(x0, y, x0 + max_w, y + 80.0f);

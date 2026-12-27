@@ -14,6 +14,7 @@
 #include "../core/process_model.hpp"
 #include "../core/process_ops.hpp"
 #include "../core/system_info.hpp"
+#include "../core/telemetry_service.hpp"
 #include "../core/types.hpp"
 #include "../theme/i18n.hpp"
 #include "../theme/theme.hpp"
@@ -369,6 +370,7 @@ private:
     bool is_admin_ = false;
     bool taskmgr_replaced_ = false;
     bool silent_admin_enabled_ = false;
+    bool telemetry_svc_enabled_ = false;
     bool net_admin_banner_dismissed_ = false;
     bool icon_probe_timer_running_ = false;
     NavPage page_ = NavPage::Processes;

@@ -485,6 +485,13 @@ enum class S : uint16_t {
     ToastSilentAdminOn,
     ToastSilentAdminOff,
     NetConnShortFmt,
+    BtnDontShowAgain,
+    SetSvcHelperTitle,
+    SetSvcHelperDesc,
+    DlgSvcHelperTitle,
+    DlgSvcHelperBody,
+    ToastSvcHelperOn,
+    ToastSvcHelperOff,
 
     Count
 };

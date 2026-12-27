@@ -1,5 +1,6 @@
 #include "core/auto_updater.hpp"
 #include "core/process_ops.hpp"
+#include "core/telemetry_service.hpp"
 #include "core/win_compat.hpp"
 #include "ui/app_window.hpp"
 
@@ -59,6 +60,17 @@ int main() {
 
     for (size_t i = 1; i < args.size(); ++i) {
         const auto& a = args[i];
+        if (iequals_w(a, L"--telemetry-service")) {
+            return ht::core::run_telemetry_service_main();
+        }
+        if (iequals_w(a, L"--install-service")) {
+            auto res = ht::core::set_telemetry_service_direct(true);
+            return res.ok ? 0 : 1;
+        }
+        if (iequals_w(a, L"--uninstall-service")) {
+            auto res = ht::core::set_telemetry_service_direct(false);
+            return res.ok ? 0 : 1;
+        }
         if (iequals_w(a, L"--install-replace")) {
             auto res = ht::core::set_taskmgr_replaced_direct(true);
             return res.ok ? 0 : 1;

@@ -14,6 +14,7 @@
 
 #include "system_info.hpp"
 #include "process_ops.hpp"
+#include "telemetry_service.hpp"
 #include "win_compat.hpp"
 #include "../theme/i18n.hpp"
 
@@ -3259,6 +3260,19 @@ void shutdown_hardware_monitors() noexcept {
     g_etw_net.stop();
 }
 
+bool start_shared_etw_monitor() noexcept {
+    return g_etw_net.ensure_started();
+}
+
+void poll_shared_etw_monitor(std::unordered_map<uint32_t, uint64_t>& out_net_bps,
+                             std::unordered_map<uint32_t, uint64_t>& out_disk_bps) {
+    g_etw_net.poll(out_net_bps, &out_disk_bps, 125'000'000'000ULL);
+}
+
+void stop_shared_etw_monitor() noexcept {
+    g_etw_net.stop();
+}
+
 void prime_tcp_net_baseline() {
     std::unordered_map<uint32_t, uint64_t> dummy;
     if (g_etw_net.ensure_started()) {
@@ -3399,6 +3413,11 @@ void update_hardware_dynamic(HardwareSpecs& specs, const SystemSnapshot& snap,
             total_link_bytes_sec, 1'250'000'000ULL /* 10 Gbps */, 125'000'000'000ULL /* 1 Tbps */);
         if (g_etw_net.ensure_started()) {
             g_etw_net.poll(specs.net_pid_bps, &specs.disk_pid_bps, max_phys_net_bps);
+            specs.net_pid_conns.clear();
+            specs.pid_net_etw_active = true;
+            specs.pid_disk_etw_active = true;
+            specs.pid_net_requires_admin = false;
+        } else if (poll_telemetry_service_client(specs.net_pid_bps, specs.disk_pid_bps)) {
             specs.net_pid_conns.clear();
             specs.pid_net_etw_active = true;
             specs.pid_disk_etw_active = true;

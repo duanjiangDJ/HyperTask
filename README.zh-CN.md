@@ -45,9 +45,12 @@ HyperTask 是一个独立可执行的 Windows 任务管理器替代工具。界�
 
 ## 权限说明
 
-普通用户权限即可使用 HyperTask。不过 Windows 将完整的逐进程网络速率（TCP 与 UDP/QUIC）和物理磁盘 I/O 限制为管理员权限可见；普通权限下只能读取系统已开启统计的部分 TCP 连接速率，其余进程显示当前活跃 TCP 连接数，并在进程页顶部给出可关闭的一键提权提示。
+普通用户权限即可使用 HyperTask。不过 Windows 将完整的逐进程网络速率（TCP 与 UDP/QUIC）和物理磁盘 I/O 限制为管理员权限可见；普通权限下只能读取系统已开启统计的部分 TCP 连接速率，其余进程显示当前活跃 TCP 连接数，并在进程页顶部给出可关闭或选择「不再提示」的一键提权提示。
 
-如果希望每次打开都自动获得管理员权限又不想反复确认 UAC，可在「设置 → 管理员权限」中开启**静默管理员启动**。开启后会创建一个按需触发的计划任务（`HyperTaskAdmin`），仅在启动 HyperTask 时调用。
+如果不想每次手动确认 UAC，可在「设置 → 管理员权限」中按需开启以下任一选项：
+
+- **后台采集服务**：手动开启并经弹窗确认后注册本地服务 `HyperTaskTelemetry`，仅在 HyperTask 窗口打开时采集逐进程网络与磁盘 I/O，通过只读共享内存提供给普通权限窗口；窗口关闭后自动休眠，不占 CPU。
+- **静默管理员启动**：创建按需触发的计划任务（`HyperTaskAdmin`），仅在启动 HyperTask 时以管理员身份拉起。
 
 ## 替换系统任务管理器
 
@@ -80,6 +83,7 @@ x64 单文件体积 549 KB，仅静态链接 8 个 Windows 系统自带 DLL（`K
 | `/d`、`-m`、`--minimized` | 最小化启动 |
 | `--install-replace` / `--uninstall-replace` | 开启或取消系统任务管理器替换（需管理员） |
 | `--install-silent-admin` / `--uninstall-silent-admin` | 创建或删除 `HyperTaskAdmin` 计划任务（需管理员） |
+| `--install-service` / `--uninstall-service` | 安装或卸载 `HyperTaskTelemetry` 后台采集服务（需管理员） |
 | `--force-new` | 强制开启新实例 |
 | `--bench-startup <路径>` | 输出启动耗时 JSON 到指定文件 |
 

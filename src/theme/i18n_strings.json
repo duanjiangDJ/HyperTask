@@ -2297,6 +2297,48 @@
       "%u 連線",
       "%u conn",
       "%u 接続"
+    ],
+    [
+      "不再提示",
+      "不再提示",
+      "Don't show again",
+      "今後表示しない"
+    ],
+    [
+      "后台监控服务（普通权限读取完整网络与磁盘）",
+      "背景監控服務（普通權限讀取完整網路與磁碟）",
+      "Background telemetry service (non-admin network & disk)",
+      "バックグラウンド監視サービス（一般権限でネットワーク・ディスク取得）"
+    ],
+    [
+      "手动安装本机系统服务采集内核网络与物理磁盘，普通权限界面直接读取，关闭窗口自动休眠。",
+      "手動安裝本機系統服務擷取核心網路與實體磁碟，普通權限介面直接讀取，關閉視窗自動休眠。",
+      "Opt-in local service sharing kernel network & physical disk rates with the non-admin UI; sleeps when closed.",
+      "カーネルのネットワーク・物理ディスクを一般権限 UI へ共有するローカルサービス（終了時は待機）。"
+    ],
+    [
+      "启用后台监控服务",
+      "啟用背景監控服務",
+      "Enable Background Telemetry Service",
+      "バックグラウンド監視サービスを有効化"
+    ],
+    [
+      "开启此项将会执行以下操作：\n\n1. 以当前程序路径安装并启动一个本机 Windows 服务（HyperTaskTelemetry），需要一次管理员权限确认（UAC）。\n2. 该服务仅采集每个进程的网络流量（TCP/UDP）和物理磁盘读写速率，并通过本机只读共享内存提供给普通权限的 HyperTask 界面，绝不联网。\n3. 关闭 HyperTask 窗口后，服务会自动停止采样并进入休眠（0% CPU）。\n4. 请先将 HyperTask.exe 放在固定目录；后续可随时在本设置页关闭开关，服务会被立即停止并完整卸载。\n\n是否继续安装并启动？",
+      "開啟此項將會執行以下操作：\n\n1. 以目前程式路徑安裝並啟動一個本機 Windows 服務（HyperTaskTelemetry），需要一次系統管理員權限確認（UAC）。\n2. 該服務僅擷取每個處理程序的網路流量（TCP/UDP）與實體磁碟讀寫速率，並透過本機唯讀共享記憶體提供給普通權限的 HyperTask 介面，絕不連網。\n3. 關閉 HyperTask 視窗後，服務會自動停止取樣並進入休眠（0% CPU）。\n4. 請先將 HyperTask.exe 放在固定資料夾；後續可隨時在本設定頁關閉開關，服務會被立即停止並完整移除。\n\n是否繼續安裝並啟動？",
+      "Enabling this option will:\n\n1. Install and start a local Windows service (HyperTaskTelemetry) using this executable path (requires one UAC confirmation).\n2. Collect only per-process network (TCP/UDP) and physical disk rates via kernel ETW, sharing them locally over read-only shared memory with the non-admin UI. It makes no network connections.\n3. Automatically stop ETW and sleep at 0% CPU whenever HyperTask is closed.\n4. Keep HyperTask.exe in a permanent folder. Turning this switch off stops and completely removes the service.\n\nContinue?",
+      "このオプションを有効にすると以下を実行します：\n\n1. 現在の実行ファイルでローカル Windows サービス（HyperTaskTelemetry）を登録・開始します（UAC 確認が 1 回必要）。\n2. プロセス別のネットワーク（TCP/UDP）と物理ディスク速度のみを収集し、読み取り専用の共有メモリ経由で一般権限の UI に渡します（外部通信なし）。\n3. HyperTask を閉じると自動的に監視を停止し、CPU 0% で待機します。\n4. HyperTask.exe は固定フォルダに配置してください。設定オフで即座に停止・削除されます。\n\n続行しますか？"
+    ],
+    [
+      "后台监控服务已安装并启动",
+      "背景監控服務已安裝並啟動",
+      "Background telemetry service installed and started",
+      "バックグラウンド監視サービスをインストールして開始しました"
+    ],
+    [
+      "后台监控服务已停止并卸载",
+      "背景監控服務已停止並解除安裝",
+      "Background telemetry service stopped and removed",
+      "バックグラウンド監視サービスを停止して削除しました"
     ]
   ],
   "proc_names": [
