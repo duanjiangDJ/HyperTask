@@ -2,7 +2,7 @@
 
 <h1><img src="docs/logo.png" width="40" align="absmiddle" alt="HyperTask" />&nbsp;HyperTask</h1>
 
-A native C++23 Windows Task Manager replacement in a single ~550 KB executable.
+A lightweight, single-file Windows Task Manager written in C++.
 
 [![CI](https://github.com/duanjiangDJ/HyperTask/actions/workflows/ci-release.yml/badge.svg)](https://github.com/duanjiangDJ/HyperTask/actions/workflows/ci-release.yml)
 [![Release](https://img.shields.io/github/v/release/duanjiangDJ/HyperTask?style=flat-square)](https://github.com/duanjiangDJ/HyperTask/releases/latest)
@@ -12,102 +12,80 @@ English | [简体中文](README.zh-CN.md)
 
 </div>
 
-HyperTask is a standalone replacement for the Windows Task Manager written directly against the Win32 GDI and NT kernel APIs. It has no external runtime dependencies, runs on Windows 7 SP1 through Windows 11 (x64, x86, and ARM64), and uses a fraction of the memory and CPU of the stock `Taskmgr.exe`.
+HyperTask is a standalone replacement for the Windows Task Manager. It keeps the layout and workflows of the Windows 11 Task Manager, ships as a single ~550 KB executable with no installer or extra runtime dependencies, and runs on Windows 7 SP1 through Windows 11.
 
 <p align="center">
-  <img src="docs/screenshots/processes-en.png" alt="Processes tab" width="49%" />
-  <img src="docs/screenshots/performance-disk-en.png" alt="Performance tab" width="49%" />
+  <img src="docs/screenshots/processes-en.png" alt="Processes" width="49%" />
+  <img src="docs/screenshots/performance-disk-en.png" alt="Performance" width="49%" />
 </p>
 <p align="center">
-  <img src="docs/screenshots/users-en.png" alt="Users tab" width="49%" />
-  <img src="docs/screenshots/settings-en.png" alt="Settings tab" width="49%" />
+  <img src="docs/screenshots/users-en.png" alt="Users" width="49%" />
+  <img src="docs/screenshots/settings-en.png" alt="Settings" width="49%" />
 </p>
 
 ## Download
 
-Grab the single executable for your architecture from the [Releases](https://github.com/duanjiangDJ/HyperTask/releases/latest) page and run it directly. No installer or runtime package is needed.
+Download the executable for your architecture from the [Releases](https://github.com/duanjiangDJ/HyperTask/releases/latest) page and run it directly:
 
-- `HyperTask-win-x64.exe` for standard 64-bit Windows PCs (Windows 7 SP1 through Windows 11)
-- `HyperTask-win-x86.exe` for 32-bit Windows systems
-- `HyperTask-win-arm64.exe` for native Windows on ARM devices
-- `SHA256SUMS.txt` for verifying downloaded files
+- `HyperTask-win-x64.exe`: 64-bit Windows (Windows 7 SP1 to Windows 11)
+- `HyperTask-win-x86.exe`: 32-bit Windows
+- `HyperTask-win-arm64.exe`: Windows on ARM64
+- `SHA256SUMS.txt`: checksums for verifying downloads
 
-## What it does
+## Features
 
-### Processes
+- Full set of Task Manager tabs: Processes, Performance, App History, Startup Apps, Users, Details, and Services, with sorting on every table.
+- Grouped or flat process list with collapsible multi-instance groups, native app icons, localized Windows display names, and quick search (`Ctrl+F`).
+- Customizable columns (resize, drag to reorder, show/hide, values or percentages) and standard process controls (end task, restart Explorer, end process tree, efficiency mode, suspend/resume, priority, CPU affinity).
+- Hardware monitoring for multi-socket CPUs, memory (SMBIOS speed, slots, and composition), multiple physical disks, multiple network adapters, multiple GPUs (selectable engine graphs and VRAM), and NPUs.
+- Smooth refresh-rate-synced graphs with hover coordinates, overview summary mode, and single-graph summary mode.
+- One-click replacement for Windows `taskmgr.exe`, title-bar Always on Top pin button, minimize to system tray, custom start page, and custom hotkeys.
+- Built-in background auto-update with SHA-256 verification (applied on next launch).
+- 5 themes (Fluent Dark/Light, Catppuccin Mocha/Macchiato/Latte) and 4 languages (English, Simplified Chinese, Traditional Chinese, Japanese).
 
-- Groups multi-instance processes and helper child tasks in both Grouped and Flat modes, with native 16x16 app icons and localized Windows display names.
-- Shows per-process CPU, private working set memory, disk I/O, network, and GPU usage with optional percentage display.
-- Supports independent column width resizing, drag-to-reorder columns, column visibility toggles, search (`Ctrl+F`), and full process actions (End Task, Restart Explorer, End Process Tree, Efficiency Mode, Suspend/Resume, Priority, CPU Affinity, Open File Location, Properties).
+## Notes on Administrator privileges
 
-### Performance
+HyperTask works as a regular user, though Windows requires Administrator privileges to read per-process network throughput (TCP and UDP/QUIC) and physical disk I/O. When running without elevation, the Processes tab shows each process's active TCP connection count instead and provides a prompt to restart as Administrator.
 
-- Supports multiple physical disks, multiple network adapters, multiple GPUs, multi-socket CPUs, and NPUs.
-- CPU view switches between overall utilization and a logical-processor grid, with live clock speed and L1/L2/L3 cache sizes.
-- Memory view reads speed, slot count, and form factor from SMBIOS alongside a live composition bar.
-- Disk view pairs an Active Time chart with a Read/Write throughput chart, average response time, and per-drive volume usage.
-- GPU view lets you pick any hardware engine (3D, Copy, Video Decode, Video Processing, Compute, and others) in a 2x2 grid alongside dedicated and shared memory. On 64-bit Windows 8 and newer, GPU and NPU metrics come directly from `gdi32.dll` (`D3DKMT`) without loading `pdh.dll`.
-- Hovering any chart shows a crosshair with exact time and values. Double-click or right-click to switch into Overview or single-graph Summary views.
-- Smooth scrolling charts sync to your monitor refresh rate using hardware Direct2D when a GPU is available and fall back to GDI when it is not. Holding `F5` refreshes cleanly without `0% / 50% / 100%` stepping.
-
-### Other tabs and settings
-
-- App History, Startup Apps (`StartupApproved\Run`), Users (expandable per-user process tree), Details (10 columns), and Services (Start/Stop/Restart), all with sortable columns.
-- Built-in silent background updater that checks GitHub Releases, verifies `SHA256SUMS.txt`, and swaps the binary on the next launch.
-- Title-bar pin button for Always on Top, minimize to tray, custom keyboard shortcuts, custom default start page, 5 themes (Fluent Dark/Light and Catppuccin Mocha/Macchiato/Latte), and 4 languages (Simplified Chinese, Traditional Chinese, English, Japanese) that follow your Windows UI language by default.
-
-## Administrator privileges
-
-HyperTask runs fine as a standard user. However, Windows restricts two kernel telemetry streams to elevated processes:
-
-- Per-process network throughput (both TCP and UDP/QUIC) and physical disk I/O come from a private kernel ETW session when running as Administrator.
-- Without elevation, the Processes tab falls back to showing active TCP connection counts per process and offers a one-click prompt to relaunch as Administrator.
-
-If you want full telemetry without clicking through UAC every time, enable **Silent Admin launch** in Settings. It registers an on-demand scheduled task (`HyperTaskAdmin`) with no background service left running when HyperTask is closed.
+If you want HyperTask to open elevated automatically without a UAC prompt each time, enable **Silent Admin launch** under Settings > Administrator privileges. It creates an on-demand Windows scheduled task (`HyperTaskAdmin`) that only runs when you launch HyperTask.
 
 ## Replacing Windows Task Manager
 
-Put `HyperTask.exe` in a permanent folder (such as `C:\Tools\HyperTask\HyperTask.exe`) before enabling **Set as default Task Manager** in Settings. HyperTask registers itself under the standard Windows IFEO `Debugger` key for `taskmgr.exe`, so `Ctrl+Shift+Esc`, `Ctrl+Alt+Del`, and taskbar right-click open HyperTask instead.
+Move `HyperTask.exe` to a permanent directory (such as `C:\Tools\HyperTask\HyperTask.exe`) before turning on **Set as default Task Manager** in Settings. Once enabled, `Ctrl+Shift+Esc`, `Ctrl+Alt+Del`, and the taskbar right-click menu will open HyperTask.
 
-To restore the default Windows Task Manager, turn the switch off in Settings or run `HyperTask.exe --uninstall-replace` as Administrator. If you moved or deleted `HyperTask.exe` while replacement was enabled, run this in an elevated PowerShell or Command Prompt:
+To switch back, turn the option off in Settings or run `HyperTask.exe --uninstall-replace` as Administrator. If `HyperTask.exe` was moved or deleted while replacement was active, run this in an elevated terminal to restore the built-in Task Manager:
 
 ```powershell
 reg delete "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\taskmgr.exe" /v Debugger /f
 ```
 
-## Footprint
+## Resource usage
 
-Measured on Windows 11 x64 (Intel Core Ultra 7 255H, 32 GB DDR5, Intel Arc 140T GPU, Intel AI Boost NPU, ~354 running processes):
+Measured on Windows 11 x64 (Intel Core Ultra 7 255H, 32 GB DDR5, Intel Arc 140T GPU, Intel AI Boost NPU, ~354 processes):
 
-| View | Working set | Private commit | CPU | Threads |
+| State | Working set | Private commit | CPU | Threads |
 | --- | :---: | :---: | :---: | :---: |
 | Processes (`--tab=0`) | 1.46 MB | 5.64 MB | 0.15% | 10 |
-| Performance (`--tab=1`, smooth charts on) | 2.95 MB | 4.29 MB | 0.07% | 6 |
+| Performance (`--tab=1`) | 2.95 MB | 4.29 MB | 0.07% | 6 |
 | Settings (`--tab=7`) | 1.48 MB | 4.83 MB | 0.05% | 6 |
 | Minimized (`--minimized`) | 1.59 MB | 3.84 MB | 0.00% | 6 |
 
-The x64 binary is 549 KB and statically imports only 8 built-in Windows DLLs (`KERNEL32`, `USER32`, `GDI32`, `ADVAPI32`, `MSIMG32`, `dwmapi`, `IPHLPAPI`, `msvcrt`). Optional libraries such as `d2d1.dll`, `winhttp.dll`, `version.dll`, `wtsapi32.dll`, `wlanapi.dll`, and `shell32.dll` load on demand.
+The x64 executable is 549 KB and links only 8 built-in Windows DLLs (`KERNEL32`, `USER32`, `GDI32`, `ADVAPI32`, `MSIMG32`, `dwmapi`, `IPHLPAPI`, `msvcrt`).
 
-## Command-line flags
+## Command-line options
 
-| Flag | Description |
+| Flag | Effect |
 | --- | --- |
-| `--tab=0` .. `--tab=7` | Start directly on tab 0 (Processes) through 7 (Settings) |
+| `--tab=0` .. `--tab=7` | Open on tab 0 (Processes) through 7 (Settings) |
 | `/d`, `-m`, `--minimized` | Start minimized |
-| `--install-replace` / `--uninstall-replace` | Enable or disable Task Manager IFEO replacement (Admin) |
-| `--install-silent-admin` / `--uninstall-silent-admin` | Create or remove the on-demand `HyperTaskAdmin` task (Admin) |
-| `--force-new` | Open a new instance instead of focusing an existing window |
-| `--bench-startup <path>` | Measure startup timings and write JSON to `<path>` |
+| `--install-replace` / `--uninstall-replace` | Enable or disable Task Manager replacement (Admin) |
+| `--install-silent-admin` / `--uninstall-silent-admin` | Create or delete the `HyperTaskAdmin` task (Admin) |
+| `--force-new` | Start a new window instead of focusing an existing instance |
+| `--bench-startup <path>` | Write startup timing JSON to `<path>` |
 
 ## Building from source
 
-Requirements:
-
-- Windows 10 or 11 (x64)
-- [MSYS2](https://www.msys2.org/) with MinGW64 (`pacman -S --needed mingw-w64-x86_64-gcc mingw-w64-x86_64-binutils`)
-- Python 3.9+ (used by `scripts/gen_design_assets.py` to pack palettes, icons, and translations)
-
-Build and run unit tests:
+Requires Windows 10/11 (x64), [MSYS2](https://www.msys2.org/) MinGW64 (`pacman -S --needed mingw-w64-x86_64-gcc mingw-w64-x86_64-binutils`), and Python 3.9+.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File build.ps1 -Release -Tests
@@ -116,9 +94,9 @@ powershell -ExecutionPolicy Bypass -File build.ps1 -Release -Tests
 
 ## Credits
 
-- [microsoft/microsoft-ui-xaml](https://github.com/microsoft/microsoft-ui-xaml) (MIT): Fluent 2 light and dark color tokens.
-- [catppuccin/palette](https://github.com/catppuccin/palette) (MIT): Catppuccin color palettes compiled into `src/theme/generated_catppuccin.hpp`.
-- [lucide-icons/lucide](https://github.com/lucide-icons/lucide) (ISC / MIT): 30 UI icons baked into compact alpha masks.
+- [microsoft/microsoft-ui-xaml](https://github.com/microsoft/microsoft-ui-xaml) (MIT): Fluent 2 color tokens
+- [catppuccin/palette](https://github.com/catppuccin/palette) (MIT): Catppuccin themes
+- [lucide-icons/lucide](https://github.com/lucide-icons/lucide) (ISC / MIT): UI icons
 
 ## License
 
