@@ -1,140 +1,125 @@
 <div align="center">
 
-<h1><img src="docs/logo.png" width="42" align="absmiddle" alt="HyperTask Logo" />&nbsp; HyperTask</h1>
+<h1><img src="docs/logo.png" width="40" align="absmiddle" alt="HyperTask" />&nbsp;HyperTask</h1>
 
-**极致轻量、单文件便携、纯原生 C++23 重制的 Windows 11 任务管理器**
+原生 C++23 编写的 Windows 任务管理器替代品，单文件约 550 KB。
 
-[![Build, Test & Release](https://github.com/duanjiangDJ/HyperTask/actions/workflows/ci-release.yml/badge.svg)](https://github.com/duanjiangDJ/HyperTask/actions/workflows/ci-release.yml)
-[![Latest Release](https://img.shields.io/github/v/release/duanjiangDJ/HyperTask?style=flat-square&color=0078D4)](https://github.com/duanjiangDJ/HyperTask/releases/latest)
-[![Binary Size](https://img.shields.io/badge/单文件体积-533%20KB-2ea043?style=flat-square)](#实测性能对比)
-[![Architectures](https://img.shields.io/badge/全平台支持-Win7--11%20x64%20%7C%20x86%20%7C%20ARM64-0078D4?style=flat-square)](https://github.com/duanjiangDJ/HyperTask/releases/latest)
-[![Runtime RAM](https://img.shields.io/badge/专用工作集-~3.4%E2%80%934.4%20MB-2ea043?style=flat-square)](#实测性能对比)
-[![Dependencies](https://img.shields.io/badge/外部依赖%20DLL-0-blue?style=flat-square)](#技术架构与兼容性)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow?style=flat-square)](LICENSE)
+[![CI](https://github.com/duanjiangDJ/HyperTask/actions/workflows/ci-release.yml/badge.svg)](https://github.com/duanjiangDJ/HyperTask/actions/workflows/ci-release.yml)
+[![Release](https://img.shields.io/github/v/release/duanjiangDJ/HyperTask?style=flat-square)](https://github.com/duanjiangDJ/HyperTask/releases/latest)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
 
 [English](README.md) | 简体中文
 
 </div>
 
----
-
-HyperTask 使用 **纯 Win32 GDI + Windows NT 内核 API**（`NtQuerySystemInformation`、SMBIOS、原始 PDH、TCP EStats、SCM、WTS）并结合 **延迟加载 GPU Direct2D 硬件平滑曲线渲染**（无 GPU 时自动无缝回退 CPU GDI）从零重制 Windows 11 任务管理器。直接提供 **Windows x64、32位 x86 与原生 ARM64 单文件绿色可执行程序**（x64 仅 **536 KB**，零外部动态库依赖，兼容 **Windows 7 SP1 至 Windows 11 任意 32/64 位与 ARM64 机器**），稳态内存与 CPU 占用较 Windows 11 自带任务管理器降低约 **22–27 倍**（最小化态专用工作集仅 **0.29 MB**）。
+HyperTask 直接基于 Win32 GDI 和 Windows NT 内核接口实现，不依赖任何第三方运行库，支持 Windows 7 SP1 到 Windows 11 的 x64、x86 与 ARM64 机器。打开即用，日常内存和 CPU 占用远低于系统自带的 `Taskmgr.exe`。
 
 <p align="center">
-  <img src="docs/screenshots/processes-zh.png" alt="HyperTask 进程页面（简体中文）" width="49%" />
-  <img src="docs/screenshots/performance-disk-zh.png" alt="HyperTask 性能磁盘主副双图与悬停坐标（简体中文）" width="49%" />
+  <img src="docs/screenshots/processes-zh.png" alt="进程页面" width="49%" />
+  <img src="docs/screenshots/performance-disk-zh.png" alt="性能页面" width="49%" />
 </p>
 <p align="center">
-  <img src="docs/screenshots/users-zh.png" alt="HyperTask 用户进程树页面（简体中文）" width="49%" />
-  <img src="docs/screenshots/settings-zh.png" alt="HyperTask Fluent 2 设置界面（简体中文）" width="49%" />
+  <img src="docs/screenshots/users-zh.png" alt="用户页面" width="49%" />
+  <img src="docs/screenshots/settings-zh.png" alt="设置页面" width="49%" />
 </p>
 
-## 核心特性
+## 下载使用
 
-- **进程（Processes）**
-  - **系统一致友好名称 + 原生 16×16 图标**：通过 `GetFileVersionInfoExW(FILE_VER_GET_LOCALISED)` + 内置 4 语言系统进程表与 `user32!PrivateExtractIconsW`（零 `shell32.dll`），正确显示“桌面窗口管理器”“Windows 资源管理器”及真实应用图标。
-  - **分组与平铺均支持折叠**：同进程及其子进程自动归纳折叠并汇总占用，放大圆角矢量折叠箭头，支持右键一键全部展开/折叠及设置“默认展开进程分组”。
-  - **全维度实时监控**：逐进程 **CPU% / 内存（专用工作集）/ 磁盘 I/O / 网络（TCPv4+v6 EStats）/ GPU%（PDH）**，配备 Win11 热力格高亮。
-  - **高度可自定义表格**：与系统一致的“仅调左侧列宽”、表头拖拽重排、自定义显示列、资源值“数值 / 百分比”切换、完整滚动条。
-  - **完整进程操控**：结束任务、重启资源管理器（不误杀）、结束进程树、效率模式（Win11 EcoQoS）、挂起/恢复、优先级、CPU 相关性原生对话框、打开路径、属性、联机搜索、运行新任务。
-- **性能（Performance）**
-  - 三行信息硬件卡片：覆盖 **CPU**（实时频率、L1/L2/L3 缓存、总体与逻辑处理器多核切换）、**内存**（SMBIOS Type 17 真实频率/插槽/规格/内存组合条）、**磁盘**（主图：活动时间 0–100% + 副图：读写速率自动量程缩放 + 平均响应时间 + 本地磁盘卷）、**网络**（Wi-Fi SSID / 以太网、链路速度、IPv4）、**GPU 0**（2×2 可下拉切换的全部 PDH 引擎 + 显存）、**NPU 0**。
-  - **图表悬停准星与实时坐标**：鼠标悬停在任意曲线（含逻辑处理器多核网格）上即显示纵横准星、曲线高亮圆点与精确时间/数值坐标浮窗。
-  - **双摘要视图**：双击或右键可切入“概览摘要视图”与“单硬件图形摘要视图”。
-  - **按屏幕刷新率匀速平滑滚动曲线（GPU 硬件加速 + CPU 自动回退）**：基于 `DwmFlush()` 锁相 60/120/144/165/240 Hz 显示器刷新率匀速平滑推进全部硬件曲线；有 GPU 时自动启用延迟加载的 Direct2D 硬件绘制，无 GPU 或基础显示环境自动回退纯 CPU GDI 绘制，设置页可随时开关（默认开启）。
-  - **全硬件真 30 Hz 长按 `F5` 防量化算法**：面向 **CPU、磁盘活动时间/读写速率、网络、GPU 全引擎、NPU 及逐进程 CPU/磁盘/网络** 统一采用 `≥350 ms` 零堆分配原始计数器滑动基线环（原生 `PdhGetRawCounter*` + NT 内核环 + 交错锚点环），长按 `F5` 逐帧真更新，彻底消除水平阶梯与 `0% / 50% / 100%` 跳变。
-- **应用历史记录 / 启动应用 / 用户 / 详细信息 / 服务**
-  - 全板块表格均支持**点击表头升降序排序**（`▲` / `▼`）。
-  - **用户**页采用与进程页一致的树状可折叠布局，按用户汇总并展示名下全部进程。
-  - 真实 `StartupApproved\Run` 启动项启用/禁用、SCM 服务启动/停止/重启、10 列专业详细信息视图。
-- **设置与系统集成**
-  - **设为默认任务管理器**：基于 Windows 官方 IFEO（`taskmgr.exe` Debugger）一键接管 `Ctrl+Shift+Esc`、`Ctrl+Alt+Del`、任务栏右键、`Win+X` 及 `taskmgr` 命令行参数，关闭开关即可完整还原。
-  - **多语言实时切换**：默认跟随 Windows 系统语言，支持 **简体中文 / 繁體中文 / English / 日本語** 热切换，控件宽度全自适应无截断。
-  - **5 套主题**：Fluent 11 Dark / Light、Catppuccin Mocha / Macchiato / Latte。
-  - **默认起始页**、**自定义键盘快捷键**、零静止内存保留的三次贝塞尔流畅动画、始终置顶、最小化到系统托盘。
+前往 [Releases](https://github.com/duanjiangDJ/HyperTask/releases/latest) 页面下载对应架构的单个 `.exe` 文件直接运行，无需安装或解压：
 
-## 实测性能对比
+- `HyperTask-win-x64.exe`：常见的 64 位 Windows 电脑（Windows 7 SP1 至 Windows 11）
+- `HyperTask-win-x86.exe`：32 位 Windows 系统
+- `HyperTask-win-arm64.exe`：原生 Windows on ARM 设备
+- `SHA256SUMS.txt`：各发布文件的 SHA-256 校验值
 
-同机实测环境：Windows 11 x64，Intel Core Ultra 7 255H（16 线程），32 GB DDR5-5600，Intel Arc 140T GPU，Intel AI Boost NPU，后台约 392–398 个实时进程：
+## 主要功能
 
-### 静态体积与稳态资源占用
+### 进程
 
-| 对比维度 | **HyperTask v1.5.0** | **Windows 11 原生 `Taskmgr.exe`** | 对比 |
-| --- | :---: | :---: | :---: |
-| 单文件 `.exe` 体积（x64） | **536.5 KB** | 5,791.3 KB | **缩小 10.8×** |
-| 运行时加载模块数（进程页） | **63**（仅 8 个静态系统 DLL） | 157 | **减少 2.5×** |
-| 进程页稳态平均 CPU | **0.21–0.24%** | 5.823% | **降低 24–27×** |
-| 性能页 165 Hz GPU 平滑滚动 | **2.44% CPU / 5.06 MB 内存** | 5.823%（1 FPS）/ 93.75 MB | **CPU 低 2.4× / 内存低 18.5×** |
-| 专用工作集（活跃 / 最小化） | **3.4–4.4 MB / 0.29 MB** | 93.75 MB | **降低 21–27×** |
-| 原生支持架构与系统 | **Win 7 SP1–11（x64 / x86 / ARM64）** | Win 11（x64 / ARM64） | 全系统覆盖 |
+- 在分组和平铺两种视图下均可自动合并多实例及子进程，显示原生 16x16 应用图标与系统本地化名称（如“桌面窗口管理器”“Windows 资源管理器”）。
+- 实时统计每个进程的 CPU、内存（专用工作集）、磁盘、网络和 GPU 占用，支持数值与百分比切换。
+- 支持独立调整列宽、拖拽重排列顺序、隐藏或显示指定列、`Ctrl+F` 搜索，以及结束任务、重启资源管理器、结束进程树、效率模式（EcoQoS）、挂起/恢复、优先级、CPU 相关性、打开文件位置和属性等常用操作。
 
-### 四阶段启动就绪度实测
+### 性能
 
-为避免仅测“弹窗时间”掩盖窗口弹出后的长时间卡顿，HyperTask 内置四阶段 QPC 启动就绪埋点（`HyperTask.exe --bench-startup <输出路径>`）：
+- 支持多块物理硬盘、多张网卡、多块 GPU、多路 CPU 以及 NPU。
+- CPU 页面支持总体视图与逻辑处理器网格切换，附带实时频率和 L1/L2/L3 缓存信息。
+- 内存页面通过 SMBIOS 读取真实频率、插槽数与规格，并展示内存组合条。
+- 磁盘页面包含活动时间主图与读写速率副图、平均响应时间及各分区容量。
+- GPU 页面支持在四宫格中自由选择任意硬件引擎（3D、Copy、Video Decode、Video Processing、Compute 等）并查看专用/共享显存。在 64 位 Windows 8 及以上系统直接通过 `gdi32.dll`（`D3DKMT`）读取 GPU 与 NPU 数据，无需加载 `pdh.dll`。
+- 鼠标悬停在任意曲线上可查看精确时间与数值坐标；双击或右键可切入概览摘要或单硬件图形摘要视图。
+- 曲线按显示器刷新率平滑推进，有独立或集成显卡时自动使用 Direct2D 硬件绘制，无 GPU 环境下自动回退 GDI。长按 `F5` 连续刷新时曲线保持平滑，不会出现 `0% / 50% / 100%` 跳变。
 
-| 阶段指标 | 含义 | **HyperTask** | **Win11 原生 `Taskmgr.exe`** |
-| --- | --- | :---: | :---: |
-| **TTFW** | 进程创建 → 窗口首次可见 | **33–66 ms**（含外部启动 106 ms） | 439 ms（**慢 4.2×**） |
-| **TTFP** | 首帧渲染 ~395 条实时进程与内存 | **52–92 ms** | — |
-| **CPU/磁盘/网络就绪** | 第 1 波并行采样：全进程 CPU/内存/磁盘/网络出数 | **81–128 ms** | — |
-| **TTI** | 连续 3 次消息循环响应 `<16 ms`（真正可交互） | **228 ms** | 486 ms（**慢 2.1×**） |
-| **全硬件 + GPU 就绪** | 第 2 波并行：SMBIOS、GPU/NPU、逐进程 GPU%、图标 | **511–611 ms** | — |
+### 其他页面与设置
 
-## 技术架构与兼容性
+- 应用历史记录、启动应用（读写 `StartupApproved\Run`）、用户（可展开进程树）、详细信息（10 列）与服务管理（启动/停止/重启），全部支持点击表头排序。
+- 内置后台静默自动更新，定期检查 GitHub Releases、校验 `SHA256SUMS.txt`，下载完成后在下次启动时自动替换。
+- 标题栏右上角提供始终置顶图钉按钮，另支持最小化到托盘、自定义快捷键、自定义启动页、5 套主题（Fluent 深浅色与 Catppuccin 三色）以及 4 种语言（简体中文、繁體中文、English、日本語，默认跟随系统）。
 
-- **全版本 Windows x64 兼容**：采用 `-march=x86-64 -mtune=generic` 通用指令基线 + 运行时 AVX2 探测；所有 Win10+ DPI/DWM API 均通过 `GetProcAddress` 动态加载并带降级回退，兼容 **Windows 7 / 8 / 8.1 / 10 / 11（x64）**。
-- **仅静态导入 8 个内置系统 DLL**：`KERNEL32.dll`、`USER32.dll`、`GDI32.dll`、`ADVAPI32.dll`、`MSIMG32.dll`、`dwmapi.dll`、`IPHLPAPI.DLL`、`msvcrt.dll`；其余系统组件（`pdh.dll`、`version.dll`、`wtsapi32.dll`、`powrprof.dll`、`wlanapi.dll`、`shell32.dll`）均按需延迟加载。
-- **稳态零堆分配**：核心 NT 采样热路径稳态每帧执行 **0 次堆分配**（已由单元测试验证）。
+## 关于管理员权限
 
-## 替换系统任务管理器注意事项与紧急恢复
+HyperTask 以普通用户权限即可正常使用。不过 Windows 将两类逐进程内核统计限制为管理员可见：
 
-> [!IMPORTANT]
-> 开启 **设置 → 常规 → 设为默认任务管理器** 之前，请先将 `HyperTask.exe` 放置到固定目录（例如 `C:\Tools\HyperTask\HyperTask.exe`），不要放在 `下载` 或临时目录。
+- 以管理员运行时，HyperTask 通过独立的内核 ETW 会话获取每个进程的真实网络速率（同时覆盖 TCP 与 UDP/QUIC）以及落盘物理磁盘 I/O。
+- 普通权限下，进程页的网络列会降级显示各进程当前的活跃 TCP 连接数，并在顶部提供一键以管理员身份重启的入口。
 
-- **正常还原**：在设置中关闭“设为默认任务管理器”开关，或以管理员身份运行 `HyperTask.exe --uninstall-replace`。
-- **紧急恢复**（若开启替换后不慎移动或删除了 `HyperTask.exe`）：以管理员身份打开终端运行以下单行命令即可立即还原 Windows 原生任务管理器：
-  ```powershell
-  reg delete "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\taskmgr.exe" /v Debugger /f
-  ```
+如果希望每次打开都具备完整监控又不想反复点 UAC 弹窗，可以在「设置 → 管理员权限」里开启 **静默管理员启动**。该选项只注册一个按需触发的计划任务（`HyperTaskAdmin`），关闭程序后后台不会残留任何常驻服务。
+
+## 替换系统任务管理器与恢复方法
+
+开启「设置 → 常规 → 设为默认任务管理器」前，请先把 `HyperTask.exe` 放到固定目录（例如 `C:\Tools\HyperTask\HyperTask.exe`），不要放在下载目录或临时目录。开启后会通过 Windows 标准的 IFEO `Debugger` 注册表项接管 `Ctrl+Shift+Esc`、`Ctrl+Alt+Del` 和任务栏右键入口。
+
+如需恢复系统自带任务管理器，在设置里关闭开关或以管理员运行 `HyperTask.exe --uninstall-replace` 即可。如果开启替换后不慎移动或删除了 `HyperTask.exe`，以管理员身份打开 PowerShell 或命令提示符执行下面这行命令即可恢复：
+
+```powershell
+reg delete "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\taskmgr.exe" /v Debugger /f
+```
+
+## 实测资源占用
+
+测试环境：Windows 11 x64，Intel Core Ultra 7 255H，32 GB DDR5，Intel Arc 140T GPU，Intel AI Boost NPU，后台约 354 个进程：
+
+| 页面状态 | 工作集（WS） | 私有提交内存 | CPU | 线程数 |
+| --- | :---: | :---: | :---: | :---: |
+| 进程页（`--tab=0`） | 1.46 MB | 5.64 MB | 0.15% | 10 |
+| 性能页（`--tab=1`，开启平滑曲线） | 2.95 MB | 4.29 MB | 0.07% | 6 |
+| 设置页（`--tab=7`） | 1.48 MB | 4.83 MB | 0.05% | 6 |
+| 最小化（`--minimized`） | 1.59 MB | 3.84 MB | 0.00% | 6 |
+
+x64 单文件体积为 549 KB，仅静态链接 8 个系统自带 DLL（`KERNEL32`、`USER32`、`GDI32`、`ADVAPI32`、`MSIMG32`、`dwmapi`、`IPHLPAPI`、`msvcrt`），其余组件（如 `d2d1.dll`、`winhttp.dll`、`version.dll`、`wtsapi32.dll`、`wlanapi.dll`、`shell32.dll`）均在需要时动态加载。
 
 ## 命令行参数
 
-| 参数 | 作用 |
+| 参数 | 说明 |
 | --- | --- |
-| `/0` – `/7` | 启动后直接打开第 0（进程）至第 7（设置）页 |
-| `/d`、`-m`、`--minimized` | 最小化启动 |
-| `--install-replace` / `--uninstall-replace` | 安装 / 卸载 IFEO 系统任务管理器替换（需管理员权限） |
-| `--force-new` | 强制开启新实例（默认单实例激活已有窗口） |
-| `--bench-startup <路径>` | 运行四阶段启动就绪测试并输出 JSON 报告 |
+| `--tab=0` .. `--tab=7` | 启动后直接打开第 0（进程）到第 7（设置）页 |
+| `/d`、`-m`、`--minimized` | 启动后最小化 |
+| `--install-replace` / `--uninstall-replace` | 开启或关闭系统任务管理器 IFEO 替换（需管理员权限） |
+| `--install-silent-admin` / `--uninstall-silent-admin` | 创建或删除按需计划任务 `HyperTaskAdmin`（需管理员权限） |
+| `--force-new` | 强制开启新窗口（默认激活已有实例） |
+| `--bench-startup <路径>` | 记录启动耗时并输出 JSON 到指定路径 |
 
-## 从源码构建
+## 从源码编译
 
-### 环境要求
-- Windows 10 / 11（x64）
-- [MSYS2](https://www.msys2.org/) MinGW64 工具链：
-  ```bash
-  pacman -S --needed mingw-w64-x86_64-gcc mingw-w64-x86_64-binutils
-  ```
-- Python 3.9+（用于生成 Catppuccin 调色板、预烘焙 Lucide 图标掩码及多分辨率图标）
+需要：
 
-### 编译与测试
+- Windows 10 或 11（x64）
+- [MSYS2](https://www.msys2.org/) MinGW64 工具链（`pacman -S --needed mingw-w64-x86_64-gcc mingw-w64-x86_64-binutils`）
+- Python 3.9+（`scripts/gen_design_assets.py` 用于生成配色表、图标掩码和多语言数据）
+
+编译 Release 版本并运行单元测试：
 
 ```powershell
-# 编译 Release 便携版（build\HyperTask.exe）并运行全部 54 项单元测试
 powershell -ExecutionPolicy Bypass -File build.ps1 -Release -Tests
-
-# 启动程序
 .\build\HyperTask.exe
 ```
 
-## 开源视觉致谢
+## 开源致谢
 
-| 项目 | 许可证 | 用途 |
-| --- | --- | --- |
-| [`microsoft/microsoft-ui-xaml`](https://github.com/microsoft/microsoft-ui-xaml) | MIT | Fluent 2 深浅色设计规范与 Win11 原生 DWM 集成 |
-| [`catppuccin/palette`](https://github.com/catppuccin/palette) | MIT | 官方 `palette.json` 编译生成 `src/theme/generated_catppuccin.hpp` |
-| [`lucide-icons/lucide`](https://github.com/lucide-icons/lucide) | ISC / MIT | 29 个 SVG 图标编译为 24×24 SDF 抗锯齿掩码嵌入 `.rdata` |
+- [microsoft/microsoft-ui-xaml](https://github.com/microsoft/microsoft-ui-xaml)（MIT）：Fluent 2 深浅色设计配色。
+- [catppuccin/palette](https://github.com/catppuccin/palette)（MIT）：Catppuccin 调色板，编译生成至 `src/theme/generated_catppuccin.hpp`。
+- [lucide-icons/lucide](https://github.com/lucide-icons/lucide)（ISC / MIT）：30 个界面图标，预烘焙为紧凑的透明蒙版。
 
-## 开源协议
+## 许可证
 
-本项目基于 [MIT License](LICENSE) 开源。
+基于 [MIT](LICENSE) 协议开源。
