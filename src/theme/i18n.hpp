@@ -273,7 +273,7 @@ enum class S : uint16_t {
     HkPressKey,
     HkResetDefaults,
 
-    SetToolsDesc,
+    SetAdminTempSvcDesc,
     BtnOpenResMon,
     BtnOpenServices,
     BtnTrimMem,

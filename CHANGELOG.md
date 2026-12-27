@@ -9,8 +9,8 @@ All notable changes to **HyperTask** are documented in this file.
 <h3 id="cn-v1.6.0">逐进程网速与监控权限</h3>
 
 - 修复下载时总网速有读数、各进程却一直显示 `0 Mbps` 的问题（[#1](https://github.com/duanjiangDJ/HyperTask/issues/1)）。当权限不足以读取速率时，网络列会显示活跃 TCP 连接数，或在有网络流量时用横线表示暂无数据。
-- 在 **设置 → 管理员权限** 中选择以管理员身份重启本次会话，或启用后台监控服务，即可查看各进程的 TCP 和 UDP 网速，包括浏览器的 HTTP/3 下载流量。后台监控服务也支持逐进程磁盘读写统计。
-- 新增两种长期方案，可选择让后台监控服务为普通权限窗口提供数据，或让 HyperTask 每次以管理员身份启动。两种方案可随时切换或关闭。
+- 在 **设置 → 管理员权限** 中选择 **以管理员身份重启**，或启用 **后台监控服务**，即可查看各进程的 TCP 和 UDP 网速，包括浏览器的 HTTP/3 下载流量。后台监控服务也支持逐进程磁盘读写统计。
+- 在 **启动与监控方式** 中可选择普通启动、后台监控服务或始终以管理员身份启动。设置页会在后台服务已提供数据时提示无需重启。
 
 ### 其他更新
 
@@ -21,8 +21,8 @@ All notable changes to **HyperTask** are documented in this file.
 <h3 id="en-v1.6.0">Per-process network speeds and monitoring permissions</h3>
 
 - Fixed an issue where total network activity was visible during downloads but every process showed `0 Mbps` ([#1](https://github.com/duanjiangDJ/HyperTask/issues/1)). When permissions limit access to speed data, the Network column shows the active TCP connection count or a dash during network activity.
-- In **Settings**, restart HyperTask as administrator for this session or enable the background monitoring service to see TCP and UDP traffic by process, including HTTP/3 browser downloads. The service also reports disk reads and writes by process.
-- For future sessions, choose between running the monitoring service with a standard HyperTask window and starting HyperTask as administrator. You can switch modes or turn both off at any time.
+- In **Settings → Administrator privileges**, select **Restart as administrator** or enable the **Background monitoring service** to see TCP and UDP traffic by process, including HTTP/3 browser downloads. The service also reports disk reads and writes by process.
+- Choose **Standard startup**, **Background monitoring service**, or **Always run as administrator** under **Startup and monitoring**. Settings now tells you when the service provides data without a restart.
 
 ### Other changes
 

@@ -6453,13 +6453,12 @@ void AppWindow::draw_settings_page(const theme::SemanticTheme& t, RectF area) {
         const RectF r = make_rect(x0, y, x0 + max_w, y + 86.0f);
         if (r.bottom >= list_viewport_.top && r.top <= list_viewport_.bottom) {
             renderer_.draw_card(r, t, 8.0f);
-            renderer_.draw_text(L(i18n::S::SetToolsDesc), make_rect(r.left + 16.0f, r.top + 10.0f, r.right - 16.0f, r.top + 30.0f), t.text_muted, FontStyle::Small);
             float bx = r.left + 16.0f;
-            draw_action_button(t, make_rect(bx, r.top + 42.0f, bx + w1, r.top + 70.0f), theme::lucide::IconId::Count, b1, t.accent, HitOpenResMon);
+            draw_action_button(t, make_rect(bx, r.top + 29.0f, bx + w1, r.bottom - 29.0f), theme::lucide::IconId::Count, b1, t.accent, HitOpenResMon);
             bx += w1 + 8.0f;
-            draw_action_button(t, make_rect(bx, r.top + 42.0f, bx + w2, r.top + 70.0f), theme::lucide::IconId::Count, b2, t.accent, HitOpenServicesMmc);
+            draw_action_button(t, make_rect(bx, r.top + 29.0f, bx + w2, r.bottom - 29.0f), theme::lucide::IconId::Count, b2, t.accent, HitOpenServicesMmc);
             bx += w2 + 8.0f;
-            draw_action_button(t, make_rect(bx, r.top + 42.0f, bx + w3, r.top + 70.0f), theme::lucide::IconId::Count, b3, t.accent, HitTrimMemory);
+            draw_action_button(t, make_rect(bx, r.top + 29.0f, bx + w3, r.bottom - 29.0f), theme::lucide::IconId::Count, b3, t.accent, HitTrimMemory);
         }
         y += 92.0f;
     }
@@ -6549,7 +6548,14 @@ void AppWindow::draw_settings_page(const theme::SemanticTheme& t, RectF area) {
                 const float text_r = is_admin_ ? (r.right - 16.0f) : (r.right - btn_w - 28.0f);
                 renderer_.draw_text(L(i18n::S::SetAdminTempTitle), make_rect(r.left + 16.0f, r.top + 12.0f, text_r, r.top + 32.0f),
                                     t.text_primary, FontStyle::BodyMedium);
-                renderer_.draw_text(L(is_admin_ ? i18n::S::SetAdminTempActiveDesc : i18n::S::SetAdminTempDesc),
+                auto temp_desc = i18n::S::SetAdminTempDesc;
+                if (is_admin_) {
+                    temp_desc = i18n::S::SetAdminTempActiveDesc;
+                } else if (telemetry_svc_enabled_ && svc_etw_state_ == core::TelemetryEtwState::Active &&
+                           !hw_specs_.pid_net_requires_admin) {
+                    temp_desc = i18n::S::SetAdminTempSvcDesc;
+                }
+                renderer_.draw_text(L(temp_desc),
                                     make_rect(r.left + 16.0f, r.top + 35.0f, text_r, r.bottom - 10.0f),
                                     t.text_muted, FontStyle::Small);
                 if (!is_admin_) {

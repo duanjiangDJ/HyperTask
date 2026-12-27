@@ -1117,10 +1117,10 @@
       "既定に戻す"
     ],
     [
-      "访问 Windows 系统管理工具与维护功能。",
-      "存取 Windows 系統管理工具與維護功能。",
-      "Access Windows system management and maintenance utilities.",
-      "Windows のシステム管理ツールとメンテナンス機能を開きます。"
+      "后台服务已提供网络和磁盘数据，无需重启。",
+      "背景服務已提供網路和磁碟資料，無須重新啟動。",
+      "Network and disk data ready. No restart needed.",
+      "ネットワークとディスクの監視に再起動は不要です。"
     ],
     [
       "资源监视器",
@@ -1141,10 +1141,10 @@
       "待機メモリを解放"
     ],
     [
-      "已获得管理员权限",
-      "已取得系統管理員權限",
-      "Administrator privileges granted",
-      "管理者権限で実行中"
+      "管理员身份运行中",
+      "以系統管理員身分執行中",
+      "Running as administrator",
+      "管理者として実行中"
     ],
     [
       "标准用户权限",
@@ -2155,10 +2155,10 @@
       "サービスを再起動: %s"
     ],
     [
-      "普通权限下逐进程网络与物理磁盘速率不完整，点击前往「管理员权限」设置启用",
-      "普通權限下逐處理程序網路與實體磁碟速率不完整，點擊前往「系統管理員權限」設定啟用",
-      "Per-process network & disk rates require elevation — open Administrator privileges settings",
-      "一般権限ではプロセス別ネットワーク・物理ディスクが不完全です。「管理者権限」設定から有効化できます"
+      "权限不足，部分进程的网络和磁盘数据可能无法显示。",
+      "權限不足，部分處理程序的網路和磁碟資料可能無法顯示。",
+      "Permissions limit network and disk data for some processes.",
+      "権限がないため、一部のプロセスのネットワークやディスクの情報を表示できません。"
     ],
     [
       "自动更新",
@@ -2257,28 +2257,28 @@
       "自動アップデートを無効にしました"
     ],
     [
-      "静默管理员启动（免 UAC 弹窗）",
-      "靜默系統管理員啟動（免 UAC 彈窗）",
-      "Silent Admin launch (skip UAC)",
-      "サイレント管理者起動（UAC 省略）"
+      "始终以管理员身份启动",
+      "一律以系統管理員身分啟動",
+      "Always run as administrator",
+      "常に管理者として起動"
     ],
     [
-      "通过按需计划任务自动提权启动，无需常驻后台服务即可解锁完整进程网络与磁盘监控。",
-      "透過按需排程工作自動提權啟動，無需常駐背景服務即可解鎖完整處理程序網路與磁碟監控。",
-      "Auto-launch elevated via an on-demand scheduled task (no background service) for full network & disk telemetry.",
-      "オンデマンドのタスク スケジューラで管理者起動（常駐サービス不要）し、ネットワーク・ディスク監視を解放します。"
+      "每次启动时自动获取管理员权限，无需重复确认，也不安装后台服务。",
+      "每次啟動時自動取得系統管理員權限，無須重複確認，也不安裝背景服務。",
+      "No further prompts or background service required.",
+      "毎回、確認なしで管理者として起動します。常駐サービスは不要です。"
     ],
     [
-      "已开启静默管理员启动，下次启动生效",
-      "已開啟靜默系統管理員啟動，下次啟動生效",
-      "Silent Admin launch enabled (takes effect next launch)",
-      "サイレント管理者起動を有効にしました（次回起動から適用）"
+      "下次起将以管理员身份启动",
+      "下次起將以系統管理員身分啟動",
+      "HyperTask will run as administrator on future launches",
+      "次回から管理者として起動します"
     ],
     [
-      "已关闭静默管理员启动",
-      "已關閉靜默系統管理員啟動",
-      "Silent Admin launch disabled",
-      "サイレント管理者起動を無効にしました"
+      "已关闭自动管理员启动",
+      "已關閉自動以系統管理員身分啟動",
+      "Automatic administrator startup disabled",
+      "管理者としての自動起動を解除しました"
     ],
     [
       "%u 连接",
@@ -2293,39 +2293,39 @@
       "今後表示しない"
     ],
     [
-      "后台监控服务（普通权限读取完整网络与磁盘）",
-      "背景監控服務（普通權限讀取完整網路與磁碟）",
-      "Background telemetry service (non-admin network & disk)",
-      "バックグラウンド監視サービス（一般権限でネットワーク・ディスク取得）"
+      "后台监控服务（推荐）",
+      "背景監控服務（建議）",
+      "Background monitoring service (recommended)",
+      "バックグラウンド監視サービス（推奨）"
     ],
     [
-      "手动安装本机系统服务采集内核网络与物理磁盘，普通权限界面直接读取，关闭窗口自动休眠。",
-      "手動安裝本機系統服務擷取核心網路與實體磁碟，普通權限介面直接讀取，關閉視窗自動休眠。",
-      "Opt-in local service sharing kernel network & physical disk rates with the non-admin UI; sleeps when closed.",
-      "カーネルのネットワーク・物理ディスクを一般権限 UI へ共有するローカルサービス（終了時は待機）。"
+      "普通权限下也能查看完整的网络和磁盘数据。关闭窗口后，服务自动休眠。",
+      "使用一般權限也能查看完整的網路和磁碟資料。關閉視窗後，服務會自動休眠。",
+      "See network and disk use as a standard user. Pauses on close.",
+      "通常権限でネットワークとディスクを監視します。画面を閉じると休止します。"
     ],
     [
       "启用后台监控服务",
       "啟用背景監控服務",
-      "Enable Background Telemetry Service",
-      "バックグラウンド監視サービスを有効化"
+      "Enable background monitoring service",
+      "バックグラウンド監視サービスを有効にする"
     ],
     [
-      "开启此项将会执行以下操作：\n\n1. 若当前程序不在受保护目录，会先复制一份到 %ProgramFiles%\\HyperTask\\HyperTask.exe，再安装并启动本机 Windows 服务（HyperTaskTelemetry），需要一次 UAC 确认。\n2. 若已开启「静默管理员启动」，将会自动停用并删除旧计划任务。\n3. 该服务仅采集本机逐进程网络（TCP/UDP）和物理磁盘速率，并通过只读共享内存提供给普通权限界面，绝不联网；关闭窗口数秒后自动停止采集进入休眠。\n4. 随时可在本页选择「关闭」停止并完整卸载服务。\n\n是否继续安装并启动？",
-      "開啟此項將會執行以下操作：\n\n1. 若目前程式不在受保護目錄，會先複製一份到 %ProgramFiles%\\HyperTask\\HyperTask.exe，再安裝並啟動本機 Windows 服務（HyperTaskTelemetry），需要一次 UAC 確認。\n2. 若已開啟「靜默系統管理員啟動」，將會自動停用並刪除舊工作排程。\n3. 該服務僅擷取本機逐處理程序網路（TCP/UDP）與實體磁碟速率，透過唯讀共享記憶體提供給普通權限介面，絕不連網；關閉視窗數秒後自動停止擷取進入休眠。\n4. 隨時可在本頁選擇「關閉」停止並完整移除服務。\n\n是否繼續安裝並啟動？",
-      "Enabling this option will:\n\n1. Copy HyperTask to a protected folder (%ProgramFiles%\\HyperTask\\HyperTask.exe) if needed, then install and start the local service HyperTaskTelemetry (one UAC prompt).\n2. Automatically remove Silent Admin Launch if it is currently enabled.\n3. Collect only per-process network (TCP/UDP) and physical disk rates over read-only shared memory (no internet access), and stop ETW to sleep a few seconds after closing HyperTask.\n4. Select Off here at any time to stop and remove the service.\n\nContinue?",
-      "このオプションを有効にすると以下を実行します：\n\n1. 必要に応じて保護フォルダ（%ProgramFiles%\\HyperTask\\HyperTask.exe）へコピーし、ローカルサービス HyperTaskTelemetry を登録・開始します（UAC 1回）。\n2. サイレント管理者起動が有効な場合は自動で解除されます。\n3. ローカルのプロセス別ネットワーク（TCP/UDP）・物理ディスク速度のみを読み取り専用共有メモリへ渡し（外部通信なし）、終了数秒後に ETW を停止して待機します。\n4. いつでも「オフ」で停止・削除できます。\n\n続行しますか？"
+      "需要管理员确认。HyperTask 将安装并启动 Windows 服务 HyperTaskTelemetry，必要时会先将程序复制到 %ProgramFiles%\\HyperTask。若已设置始终以管理员身份启动，将删除相应的计划任务。\n\n服务只在本机统计各进程的网络和磁盘读写速率，不联网。关闭窗口后，服务会自动休眠。\n\n选择“普通启动”可卸载服务。现在启用吗？",
+      "需要系統管理員確認。HyperTask 會安裝並啟動 Windows 服務 HyperTaskTelemetry，必要時會先將程式複製到 %ProgramFiles%\\HyperTask。若已設定一律以系統管理員身分啟動，將刪除對應的排程工作。\n\n服務只在本機統計各處理程序的網路和磁碟讀寫速率，不會連網。關閉視窗後，服務會自動休眠。\n\n選擇「一般啟動」即可解除安裝服務。現在啟用嗎？",
+      "With administrator approval, HyperTask will install and start the Windows service HyperTaskTelemetry. If needed, it will copy the app to %ProgramFiles%\\HyperTask. This removes any scheduled task for running HyperTask as administrator.\n\nThe service measures network and disk activity per process on this PC. It does not connect to the internet. It sleeps when you close the window.\n\nChoose Standard startup to uninstall the service. Enable it now?",
+      "管理者の承認後、Windows サービス HyperTaskTelemetry をインストールして開始します。必要に応じてアプリを %ProgramFiles%\\HyperTask にコピーします。管理者として起動するタスクがある場合は削除します。\n\nサービスはこの PC 内でプロセスごとのネットワークとディスクの使用状況を計測します。外部と通信せず、ウィンドウを閉じると監視を休止します。\n\n「通常起動」を選ぶとサービスを削除できます。有効にしますか？"
     ],
     [
       "后台监控服务已安装并启动",
       "背景監控服務已安裝並啟動",
-      "Background telemetry service installed and started",
+      "Background monitoring service installed and started",
       "バックグラウンド監視サービスをインストールして開始しました"
     ],
     [
       "后台监控服务已停止并卸载",
-      "背景監控服務已停止並解除安裝",
-      "Background telemetry service stopped and removed",
+      "背景監控服務已停止並移除",
+      "Background monitoring service stopped and removed",
       "バックグラウンド監視サービスを停止して削除しました"
     ],
     [
@@ -2335,112 +2335,112 @@
       "設定を開く"
     ],
     [
-      "启用静默管理员启动",
-      "啟用靜默系統管理員啟動",
-      "Enable Silent Admin Launch",
-      "サイレント管理者起動を有効化"
+      "始终以管理员身份启动",
+      "一律以系統管理員身分啟動",
+      "Always run as administrator",
+      "常に管理者として起動"
     ],
     [
-      "开启此项将会执行以下操作：\n\n1. 若当前程序不在受保护目录，会先复制一份到 %ProgramFiles%\\HyperTask\\HyperTask.exe，再创建按需计划任务 HyperTaskAdmin（需要一次 UAC 确认）。\n2. 若已开启「后台监控服务」，将会自动停止并卸载该服务。\n3. 无常驻后台进程；下次打开 HyperTask 时会自动以管理员身份启动且不再弹出 UAC。\n4. 随时可在本页选择「关闭」删除该计划任务。\n\n是否继续？",
-      "開啟此項將會執行以下操作：\n\n1. 若目前程式不在受保護目錄，會先複製一份到 %ProgramFiles%\\HyperTask\\HyperTask.exe，再建立按需工作排程 HyperTaskAdmin（需要一次 UAC 確認）。\n2. 若已開啟「背景監控服務」，將會自動停止並移除該服務。\n3. 無常駐背景處理程序；下次開啟 HyperTask 時會自動以系統管理員身分啟動且不再彈出 UAC。\n4. 隨時可在本頁選擇「關閉」刪除該工作排程。\n\n是否繼續？",
-      "Enabling this option will:\n\n1. Copy HyperTask to a protected folder (%ProgramFiles%\\HyperTask\\HyperTask.exe) if needed, then create the on-demand scheduled task HyperTaskAdmin (one UAC prompt).\n2. Automatically stop and remove the Background Telemetry Service if enabled.\n3. Runs no background process; future launches open elevated without UAC prompts.\n4. Select Off here at any time to delete the scheduled task.\n\nContinue?",
-      "このオプションを有効にすると以下を実行します：\n\n1. 必要に応じて保護フォルダ（%ProgramFiles%\\HyperTask\\HyperTask.exe）へコピーし、オンデマンドタスク HyperTaskAdmin を作成します（UAC 1回）。\n2. バックグラウンド監視サービスが有効な場合は自動で停止・削除されます。\n3. 常駐プロセスは起動せず、次回から UAC なしで管理者起動します。\n4. いつでも「オフ」でタスクを削除できます。\n\n続行しますか？"
+      "需要管理员确认。HyperTask 将创建计划任务 HyperTaskAdmin，必要时会先将程序复制到 %ProgramFiles%\\HyperTask。若已安装后台监控服务，将停止并卸载该服务。\n\n此后，HyperTask 每次都会以管理员身份启动，不再弹出确认提示。\n\n选择“普通启动”可删除此任务。现在启用吗？",
+      "需要系統管理員確認。HyperTask 會建立排程工作 HyperTaskAdmin，必要時會先將程式複製到 %ProgramFiles%\\HyperTask。若已安裝背景監控服務，將停止並移除該服務。\n\n下次起，HyperTask 每次都會以系統管理員身分啟動，不再顯示確認提示。\n\n選擇「一般啟動」即可刪除此工作。現在啟用嗎？",
+      "With administrator approval, HyperTask will create the scheduled task HyperTaskAdmin. If needed, it will copy the app to %ProgramFiles%\\HyperTask. This stops and removes the background monitoring service if installed.\n\nFrom the next launch, HyperTask will always run as administrator without asking again.\n\nChoose Standard startup to delete the task. Enable it now?",
+      "管理者の承認後、スケジュールされたタスク HyperTaskAdmin を作成します。必要に応じてアプリを %ProgramFiles%\\HyperTask にコピーします。バックグラウンド監視サービスがある場合は停止して削除します。\n\n次回からは確認なしで常に管理者として起動します。\n\n「通常起動」を選ぶとタスクを削除できます。有効にしますか？"
     ],
     [
-      "后台服务采集中",
-      "背景服務擷取中",
-      "Service active",
-      "監視サービス稼働中"
+      "后台服务运行中",
+      "背景服務執行中",
+      "Service running",
+      "サービス実行中"
     ],
     [
-      "临时方案：仅本次生效",
-      "臨時方案：僅本次生效",
-      "Temporary: this session only",
-      "一時的：今回のみ有効"
+      "临时使用管理员权限",
+      "暫時使用系統管理員權限",
+      "Temporary administrator access",
+      "一時的に管理者権限を使う"
     ],
     [
-      "立即以管理员身份重启，仅修复本次运行的监控权限，不改动任何系统配置。",
-      "立即以系統管理員身分重新啟動，僅修復本次執行的監控權限，不更動任何系統設定。",
-      "Relaunch as Administrator for this session only without modifying system settings.",
-      "今回のみ管理者権限で再起動します。システム設定は一切変更しません。"
+      "仅本次运行生效，不更改启动设置。",
+      "僅本次執行有效，不變更啟動設定。",
+      "This session only. No change to startup.",
+      "今回のみ有効です。起動設定は変わりません。"
     ],
     [
-      "当前已以管理员身份运行，本次会话已拥有完整的逐进程网络与物理磁盘监控能力。",
-      "目前已以系統管理員身分執行，本次工作階段已具備完整的逐處理程序網路與實體磁碟監控能力。",
-      "Already running as Administrator with full per-process network and physical disk telemetry.",
-      "現在管理者権限で実行中のため、プロセス別ネットワーク・物理ディスク監視が有効です。"
+      "当前使用管理员权限，无需重启。",
+      "目前使用系統管理員權限，無須重新啟動。",
+      "Already running as administrator. No restart needed.",
+      "管理者として実行中です。再起動は不要です。"
     ],
     [
-      "长期方案（二选一）",
-      "長期方案（二選一）",
-      "Permanent fix (choose one)",
-      "恒久的な設定（いずれか1つを選択）"
+      "启动与监控方式",
+      "啟動與監控方式",
+      "Startup and monitoring",
+      "起動と監視の方法"
     ],
     [
-      "以下两种长期方案互斥，启用其中一项会自动停用另一项；建议先将程序放到固定目录。",
-      "以下兩種長期方案互斥，啟用其中一項會自動停用另一項；建議先將程式放在固定資料夾。",
-      "Mutually exclusive: enabling one disables the other. Keep HyperTask in a permanent folder first.",
-      "2つの方式は排他的です（片方を有効にすると他方は自動で無効になります）。実行ファイルは固定フォルダに配置してください。"
+      "选择一种方式。切换后，原来的方式会自动停用。",
+      "請選擇一種方式。切換後，原本的方式會自動停用。",
+      "Choosing a new mode turns off the previous one.",
+      "別の方法を選ぶと、以前の設定は解除されます。"
     ],
     [
-      "关闭（默认，仅按需手动提权）",
-      "關閉（預設，僅按需手動提權）",
-      "Off (default, manual elevation only)",
-      "オフ（既定・必要時のみ手動昇格）"
+      "普通启动（默认）",
+      "一般啟動（預設）",
+      "Standard startup (default)",
+      "通常起動（既定）"
     ],
     [
-      "不注册系统服务或计划任务，保持纯绿色单文件运行。",
-      "不註冊系統服務或工作排程，維持純綠色單檔執行。",
-      "Registers no service or scheduled task; stays a standalone portable executable.",
-      "サービスやタスクを登録せず、単一実行ファイルのまま動作します。"
+      "部分进程的网络和磁盘数据可能无法显示。",
+      "部分處理程序的網路和磁碟資料可能無法顯示。",
+      "Network and disk data may be unavailable for some processes.",
+      "一部のプロセスではネットワークやディスクの情報を表示できません。"
     ],
     [
-      "已关闭长期提权方案",
-      "已關閉長期提權方案",
-      "Permanent elevation mode disabled",
-      "恒久的な権限設定をオフにしました"
+      "已恢复普通启动",
+      "已恢復一般啟動",
+      "Standard startup restored",
+      "通常起動に戻しました"
     ],
     [
-      "配置永久管理员权限方案失败",
-      "設定永久系統管理員權限方案失敗",
-      "Failed to update permanent Administrator mode",
-      "恒久的な管理者権限設定の変更に失敗しました"
+      "无法更改启动与监控方式",
+      "無法變更啟動與監控方式",
+      "Could not change the startup and monitoring mode",
+      "起動と監視の方法を変更できませんでした"
     ],
     [
-      "后台监控服务需要 Windows 8 及以上系统",
-      "背景監控服務需要 Windows 8 以上系統",
-      "Background telemetry service requires Windows 8 or later",
-      "バックグラウンド監視サービスには Windows 8 以降が必要です"
+      "后台监控服务需要 Windows 8 或更高版本",
+      "背景監控服務需要 Windows 8 或更新版本",
+      "Background monitoring requires Windows 8 or later",
+      "バックグラウンド監視には Windows 8 以降が必要です"
     ],
     [
-      "服务已安装（已停止）",
-      "服務已安裝（已停止）",
+      "后台服务已停止",
+      "背景服務已停止",
       "Service stopped",
       "サービス停止中"
     ],
     [
-      "服务采集异常",
-      "服務擷取異常",
-      "Service ETW error",
+      "后台监控失败",
+      "背景監控失敗",
+      "Monitoring failed",
       "監視エラー"
     ],
     [
-      "权限不足时在进程页显示引导提示",
-      "權限不足時在處理程序頁顯示引導提示",
-      "Show elevation guide on Processes tab",
-      "権限不足時にプロセス画面で案内を表示"
+      "显示权限提示",
+      "顯示權限提示",
+      "Show permission reminders",
+      "権限の通知を表示"
     ],
     [
-      "在普通权限且未开启后台服务时提示前往本页配置，关闭后可随时在此恢复。",
-      "在普通權限且未開啟背景服務時提示前往本頁設定，關閉後可隨時在此恢復。",
-      "Remind to configure elevation when running without admin or service; toggle here to restore.",
-      "一般権限かつ監視サービス未起動時に案内バーを表示します（いつでも復元可能）。"
+      "监控权限不足时，在进程页显示提示。",
+      "監控權限不足時，在處理程序頁面顯示提示。",
+      "Show a notice in Processes if permissions limit monitoring.",
+      "監視に必要な権限がない場合、プロセス画面に通知を表示します。"
     ],
     [
-      "（仅限管理员组成员账号，标准账号请使用后台监控服务）",
-      "（僅限系統管理員群組成員帳號，標準帳號請使用背景監控服務）",
-      " (Admin-group accounts only; standard accounts should use Background service)",
-      "（管理者グループ専用・標準アカウントは監視サービスを使用）"
+      "（仅限管理员账户）",
+      "（僅限系統管理員帳戶）",
+      " (administrator accounts only)",
+      "（管理者アカウントのみ）"
     ]
   ],
   "proc_names": [

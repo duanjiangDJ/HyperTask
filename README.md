@@ -45,12 +45,13 @@ Download the executable for your architecture from the [Releases](https://github
 
 ## Notes on Administrator privileges
 
-HyperTask works as a regular user, though Windows requires Administrator privileges for complete per-process network throughput (TCP and UDP/QUIC) and physical disk I/O. Without elevation, HyperTask reads whatever TCP statistics Windows already exposes, shows active TCP connection counts for other processes, and displays a dismissible prompt to restart as Administrator (with a "Don't show again" button).
+To see network and disk activity by process for one session, go to **Settings → Administrator privileges** and select **Restart as administrator**. This leaves your startup settings unchanged.
 
-Settings > Administrator privileges separates elevation into a temporary one-time restart and two mutually exclusive permanent options:
+Under **Startup and monitoring**, choose how HyperTask runs on future launches.
 
-- **Background telemetry service.** Manually opt in (after a confirmation prompt explaining what it installs) to register `HyperTaskTelemetry`, a local Windows service that collects per-process network and disk I/O and shares it with the non-admin window over read-only shared memory. It sleeps at 0% CPU when HyperTask is closed.
-- **Silent Admin launch.** Creates an on-demand Windows scheduled task (`HyperTaskAdmin`) that launches HyperTask elevated whenever you open it.
+- **Standard startup (default)** runs HyperTask with your usual permissions. Some processes may show a TCP connection count or a dash instead of a network speed. Selecting this mode also removes the monitoring service or scheduled task.
+- **Background monitoring service (recommended)** installs the local Windows service `HyperTaskTelemetry` with administrator approval. It reports network and disk activity to the standard window and sleeps when you close it.
+- **Always run as administrator** creates the scheduled task `HyperTaskAdmin`. After approval, HyperTask starts with administrator privileges without prompting each time.
 
 ## Replacing Windows Task Manager
 
