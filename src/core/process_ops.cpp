@@ -3,6 +3,7 @@
 #include "../theme/i18n.hpp"
 
 #include <windows.h>
+#include <sddl.h>
 #include <shellapi.h>
 #include <winver.h>
 
@@ -1014,10 +1015,50 @@ bool silent_admin_task_exists_reg() noexcept {
     RegCloseKey(key);
     return true;
 }
+
+std::string xml_escape_utf8(const std::string& s) {
+    std::string out;
+    out.reserve(s.size() + 16);
+    for (char c : s) {
+        switch (c) {
+            case '&':  out += "&amp;"; break;
+            case '<':  out += "&lt;"; break;
+            case '>':  out += "&gt;"; break;
+            case '"':  out += "&quot;"; break;
+            case '\'': out += "&apos;"; break;
+            default:   out.push_back(c); break;
+        }
+    }
+    return out;
+}
+
+std::string current_user_sid_utf8() {
+    HANDLE tok = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &tok)) return {};
+    DWORD need = 0;
+    GetTokenInformation(tok, TokenUser, nullptr, 0, &need);
+    std::string sid_str;
+    if (need > 0) {
+        std::vector<BYTE> buf(need);
+        if (GetTokenInformation(tok, TokenUser, buf.data(), need, &need)) {
+            auto* tu = reinterpret_cast<TOKEN_USER*>(buf.data());
+            LPSTR s = nullptr;
+            if (ConvertSidToStringSidA(tu->User.Sid, &s) && s) {
+                sid_str = s;
+                LocalFree(s);
+            }
+        }
+    }
+    CloseHandle(tok);
+    return sid_str;
+}
 } // namespace
 
 bool is_silent_admin_task_enabled() noexcept {
-    return ht::i18n::load_pref_u32(L"SilentAdmin", 0u) != 0u && silent_admin_task_exists_reg();
+    if (ht::i18n::load_pref_u32(L"SilentAdmin", 0u) == 0u) return false;
+    // HKLM\...\Schedule\TaskCache\Tree is Administrators-only (returns ERROR_ACCESS_DENIED when non-admin!),
+    // so only cross-check the registry tree when already elevated; non-admin relies on the HKCU preference.
+    return is_current_process_elevated() ? silent_admin_task_exists_reg() : true;
 }
 
 ProcessActionResult set_silent_admin_task_direct(bool enable) {
@@ -1025,11 +1066,53 @@ ProcessActionResult set_silent_admin_task_direct(bool enable) {
     if (enable) {
         const std::wstring self = get_self_exe_path_w();
         if (self.empty()) return {false, ERROR_FILE_NOT_FOUND, ht::i18n::tr_active_utf8(ht::i18n::S::MsgSelfPathFail)};
-        // On-demand scheduled task (1999 date never auto-triggers; only runs when explicitly invoked!)
-        const std::wstring cmd =
-            L"schtasks.exe /Create /TN \"HyperTaskAdmin\" /TR \"\\\"" + self +
-            L"\\\" --elevated-relaunch\" /SC ONCE /ST 00:00 /SD 1999/01/01 /RL HIGHEST /F";
-        if (!run_hidden_exe(cmd, exit_code) || exit_code != 0) {
+
+        // Compact XML built in narrow UTF-8 (tiny .rdata) then encoded as UTF-16LE with BOM for schtasks /XML
+        const std::string sid = current_user_sid_utf8();
+        const std::string self_u8 = xml_escape_utf8(wide_to_utf8(self.c_str(), static_cast<int>(self.size())));
+        std::string xml_u8 = "<?xml version=\"1.0\" encoding=\"UTF-16\"?>"
+                             "<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">"
+                             "<Principals><Principal id=\"Author\">";
+        if (!sid.empty()) {
+            xml_u8 += "<UserId>" + sid + "</UserId>";
+        }
+        xml_u8 += "<LogonType>InteractiveToken</LogonType><RunLevel>HighestAvailable</RunLevel>"
+                  "</Principal></Principals><Settings>"
+                  "<MultipleInstancesPolicy>Parallel</MultipleInstancesPolicy>"
+                  "<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>"
+                  "<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>"
+                  "<AllowStartOnDemand>true</AllowStartOnDemand>"
+                  "<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>"
+                  "</Settings><Actions Context=\"Author\"><Exec>"
+                  "<Command>" + self_u8 + "</Command>"
+                  "<Arguments>--elevated-relaunch</Arguments>"
+                  "</Exec></Actions></Task>";
+
+        const int wlen = MultiByteToWideChar(CP_UTF8, 0, xml_u8.data(), static_cast<int>(xml_u8.size()), nullptr, 0);
+        if (wlen <= 0) return {false, GetLastError(), ht::i18n::tr_active_utf8(ht::i18n::S::MsgIfeoToggleFail)};
+        std::wstring xml_w(static_cast<size_t>(wlen), L'\0');
+        MultiByteToWideChar(CP_UTF8, 0, xml_u8.data(), static_cast<int>(xml_u8.size()), xml_w.data(), wlen);
+
+        wchar_t tmp_dir[MAX_PATH]{};
+        wchar_t tmp_xml[MAX_PATH]{};
+        if (GetTempPathW(MAX_PATH, tmp_dir) == 0 || GetTempFileNameW(tmp_dir, L"htx", 0, tmp_xml) == 0) {
+            return {false, GetLastError(), ht::i18n::tr_active_utf8(ht::i18n::S::MsgIfeoToggleFail)};
+        }
+        HANDLE hf = CreateFileW(tmp_xml, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY, nullptr);
+        if (hf == INVALID_HANDLE_VALUE) {
+            DeleteFileW(tmp_xml);
+            return {false, GetLastError(), ht::i18n::tr_active_utf8(ht::i18n::S::MsgIfeoToggleFail)};
+        }
+        const uint16_t bom = 0xFEFFu;
+        DWORD wr = 0;
+        WriteFile(hf, &bom, sizeof(bom), &wr, nullptr);
+        WriteFile(hf, xml_w.data(), static_cast<DWORD>(xml_w.size() * sizeof(wchar_t)), &wr, nullptr);
+        CloseHandle(hf);
+
+        const std::wstring cmd = L"schtasks.exe /Create /TN \"HyperTaskAdmin\" /XML \"" + std::wstring(tmp_xml) + L"\" /F";
+        const bool ok = run_hidden_exe(cmd, exit_code) && exit_code == 0;
+        DeleteFileW(tmp_xml);
+        if (!ok) {
             return {false, exit_code, ht::i18n::tr_active_utf8(ht::i18n::S::MsgIfeoToggleFail)};
         }
         ht::i18n::save_pref_u32(L"SilentAdmin", 1u);

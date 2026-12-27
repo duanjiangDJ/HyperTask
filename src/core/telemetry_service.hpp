@@ -55,6 +55,7 @@ int run_telemetry_service_main();
 // Returns true if the service is active and supplied a fresh snapshot.
 [[nodiscard]] bool poll_telemetry_service_client(std::unordered_map<uint32_t, uint64_t>& out_net_bps,
                                                  std::unordered_map<uint32_t, uint64_t>& out_disk_bps);
+void reset_telemetry_service_client() noexcept;
 
 // Service status & user-controlled install/uninstall (requires UAC when not already elevated)
 [[nodiscard]] bool is_telemetry_service_installed() noexcept;
@@ -64,6 +65,7 @@ ProcessActionResult set_telemetry_service(bool enable, HWND owner);
 
 // Internal hooks supplied by system_info.cpp so the service reuses the exact same ETW engine
 bool start_shared_etw_monitor() noexcept;
+void flush_shared_etw_monitor() noexcept;
 void poll_shared_etw_monitor(std::unordered_map<uint32_t, uint64_t>& out_net_bps,
                              std::unordered_map<uint32_t, uint64_t>& out_disk_bps);
 void stop_shared_etw_monitor() noexcept;

@@ -2408,7 +2408,7 @@ TcpPidNetMonitor g_tcp_net;
 // NT Kernel Logger or Resource Monitor, 0 extra DLL imports (advapi32.dll only), ~32 KB kernel buffer!
 struct EtwPidNetMonitor {
     static constexpr wchar_t kSessionName[] = L"HyperTaskNetEtw";
-    static constexpr size_t kAnchorCap = 4;
+    static constexpr size_t kAnchorCap = 8;
 
     struct SessionBuf {
         EVENT_TRACE_PROPERTIES props;
@@ -2566,6 +2566,13 @@ struct EtwPidNetMonitor {
         return true;
     }
 
+    void flush() noexcept {
+        if (!started_.load(std::memory_order_acquire) || session_handle_ == 0) return;
+        SessionBuf flush_buf{};
+        init_props(flush_buf);
+        ControlTraceW(session_handle_, kSessionName, &flush_buf.props, EVENT_TRACE_CONTROL_FLUSH);
+    }
+
     void stop() noexcept {
         if (!started_.exchange(false, std::memory_order_acq_rel)) return;
         stopping_.store(true, std::memory_order_release);
@@ -2582,6 +2589,13 @@ struct EtwPidNetMonitor {
             thread_ = nullptr;
         }
         session_handle_ = 0;
+        AcquireSRWLockExclusive(&lock_);
+        totals_.clear();
+        disk_totals_.clear();
+        ReleaseSRWLockExclusive(&lock_);
+        anchor_head_ = 0;
+        anchor_count_ = 0;
+        unavailable_.store(false, std::memory_order_release);
     }
 
     void reset_baselines() noexcept {
@@ -2591,7 +2605,8 @@ struct EtwPidNetMonitor {
 
     void poll(std::unordered_map<uint32_t, uint64_t>& out_pid_bps,
               std::unordered_map<uint32_t, uint64_t>* out_disk_bps,
-              uint64_t max_phys_net_bps) {
+              uint64_t max_phys_net_bps,
+              double min_window_sec = 0.30) {
         if (qpc_freq_ == 0.0) {
             LARGE_INTEGER f{};
             QueryPerformanceFrequency(&f);
@@ -2619,7 +2634,7 @@ struct EtwPidNetMonitor {
                 const double age_sec = (now_qpc > anchors_[idx].qpc)
                                            ? static_cast<double>(now_qpc - anchors_[idx].qpc) / qpc_freq_
                                            : 0.0;
-                if (age_sec >= 0.30) {
+                if (age_sec >= min_window_sec) {
                     ref_idx = idx;
                     break;
                 }
@@ -3264,9 +3279,14 @@ bool start_shared_etw_monitor() noexcept {
     return g_etw_net.ensure_started();
 }
 
+void flush_shared_etw_monitor() noexcept {
+    g_etw_net.flush();
+}
+
 void poll_shared_etw_monitor(std::unordered_map<uint32_t, uint64_t>& out_net_bps,
                              std::unordered_map<uint32_t, uint64_t>& out_disk_bps) {
-    g_etw_net.poll(out_net_bps, &out_disk_bps, 125'000'000'000ULL);
+    // Use a ~1.0s sliding window in the 500ms service loop so rates match Task Manager and never drop to 0 between flushes.
+    g_etw_net.poll(out_net_bps, &out_disk_bps, 125'000'000'000ULL, 0.95);
 }
 
 void stop_shared_etw_monitor() noexcept {

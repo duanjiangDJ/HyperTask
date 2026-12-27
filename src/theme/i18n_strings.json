@@ -2339,6 +2339,24 @@
       "背景監控服務已停止並解除安裝",
       "Background telemetry service stopped and removed",
       "バックグラウンド監視サービスを停止して削除しました"
+    ],
+    [
+      "去设置永久开启",
+      "前往設定永久開啟",
+      "Enable permanently",
+      "設定で常時有効化"
+    ],
+    [
+      "启用静默管理员启动",
+      "啟用靜默系統管理員啟動",
+      "Enable Silent Admin Launch",
+      "サイレント管理者起動を有効化"
+    ],
+    [
+      "开启此项将会执行以下操作：\n\n1. 创建一个按需触发的 Windows 计划任务（HyperTaskAdmin），需要一次管理员权限确认（UAC）。\n2. 该计划任务无常驻后台进程；下次打开 HyperTask 时，会自动以管理员身份启动且不再弹出 UAC 确认框。\n3. 请先将 HyperTask.exe 放在固定目录；后续可随时在本设置页关闭开关并删除该计划任务。\n\n是否继续？",
+      "開啟此項將會執行以下操作：\n\n1. 建立一個按需觸發的 Windows 工作排程（HyperTaskAdmin），需要一次系統管理員權限確認（UAC）。\n2. 該工作排程無常駐背景處理程序；下次開啟 HyperTask 時，會自動以系統管理員身分啟動且不再彈出 UAC 確認視窗。\n3. 請先將 HyperTask.exe 放在固定資料夾；後續可隨時在本設定頁關閉開關並刪除該工作排程。\n\n是否繼續？",
+      "Enabling this option will:\n\n1. Create an on-demand Windows scheduled task (HyperTaskAdmin) using this executable path (requires one UAC confirmation).\n2. It runs no background process. The next time you open HyperTask, it will launch elevated without prompting for UAC.\n3. Keep HyperTask.exe in a permanent folder. Turning this switch off deletes the scheduled task.\n\nContinue?",
+      "このオプションを有効にすると以下を実行します：\n\n1. 現在の実行ファイルでオンデマンドのタスク スケジューラ（HyperTaskAdmin）を作成します（UAC 確認が 1 回必要）。\n2. 常駐プロセスは起動しません。次回 HyperTask を開くと UAC なしで管理者として起動します。\n3. HyperTask.exe は固定フォルダに配置してください。設定オフでタスクを削除できます。\n\n続行しますか？"
     ]
   ],
   "proc_names": [

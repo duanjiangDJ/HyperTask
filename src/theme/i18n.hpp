@@ -492,6 +492,9 @@ enum class S : uint16_t {
     DlgSvcHelperBody,
     ToastSvcHelperOn,
     ToastSvcHelperOff,
+    BtnOpenAdminSettings,
+    DlgSilentAdminTitle,
+    DlgSilentAdminBody,
 
     Count
 };

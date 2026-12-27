@@ -3,9 +3,11 @@
 #include "win_compat.hpp"
 #include "../theme/i18n.hpp"
 
+#include <sddl.h>
 #include <shellapi.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -20,42 +22,26 @@ constexpr wchar_t kPingEventName[] = L"Global\\HyperTaskGuiPing";
 
 SERVICE_STATUS_HANDLE g_svc_status_handle = nullptr;
 HANDLE g_svc_stop_event = nullptr;
+std::atomic<bool> g_client_reset_req{false};
 
-// Builds a minimal Win7-11 compatible SECURITY_ATTRIBUTES granting SYSTEM full access
-// and Authenticated Users only `auth_user_mask` (no extra DLLs, advapi32.dll only!).
-struct ScopedDacl {
+// Win7-11 native SDDL security attributes with Low Mandatory Integrity SACL so non-admin
+// (Medium Integrity) GUIs can always read shared memory and signal the wake event cleanly.
+struct ScopedSddl {
     SECURITY_ATTRIBUTES sa{};
-    SECURITY_DESCRIPTOR sd{};
-    PSID sid_sys = nullptr;
-    PSID sid_auth = nullptr;
-    std::vector<BYTE> acl_buf;
+    PSECURITY_DESCRIPTOR sd = nullptr;
     bool ok = false;
 
-    explicit ScopedDacl(DWORD sys_mask, DWORD auth_user_mask) {
-        SID_IDENTIFIER_AUTHORITY nt_auth = SECURITY_NT_AUTHORITY;
-        if (!AllocateAndInitializeSid(&nt_auth, 1, SECURITY_LOCAL_SYSTEM_RID, 0, 0, 0, 0, 0, 0, 0, &sid_sys)) return;
-        if (!AllocateAndInitializeSid(&nt_auth, 1, SECURITY_AUTHENTICATED_USER_RID, 0, 0, 0, 0, 0, 0, 0, &sid_auth)) return;
-
-        const DWORD acl_sz = sizeof(ACL) +
-                             2u * (sizeof(ACCESS_ALLOWED_ACE) - sizeof(DWORD)) +
-                             GetLengthSid(sid_sys) + GetLengthSid(sid_auth) + 16u;
-        acl_buf.resize(acl_sz);
-        auto* acl = reinterpret_cast<PACL>(acl_buf.data());
-        if (!InitializeAcl(acl, acl_sz, ACL_REVISION)) return;
-        if (!AddAccessAllowedAce(acl, ACL_REVISION, sys_mask, sid_sys)) return;
-        if (!AddAccessAllowedAce(acl, ACL_REVISION, auth_user_mask, sid_auth)) return;
-        if (!InitializeSecurityDescriptor(&sd, SECURITY_DESCRIPTOR_REVISION)) return;
-        if (!SetSecurityDescriptorDacl(&sd, TRUE, acl, FALSE)) return;
-
-        sa.nLength = sizeof(sa);
-        sa.lpSecurityDescriptor = &sd;
-        sa.bInheritHandle = FALSE;
-        ok = true;
+    explicit ScopedSddl(const wchar_t* sddl) {
+        if (ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, SDDL_REVISION_1, &sd, nullptr) && sd) {
+            sa.nLength = sizeof(sa);
+            sa.lpSecurityDescriptor = sd;
+            sa.bInheritHandle = FALSE;
+            ok = true;
+        }
     }
 
-    ~ScopedDacl() {
-        if (sid_sys) FreeSid(sid_sys);
-        if (sid_auth) FreeSid(sid_auth);
+    ~ScopedSddl() {
+        if (sd) LocalFree(sd);
     }
 };
 
@@ -85,8 +71,10 @@ void WINAPI svc_main(DWORD, LPWSTR*) {
     report_svc_state(SERVICE_START_PENDING, NO_ERROR, 3000);
 
     g_svc_stop_event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-    ScopedDacl shm_dacl(FILE_MAP_ALL_ACCESS, FILE_MAP_READ);
-    ScopedDacl evt_dacl(EVENT_ALL_ACCESS, EVENT_MODIFY_STATE | SYNCHRONIZE);
+    // SY: full access; AU: read-only on SHM, SYNCHRONIZE|EVENT_MODIFY_STATE (0x00100002) on wake event;
+    // Low Mandatory Integrity (LW) allows Medium-Integrity non-admin GUIs to signal the wake event cleanly.
+    ScopedSddl shm_dacl(L"D:(A;;GA;;;SY)(A;;GR;;;AU)S:(ML;;NW;;;LW)");
+    ScopedSddl evt_dacl(L"D:(A;;GA;;;SY)(A;;0x00100002;;;AU)S:(ML;;NW;;;LW)");
     if (!g_svc_stop_event || !shm_dacl.ok || !evt_dacl.ok) {
         if (g_svc_stop_event) { CloseHandle(g_svc_stop_event); g_svc_stop_event = nullptr; }
         report_svc_state(SERVICE_STOPPED, GetLastError());
@@ -166,8 +154,11 @@ void WINAPI svc_main(DWORD, LPWSTR*) {
         }
 
         last_poll_ms = now_ms;
+        // Flush kernel ETW buffers immediately so light traffic never drops to 0 between 1s FlushTimer ticks!
+        flush_shared_etw_monitor();
+        if (WaitForSingleObject(g_svc_stop_event, 15) == WAIT_OBJECT_0) break;
         poll_shared_etw_monitor(net_map, disk_map);
-        write_telemetry_shm_block(*blk, net_map, disk_map, now_ms);
+        write_telemetry_shm_block(*blk, net_map, disk_map, GetTickCount64());
     }
 
     if (etw_running) {
@@ -269,12 +260,23 @@ int run_telemetry_service_main() {
     return StartServiceCtrlDispatcherW(tbl) ? 0 : 1;
 }
 
+void reset_telemetry_service_client() noexcept {
+    g_client_reset_req.store(true, std::memory_order_release);
+}
+
 bool poll_telemetry_service_client(std::unordered_map<uint32_t, uint64_t>& out_net_bps,
                                    std::unordered_map<uint32_t, uint64_t>& out_disk_bps) {
     static HANDLE s_map = nullptr;
     static const TelemetryShmBlock* s_view = nullptr;
     static HANDLE s_ping = nullptr;
     static uint64_t s_last_probe_ms = 0;
+
+    if (g_client_reset_req.exchange(false, std::memory_order_acq_rel)) {
+        if (s_view) { UnmapViewOfFile(s_view); s_view = nullptr; }
+        if (s_map) { CloseHandle(s_map); s_map = nullptr; }
+        if (s_ping) { CloseHandle(s_ping); s_ping = nullptr; }
+        s_last_probe_ms = 0;
+    }
 
     const uint64_t now_ms = GetTickCount64();
     if (!s_view || !s_ping) {
