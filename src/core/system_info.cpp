@@ -3408,8 +3408,10 @@ void update_hardware_dynamic(HardwareSpecs& specs, const SystemSnapshot& snap,
             specs.disk_pid_bps.clear();
             specs.pid_net_etw_active = false;
             specs.pid_disk_etw_active = false;
+            // Without Admin/ETW, per-process network is always incomplete (new TCP sockets & all UDP/QUIC
+            // cannot be measured even if a few existing sockets already have EStats enabled by another tool).
             static const bool s_elev = is_current_process_elevated();
-            specs.pid_net_requires_admin = (!s_elev && !g_tcp_net.any_readable());
+            specs.pid_net_requires_admin = !s_elev;
         }
     }
 

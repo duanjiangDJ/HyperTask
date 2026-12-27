@@ -369,6 +369,7 @@ private:
     bool is_admin_ = false;
     bool taskmgr_replaced_ = false;
     bool silent_admin_enabled_ = false;
+    bool net_admin_banner_dismissed_ = false;
     bool icon_probe_timer_running_ = false;
     NavPage page_ = NavPage::Processes;
     NavPage default_start_page_ = NavPage::Processes;

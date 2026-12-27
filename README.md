@@ -45,7 +45,7 @@ Download the executable for your architecture from the [Releases](https://github
 
 ## Notes on Administrator privileges
 
-HyperTask works as a regular user, though Windows requires Administrator privileges to read per-process network throughput (TCP and UDP/QUIC) and physical disk I/O. When running without elevation, the Processes tab shows each process's active TCP connection count instead and provides a prompt to restart as Administrator.
+HyperTask works as a regular user, though Windows requires Administrator privileges for complete per-process network throughput (TCP and UDP/QUIC) and physical disk I/O. Without elevation, HyperTask reads whatever TCP statistics Windows already exposes, shows active TCP connection counts for other processes, and displays a dismissible prompt to restart as Administrator.
 
 If you want HyperTask to open elevated automatically without a UAC prompt each time, enable **Silent Admin launch** under Settings > Administrator privileges. It creates an on-demand Windows scheduled task (`HyperTaskAdmin`) that only runs when you launch HyperTask.
 

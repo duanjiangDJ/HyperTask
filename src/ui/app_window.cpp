@@ -101,6 +101,7 @@ enum HitKind : int {
     HitCheckUpdateNow = 60,
     HitApplyUpdateNow = 61,
     HitToggleSilentAdmin = 62,
+    HitDismissNetBanner = 63,
 };
 
 enum ContextMenuId : UINT {
@@ -3020,6 +3021,11 @@ void AppWindow::on_left_down(float x, float y, bool double_click) {
                 return;
             }
 
+            case HitDismissNetBanner:
+                net_admin_banner_dismissed_ = true;
+                InvalidateRect(hwnd_, nullptr, FALSE);
+                return;
+
             case HitToggleExpandGroups:
                 set_expand_groups_default(!expand_groups_by_default_);
                 return;
@@ -4173,18 +4179,29 @@ void AppWindow::draw_processes_page(const theme::SemanticTheme& t, RectF area) {
 
     y += 36.0f;
 
-    // Honest non-admin banner when kernel per-process network telemetry is blocked by Windows privilege boundaries
-    if (hw_specs_.pid_net_requires_admin && proc_col_vis_[5]) {
+    // Dismissible non-admin banner when kernel ETW per-process network/disk telemetry is unavailable
+    if (hw_specs_.pid_net_requires_admin && proc_col_vis_[5] && !net_admin_banner_dismissed_) {
         const RectF br = make_rect(area.left, y, area.right, y + 26.0f);
-        const bool bhov = point_in_rect(hover_x_, hover_y_, br);
+        const RectF x_r = make_rect(br.right - 26.0f, br.top + 2.0f, br.right - 2.0f, br.bottom - 2.0f);
+        const bool x_hov = point_in_rect(hover_x_, hover_y_, x_r);
+        const bool bhov = !x_hov && point_in_rect(hover_x_, hover_y_, br);
         const theme::Color bbg = theme::blend_over(theme::with_alpha(t.accent, bhov ? 0.16f : 0.10f), t.surface_card);
         const theme::Color bbd = theme::blend_over(theme::with_alpha(t.accent, bhov ? 0.65f : 0.35f), t.border_subtle);
         renderer_.fill_rounded_rect(br, 6.0f, bbg);
         renderer_.stroke_rounded_rect(br, 6.0f, bbd, 1.0f);
         renderer_.draw_icon(theme::lucide::IconId::Shield, make_rect(br.left + 8.0f, br.top + 6.0f, br.left + 22.0f, br.top + 20.0f), t.accent, 1.6f);
-        renderer_.draw_text(L(i18n::S::NetAdminBanner), make_rect(br.left + 28.0f, br.top, br.right - 10.0f, br.bottom),
+        renderer_.draw_text(L(i18n::S::NetAdminBanner), make_rect(br.left + 28.0f, br.top, x_r.left - 6.0f, br.bottom),
                             t.text_primary, FontStyle::SmallBold);
-        add_hit(br, HitRelaunchAdmin);
+        add_hit(make_rect(br.left, br.top, x_r.left, br.bottom), HitRelaunchAdmin);
+        if (x_hov) {
+            renderer_.fill_rounded_rect(x_r, 4.0f, theme::blend_over(t.surface_hover, bbg));
+        }
+        const float cx = (x_r.left + x_r.right) * 0.5f;
+        const float cy = (x_r.top + x_r.bottom) * 0.5f;
+        const theme::Color xc = x_hov ? t.text_primary : t.text_muted;
+        renderer_.draw_line(cx - 3.5f, cy - 3.5f, cx + 3.5f, cy + 3.5f, xc, 1.25f);
+        renderer_.draw_line(cx + 3.5f, cy - 3.5f, cx - 3.5f, cy + 3.5f, xc, 1.25f);
+        add_hit(x_r, HitDismissNetBanner);
         y += 32.0f;
     }
 
