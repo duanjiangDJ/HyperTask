@@ -6,29 +6,43 @@ All notable changes to **HyperTask** are documented in this file.
 
 [中文](#cn-v1.6.0) | [English](#en-v1.6.0)
 
-<h3 id="cn-v1.6.0">逐进程网速与监控权限</h3>
+<h3 id="cn-v1.6.0">新增功能</h3>
 
-- 修复下载时总网速有读数、各进程却一直显示 `0 Mbps` 的问题（[#1](https://github.com/duanjiangDJ/HyperTask/issues/1)）。当权限不足以读取速率时，网络列会显示活跃 TCP 连接数，或在有网络流量时用横线表示暂无数据。
-- 在 **设置 → 管理员权限** 中选择 **以管理员身份重启**，或启用 **后台监控服务**，即可查看各进程的 TCP 和 UDP 网速，包括浏览器的 HTTP/3 下载流量。后台监控服务也支持逐进程磁盘读写统计。
-- 在 **启动与监控方式** 中可选择普通启动、后台监控服务或始终以管理员身份启动。设置页会在后台服务已提供数据时提示无需重启。
+- 新增实时内核 ETW 逐进程网络与物理磁盘监控，在管理员模式或开启后台监控服务后，可统计各进程的 TCP / UDP（含浏览器 HTTP/3 QUIC）网速以及物理磁盘读写速率。
+- “设置 → 管理员权限”新增“启动与监控方式”选项，可在“普通启动”、“后台监控服务”和“始终以管理员身份启动”之间切换，也支持仅本次“以管理员身份重启”。
+- 标题栏右上角新增始终置顶图钉按钮，一键切换窗口置顶状态。
+- 新增后台静默自动更新，启动时自动检查新版本并在后台下载，校验 SHA-256 通过后于下次启动应用更新。
 
-### 其他更新
+### 体验优化
 
-- 点击标题栏的图钉即可让窗口保持置顶。
-- 支持在后台检查并下载更新。HyperTask 会校验下载文件的 SHA-256，并在下次启动时应用更新。
-- 调整 GPU 和 NPU 使用率的采集方式，修复部分显卡的显存读数问题。
+- 非管理员状态下，进程页顶部新增权限引导提示并支持高亮跳转至设置项；未获取到速率时，网络列对存在活跃 TCP 连接的进程显示连接数，有系统流量时其余行显示 `—`，不再误导显示为 `0 Mbps`。
+- 将 GPU 与 NPU 监控切换为原生 D3DKMT 接口，进一步降低运行时 CPU 与内存开销，并保持 x64 单文件体积在 `550 KB` 以内。
+- 后台监控服务已正常提供数据时，设置页会明确提示无需以管理员身份重启。
 
-<h3 id="en-v1.6.0">Per-process network speeds and monitoring permissions</h3>
+### 问题修复
 
-- Fixed an issue where total network activity was visible during downloads but every process showed `0 Mbps` ([#1](https://github.com/duanjiangDJ/HyperTask/issues/1)). When permissions limit access to speed data, the Network column shows the active TCP connection count or a dash during network activity.
-- In **Settings → Administrator privileges**, select **Restart as administrator** or enable the **Background monitoring service** to see TCP and UDP traffic by process, including HTTP/3 browser downloads. The service also reports disk reads and writes by process.
-- Choose **Standard startup**, **Background monitoring service**, or **Always run as administrator** under **Startup and monitoring**. Settings now tells you when the service provides data without a restart.
+- 修复下载时总网速正常、各进程网络列却始终显示 `0 Mbps` 的问题（[#1](https://github.com/duanjiangDJ/HyperTask/issues/1)）。
+- 修复部分显卡的显存读数偏差问题。
+- 修复进程树终止、效率模式并发读写、DPI 字体句柄释放及“用户”页网络/GPU 轮询等边缘问题。
 
-### Other changes
+<h3 id="en-v1.6.0">New Features</h3>
 
-- Use the pin in the title bar to keep HyperTask on top.
-- HyperTask can check for updates and download them in the background. It verifies the SHA-256 checksum and applies the update on the next launch.
-- Changed how HyperTask measures GPU and NPU usage and corrected video memory readings on some GPUs.
+- Added real-time kernel ETW per-process network and physical disk monitoring, reporting TCP and UDP (including HTTP/3 QUIC) speeds and physical disk I/O per process when running elevated or with the background monitoring service enabled.
+- Added Startup and monitoring modes under Settings → Administrator privileges, letting you switch between Standard startup, Background monitoring service, and Always run as administrator, alongside a one-time Restart as administrator option.
+- Added an always-on-top pin button in the title bar.
+- Added silent background auto-updates that check for new releases on launch, download in the background, verify the SHA-256 checksum, and apply on the next launch.
+
+### Improvements
+
+- Added a dismissible elevation guide banner on the Processes tab when running without admin privileges that jumps to and highlights the permission setting; when per-process rates are unavailable, the Network column shows active TCP connection counts or `—` during network activity instead of `0 Mbps`.
+- Switched GPU and NPU monitoring to native D3DKMT queries to lower runtime CPU and memory overhead while keeping the standalone x64 binary under `550 KB`.
+- Updated Settings to indicate clearly when the background monitoring service is already supplying data without needing an elevated restart.
+
+### Bug Fixes
+
+- Fixed an issue where total network speed was shown during downloads while every process stayed at `0 Mbps` ([#1](https://github.com/duanjiangDJ/HyperTask/issues/1)).
+- Fixed video memory readings on some GPUs.
+- Fixed edge cases in process-tree termination, Efficiency Mode concurrency, DPI font handle cleanup, and network/GPU polling on the Users tab.
 
 ## [1.5.1] - 2026-12-26
 
