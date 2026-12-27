@@ -211,6 +211,27 @@ int compare_semver(const char* a, const char* b) noexcept {
     return 0;
 }
 
+namespace {
+bool match_release_asset_name(std::string_view candidate, const char* asset_filename) noexcept {
+    if (candidate.empty() || !asset_filename || !*asset_filename) return false;
+    const std::string_view target(asset_filename);
+    if (candidate.size() == target.size() && _strnicmp(candidate.data(), target.data(), target.size()) == 0) {
+        return true;
+    }
+    // Also match CI versioned assets: "HyperTask-win-x64.exe" matches "HyperTask-v1.6.0-win-x64.exe"
+    constexpr std::string_view kPrefix = "HyperTask-";
+    if (target.size() > kPrefix.size() && _strnicmp(target.data(), kPrefix.data(), kPrefix.size()) == 0) {
+        const std::string_view arch_suffix = target.substr(kPrefix.size() - 1); // "-win-x64.exe"
+        if (candidate.size() > kPrefix.size() + arch_suffix.size() &&
+            _strnicmp(candidate.data(), kPrefix.data(), kPrefix.size()) == 0 &&
+            _strnicmp(candidate.data() + candidate.size() - arch_suffix.size(), arch_suffix.data(), arch_suffix.size()) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+} // namespace
+
 bool parse_github_release_json(const std::string& json,
                                const char* asset_filename,
                                std::string& out_version,
@@ -248,7 +269,6 @@ bool parse_github_release_json(const std::string& json,
     if (tag[0] == 'v' || tag[0] == 'V') tag.erase(0, 1);
     out_version = tag;
 
-    const std::string want_exe_suffix = std::string("/") + asset_filename;
     const std::string want_sums_suffix = "/SHA256SUMS.txt";
 
     size_t scan = 0;
@@ -258,8 +278,9 @@ bool parse_github_release_json(const std::string& json,
         if (url.empty() || nxt <= scan) break;
         scan = nxt;
         if (url.rfind("https://", 0) != 0) continue;
-        if (out_exe_url.empty() && url.size() >= want_exe_suffix.size() &&
-            url.compare(url.size() - want_exe_suffix.size(), want_exe_suffix.size(), want_exe_suffix) == 0) {
+        const size_t slash = url.rfind('/');
+        const std::string_view base = (slash != std::string::npos) ? std::string_view(url).substr(slash + 1) : std::string_view(url);
+        if (out_exe_url.empty() && match_release_asset_name(base, asset_filename)) {
             out_exe_url = std::move(url);
         } else if (out_sums_url.empty() && url.size() >= want_sums_suffix.size() &&
                    url.compare(url.size() - want_sums_suffix.size(), want_sums_suffix.size(), want_sums_suffix) == 0) {
@@ -275,7 +296,6 @@ bool parse_sha256sums_line(const std::string& sums_txt,
                            std::string& out_hex64) {
     out_hex64.clear();
     if (sums_txt.empty() || !asset_filename || !*asset_filename) return false;
-    const std::string target(asset_filename);
 
     size_t start = 0;
     while (start < sums_txt.size()) {
@@ -297,8 +317,8 @@ bool parse_sha256sums_line(const std::string& sums_txt,
         if (!valid_hex) continue;
         size_t p = 64;
         while (p < line.size() && (line[p] == ' ' || line[p] == '\t' || line[p] == '*')) ++p;
-        const std::string fname = line.substr(p);
-        if (_stricmp(fname.c_str(), target.c_str()) == 0) {
+        const std::string_view fname = std::string_view(line).substr(p);
+        if (match_release_asset_name(fname, asset_filename)) {
             out_hex64 = line.substr(0, 64);
             for (char& c : out_hex64) if (c >= 'A' && c <= 'F') c = static_cast<char>(c | 0x20);
             return true;
@@ -349,7 +369,13 @@ bool compute_sha256_file(const std::wstring& path, std::string& out_hex64) {
             std::vector<BYTE> buf(65536);
             DWORD rd = 0;
             bool read_ok = true;
-            while (ReadFile(fh, buf.data(), static_cast<DWORD>(buf.size()), &rd, nullptr) && rd > 0) {
+            for (;;) {
+                const BOOL rf = ReadFile(fh, buf.data(), static_cast<DWORD>(buf.size()), &rd, nullptr);
+                if (!rf) {
+                    read_ok = false;
+                    break;
+                }
+                if (rd == 0) break; // clean EOF
                 if (!CryptHashData(hash, buf.data(), rd, 0)) {
                     read_ok = false;
                     break;

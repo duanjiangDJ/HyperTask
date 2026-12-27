@@ -20,20 +20,20 @@ powershell -ExecutionPolicy Bypass -File build.ps1 -Release -Tests -Arch $Arch -
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 $exePath = Resolve-Path $OutExe
-$sizeKb = [math]::Round((Get-Item $exePath).Length / 1KB, 1)
+$sizeBytes = (Get-Item $exePath).Length
+$sizeKb = [math]::Round($sizeBytes / 1KB, 1)
 
-# Strict zero-external-DLL & Win7 SP1+ static import gate
+if ($Arch -eq "x64" -and $sizeBytes -gt (550 * 1024)) {
+    throw "x64 binary size budget exceeded: $sizeKb KB ($sizeBytes B) > 550.0 KB"
+}
+
+# Strict exact 8-DLL static import allowlist & Win7 SP1+ gate
 $dllLines = @(& objdump -p $exePath | Select-String "DLL Name:")
-$importsText = $dllLines -join "`n"
-$forbidden = @(
-    "libwinpthread", "libstdc++", "libgcc", "ucrtbase", "api-ms-win-crt",
-    "d2d1", "dwrite", "dxgi", "gdiplus", "shell32", "pdh", "version",
-    "wtsapi32", "powrprof"
-)
-foreach ($dll in $forbidden) {
-    if ($importsText -match [regex]::Escape($dll)) {
-        throw "Forbidden static DLL import detected: $dll"
-    }
+$actualDlls = @($dllLines | ForEach-Object { ($_.Line -replace '.*DLL Name:\s*', '').Trim().ToLowerInvariant() } | Sort-Object -Unique)
+$expectedDlls = @("advapi32.dll", "dwmapi.dll", "gdi32.dll", "iphlpapi.dll", "kernel32.dll", "msimg32.dll", "msvcrt.dll", "user32.dll")
+$diff = Compare-Object -ReferenceObject $expectedDlls -DifferenceObject $actualDlls
+if ($diff) {
+    throw "Static DLL import set drifted from exact 8-DLL allowlist! Actual: $($actualDlls -join ', ')"
 }
 $win8PlusOnly = @(& objdump -p $exePath | Select-String "SetProcessInformation|SetProcessDpiAwarenessContext|GetDpiForWindow|GetDpiForSystem|GetSystemMetricsForDpi")
 if ($win8PlusOnly.Count -gt 0) {

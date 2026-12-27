@@ -34,12 +34,27 @@ std::wstring resolve_system_fallback_exe_w(const char* image_name);
 std::wstring extract_exe_path_w(const std::string& raw_cmd_or_path);
 
 // Windows Task Manager IFEO replacement, silent on-demand Admin task, & UAC elevation helpers
+enum class AccountElevationKind : uint8_t {
+    StandardUser = 0,    // Non-admin standard account (cannot use own-SID InteractiveToken Silent Admin)
+    SplitTokenAdmin = 1, // Administrators member running filtered UAC token (supports Silent Admin)
+    ElevatedAdmin = 2,   // Already running with full elevated token
+};
+
+enum class TaskQueryState : uint8_t {
+    Missing = 0,
+    Ready = 1,
+    Disabled = 2,
+    Unknown = 3,
+};
+
 bool is_current_process_elevated() noexcept;
+AccountElevationKind query_account_elevation_kind() noexcept;
 bool is_taskmgr_replaced() noexcept;
 ProcessActionResult set_taskmgr_replaced_direct(bool enable);
 ProcessActionResult set_taskmgr_replaced(bool enable, HWND owner);
+TaskQueryState query_silent_admin_task_state() noexcept;
 bool is_silent_admin_task_enabled() noexcept;
-ProcessActionResult set_silent_admin_task_direct(bool enable);
+ProcessActionResult set_silent_admin_task_direct(bool enable, const wchar_t* target_exe = nullptr);
 bool try_launch_via_silent_admin_task() noexcept;
 ProcessActionResult relaunch_self_as_admin(HWND owner, const wchar_t* extra_args = nullptr);
 

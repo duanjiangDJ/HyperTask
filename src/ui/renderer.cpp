@@ -187,6 +187,10 @@ int Renderer::px(float dip) const noexcept {
 }
 
 void Renderer::destroy_fonts() {
+    // Deselect any custom HFONT from mem_dc_ first so GDI DeleteObject never silently fails/leaks on DPI change!
+    if (mem_dc_) {
+        SelectObject(mem_dc_, GetStockObject(DEFAULT_GUI_FONT));
+    }
     for (auto& f : fonts_) {
         if (f) {
             DeleteObject(f);
@@ -1439,6 +1443,31 @@ void Renderer::draw_icon(theme::lucide::IconId icon, RectF rect, theme::Color co
     const uint32_t b = color.b8();
     const uint32_t ca = color.a8();
 
+    static const std::vector<uint8_t>& rle_pool = []() -> const std::vector<uint8_t>& {
+        static std::vector<uint8_t> out(theme::lucide::kIconMaskRleSize, 0);
+        size_t out_pos = 0, in_pos = 0;
+        while (out_pos < theme::lucide::kIconMaskRleSize && in_pos < theme::lucide::kIconMaskLzssSize) {
+            const uint8_t flags = theme::lucide::kIconMaskLzss[in_pos++];
+            for (int bit = 0; bit < 8 && out_pos < theme::lucide::kIconMaskRleSize && in_pos < theme::lucide::kIconMaskLzssSize; ++bit) {
+                if (((flags >> bit) & 1u) == 0u) {
+                    out[out_pos++] = theme::lucide::kIconMaskLzss[in_pos++];
+                } else {
+                    if (in_pos + 1 >= theme::lucide::kIconMaskLzssSize) break;
+                    const uint8_t lo = theme::lucide::kIconMaskLzss[in_pos++];
+                    const uint8_t hi = theme::lucide::kIconMaskLzss[in_pos++];
+                    const size_t dist = (static_cast<size_t>(lo) | (static_cast<size_t>(hi & 0xF0u) << 4)) + 1u;
+                    const size_t len = static_cast<size_t>(hi & 0x0Fu) + 3u;
+                    if (dist == 0 || dist > out_pos) break;
+                    for (size_t k = 0; k < len && out_pos < theme::lucide::kIconMaskRleSize; ++k) {
+                        out[out_pos] = out[out_pos - dist];
+                        ++out_pos;
+                    }
+                }
+            }
+        }
+        return out;
+    }();
+
     constexpr int kSz = theme::lucide::kIconMaskSize;
     constexpr int kTotal = kSz * kSz;
     const uint32_t begin_off = theme::lucide::kIconMaskOffsets[idx];
@@ -1446,9 +1475,9 @@ void Renderer::draw_icon(theme::lucide::IconId icon, RectF rect, theme::Color co
     uint32_t pos = begin_off;
     int i = 0;
     while (i < kTotal && pos < end_off) {
-        const uint8_t v = theme::lucide::kIconMaskRle[pos++];
+        const uint8_t v = rle_pool[pos++];
         if (v == 0) {
-            const uint8_t run = (pos < end_off) ? theme::lucide::kIconMaskRle[pos++] : 0;
+            const uint8_t run = (pos < end_off) ? rle_pool[pos++] : 0;
             const int stop = std::min(kTotal, i + static_cast<int>(run));
             while (i < stop) icon_pixels_[i++] = 0;
         } else {

@@ -22,6 +22,29 @@ inline void enable_per_monitor_dpi_v2() noexcept {
     SetProcessDPIAware();
 }
 
+[[nodiscard]] constexpr bool is_win8_or_later_version(DWORD major, DWORD minor) noexcept {
+    return major > 6 || (major == 6 && minor >= 2);
+}
+
+// True un-shimmed Windows version check via ntdll!RtlGetVersion (Win7 SP1 = 6.1, Win8 = 6.2, Win10/11 = 10.0)
+[[nodiscard]] inline bool is_win8_or_later() noexcept {
+    static const bool res = []() noexcept {
+        using FnRtlGetVersion = LONG(WINAPI*)(OSVERSIONINFOW*);
+        if (HMODULE nt = GetModuleHandleW(L"ntdll.dll")) {
+            auto fn = reinterpret_cast<FnRtlGetVersion>(reinterpret_cast<void*>(GetProcAddress(nt, "RtlGetVersion")));
+            if (fn) {
+                OSVERSIONINFOW vi{};
+                vi.dwOSVersionInfoSize = sizeof(vi);
+                if (fn(&vi) == 0) {
+                    return is_win8_or_later_version(vi.dwMajorVersion, vi.dwMinorVersion);
+                }
+            }
+        }
+        return false; // conservative fallback if version query fails
+    }();
+    return res;
+}
+
 [[nodiscard]] inline UINT get_dpi_for_system() noexcept {
     using FnGetSysDpi = UINT(WINAPI*)();
     static FnGetSysDpi fn = nullptr;

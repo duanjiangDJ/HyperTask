@@ -2311,10 +2311,10 @@
       "バックグラウンド監視サービスを有効化"
     ],
     [
-      "开启此项将会执行以下操作：\n\n1. 以当前程序路径安装并启动一个本机 Windows 服务（HyperTaskTelemetry），需要一次管理员权限确认（UAC）。\n2. 该服务仅采集每个进程的网络流量（TCP/UDP）和物理磁盘读写速率，并通过本机只读共享内存提供给普通权限的 HyperTask 界面，绝不联网。\n3. 关闭 HyperTask 窗口后，服务会自动停止采样并进入休眠（0% CPU）。\n4. 请先将 HyperTask.exe 放在固定目录；后续可随时在本设置页关闭开关，服务会被立即停止并完整卸载。\n\n是否继续安装并启动？",
-      "開啟此項將會執行以下操作：\n\n1. 以目前程式路徑安裝並啟動一個本機 Windows 服務（HyperTaskTelemetry），需要一次系統管理員權限確認（UAC）。\n2. 該服務僅擷取每個處理程序的網路流量（TCP/UDP）與實體磁碟讀寫速率，並透過本機唯讀共享記憶體提供給普通權限的 HyperTask 介面，絕不連網。\n3. 關閉 HyperTask 視窗後，服務會自動停止取樣並進入休眠（0% CPU）。\n4. 請先將 HyperTask.exe 放在固定資料夾；後續可隨時在本設定頁關閉開關，服務會被立即停止並完整移除。\n\n是否繼續安裝並啟動？",
-      "Enabling this option will:\n\n1. Install and start a local Windows service (HyperTaskTelemetry) using this executable path (requires one UAC confirmation).\n2. Collect only per-process network (TCP/UDP) and physical disk rates via kernel ETW, sharing them locally over read-only shared memory with the non-admin UI. It makes no network connections.\n3. Automatically stop ETW and sleep at 0% CPU whenever HyperTask is closed.\n4. Keep HyperTask.exe in a permanent folder. Turning this switch off stops and completely removes the service.\n\nContinue?",
-      "このオプションを有効にすると以下を実行します：\n\n1. 現在の実行ファイルでローカル Windows サービス（HyperTaskTelemetry）を登録・開始します（UAC 確認が 1 回必要）。\n2. プロセス別のネットワーク（TCP/UDP）と物理ディスク速度のみを収集し、読み取り専用の共有メモリ経由で一般権限の UI に渡します（外部通信なし）。\n3. HyperTask を閉じると自動的に監視を停止し、CPU 0% で待機します。\n4. HyperTask.exe は固定フォルダに配置してください。設定オフで即座に停止・削除されます。\n\n続行しますか？"
+      "开启此项将会执行以下操作：\n\n1. 若当前程序不在受保护目录，会先复制一份到 %ProgramFiles%\\HyperTask\\HyperTask.exe，再安装并启动本机 Windows 服务（HyperTaskTelemetry），需要一次 UAC 确认。\n2. 若已开启「静默管理员启动」，将会自动停用并删除旧计划任务。\n3. 该服务仅采集本机逐进程网络（TCP/UDP）和物理磁盘速率，并通过只读共享内存提供给普通权限界面，绝不联网；关闭窗口数秒后自动停止采集进入休眠。\n4. 随时可在本页选择「关闭」停止并完整卸载服务。\n\n是否继续安装并启动？",
+      "開啟此項將會執行以下操作：\n\n1. 若目前程式不在受保護目錄，會先複製一份到 %ProgramFiles%\\HyperTask\\HyperTask.exe，再安裝並啟動本機 Windows 服務（HyperTaskTelemetry），需要一次 UAC 確認。\n2. 若已開啟「靜默系統管理員啟動」，將會自動停用並刪除舊工作排程。\n3. 該服務僅擷取本機逐處理程序網路（TCP/UDP）與實體磁碟速率，透過唯讀共享記憶體提供給普通權限介面，絕不連網；關閉視窗數秒後自動停止擷取進入休眠。\n4. 隨時可在本頁選擇「關閉」停止並完整移除服務。\n\n是否繼續安裝並啟動？",
+      "Enabling this option will:\n\n1. Copy HyperTask to a protected folder (%ProgramFiles%\\HyperTask\\HyperTask.exe) if needed, then install and start the local service HyperTaskTelemetry (one UAC prompt).\n2. Automatically remove Silent Admin Launch if it is currently enabled.\n3. Collect only per-process network (TCP/UDP) and physical disk rates over read-only shared memory (no internet access), and stop ETW to sleep a few seconds after closing HyperTask.\n4. Select Off here at any time to stop and remove the service.\n\nContinue?",
+      "このオプションを有効にすると以下を実行します：\n\n1. 必要に応じて保護フォルダ（%ProgramFiles%\\HyperTask\\HyperTask.exe）へコピーし、ローカルサービス HyperTaskTelemetry を登録・開始します（UAC 1回）。\n2. サイレント管理者起動が有効な場合は自動で解除されます。\n3. ローカルのプロセス別ネットワーク（TCP/UDP）・物理ディスク速度のみを読み取り専用共有メモリへ渡し（外部通信なし）、終了数秒後に ETW を停止して待機します。\n4. いつでも「オフ」で停止・削除できます。\n\n続行しますか？"
     ],
     [
       "后台监控服务已安装并启动",
@@ -2341,10 +2341,10 @@
       "サイレント管理者起動を有効化"
     ],
     [
-      "开启此项将会执行以下操作：\n\n1. 创建一个按需触发的 Windows 计划任务（HyperTaskAdmin），需要一次管理员权限确认（UAC）。\n2. 该计划任务无常驻后台进程；下次打开 HyperTask 时，会自动以管理员身份启动且不再弹出 UAC 确认框。\n3. 请先将 HyperTask.exe 放在固定目录；后续可随时在本设置页关闭开关并删除该计划任务。\n\n是否继续？",
-      "開啟此項將會執行以下操作：\n\n1. 建立一個按需觸發的 Windows 工作排程（HyperTaskAdmin），需要一次系統管理員權限確認（UAC）。\n2. 該工作排程無常駐背景處理程序；下次開啟 HyperTask 時，會自動以系統管理員身分啟動且不再彈出 UAC 確認視窗。\n3. 請先將 HyperTask.exe 放在固定資料夾；後續可隨時在本設定頁關閉開關並刪除該工作排程。\n\n是否繼續？",
-      "Enabling this option will:\n\n1. Create an on-demand Windows scheduled task (HyperTaskAdmin) using this executable path (requires one UAC confirmation).\n2. It runs no background process. The next time you open HyperTask, it will launch elevated without prompting for UAC.\n3. Keep HyperTask.exe in a permanent folder. Turning this switch off deletes the scheduled task.\n\nContinue?",
-      "このオプションを有効にすると以下を実行します：\n\n1. 現在の実行ファイルでオンデマンドのタスク スケジューラ（HyperTaskAdmin）を作成します（UAC 確認が 1 回必要）。\n2. 常駐プロセスは起動しません。次回 HyperTask を開くと UAC なしで管理者として起動します。\n3. HyperTask.exe は固定フォルダに配置してください。設定オフでタスクを削除できます。\n\n続行しますか？"
+      "开启此项将会执行以下操作：\n\n1. 若当前程序不在受保护目录，会先复制一份到 %ProgramFiles%\\HyperTask\\HyperTask.exe，再创建按需计划任务 HyperTaskAdmin（需要一次 UAC 确认）。\n2. 若已开启「后台监控服务」，将会自动停止并卸载该服务。\n3. 无常驻后台进程；下次打开 HyperTask 时会自动以管理员身份启动且不再弹出 UAC。\n4. 随时可在本页选择「关闭」删除该计划任务。\n\n是否继续？",
+      "開啟此項將會執行以下操作：\n\n1. 若目前程式不在受保護目錄，會先複製一份到 %ProgramFiles%\\HyperTask\\HyperTask.exe，再建立按需工作排程 HyperTaskAdmin（需要一次 UAC 確認）。\n2. 若已開啟「背景監控服務」，將會自動停止並移除該服務。\n3. 無常駐背景處理程序；下次開啟 HyperTask 時會自動以系統管理員身分啟動且不再彈出 UAC。\n4. 隨時可在本頁選擇「關閉」刪除該工作排程。\n\n是否繼續？",
+      "Enabling this option will:\n\n1. Copy HyperTask to a protected folder (%ProgramFiles%\\HyperTask\\HyperTask.exe) if needed, then create the on-demand scheduled task HyperTaskAdmin (one UAC prompt).\n2. Automatically stop and remove the Background Telemetry Service if enabled.\n3. Runs no background process; future launches open elevated without UAC prompts.\n4. Select Off here at any time to delete the scheduled task.\n\nContinue?",
+      "このオプションを有効にすると以下を実行します：\n\n1. 必要に応じて保護フォルダ（%ProgramFiles%\\HyperTask\\HyperTask.exe）へコピーし、オンデマンドタスク HyperTaskAdmin を作成します（UAC 1回）。\n2. バックグラウンド監視サービスが有効な場合は自動で停止・削除されます。\n3. 常駐プロセスは起動せず、次回から UAC なしで管理者起動します。\n4. いつでも「オフ」でタスクを削除できます。\n\n続行しますか？"
     ],
     [
       "后台服务采集中",
@@ -2399,6 +2399,48 @@
       "已關閉長期提權方案",
       "Permanent elevation mode disabled",
       "恒久的な権限設定をオフにしました"
+    ],
+    [
+      "配置永久管理员权限方案失败",
+      "設定永久系統管理員權限方案失敗",
+      "Failed to update permanent Administrator mode",
+      "恒久的な管理者権限設定の変更に失敗しました"
+    ],
+    [
+      "后台监控服务需要 Windows 8 及以上系统",
+      "背景監控服務需要 Windows 8 以上系統",
+      "Background telemetry service requires Windows 8 or later",
+      "バックグラウンド監視サービスには Windows 8 以降が必要です"
+    ],
+    [
+      "服务已安装（已停止）",
+      "服務已安裝（已停止）",
+      "Service stopped",
+      "サービス停止中"
+    ],
+    [
+      "服务采集异常",
+      "服務擷取異常",
+      "Service ETW error",
+      "監視エラー"
+    ],
+    [
+      "权限不足时在进程页显示引导提示",
+      "權限不足時在處理程序頁顯示引導提示",
+      "Show elevation guide on Processes tab",
+      "権限不足時にプロセス画面で案内を表示"
+    ],
+    [
+      "在普通权限且未开启后台服务时提示前往本页配置，关闭后可随时在此恢复。",
+      "在普通權限且未開啟背景服務時提示前往本頁設定，關閉後可隨時在此恢復。",
+      "Remind to configure elevation when running without admin or service; toggle here to restore.",
+      "一般権限かつ監視サービス未起動時に案内バーを表示します（いつでも復元可能）。"
+    ],
+    [
+      "（仅限管理员组成员账号，标准账号请使用后台监控服务）",
+      "（僅限系統管理員群組成員帳號，標準帳號請使用背景監控服務）",
+      " (Admin-group accounts only; standard accounts should use Background service)",
+      "（管理者グループ専用・標準アカウントは監視サービスを使用）"
     ]
   ],
   "proc_names": [

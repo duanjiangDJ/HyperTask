@@ -45,13 +45,22 @@ if ($Bump) {
     $manText = $manText -replace '(assemblyIdentity\s+version=")\d+\.\d+\.\d+\.\d+(")', "`${1}$dotVer4`${2}"
     Set-Content -Path $manPath -Value $manText -NoNewline
 
-    Write-Host "Bumped assets/hypertask.rc & assets/hypertask.manifest to $Version ($dotVer4)" -ForegroundColor Green
+    $verPath = "src\core\app_version.hpp"
+    $verText = Get-Content $verPath -Raw
+    $verText = $verText -replace '(kAppVersion\s*=\s*")[^"]+(")', "`${1}$Version`${2}"
+    Set-Content -Path $verPath -Value $verText -NoNewline
+
+    Write-Host "Bumped assets/hypertask.rc, assets/hypertask.manifest & src/core/app_version.hpp to $Version ($dotVer4)" -ForegroundColor Green
 }
 
-# 1. Verify assets/hypertask.rc matches target version
+# 1. Verify assets/hypertask.rc and src/core/app_version.hpp match target version
 $rcText = Get-Content "assets\hypertask.rc" -Raw
 if ($rcText -notmatch ("ProductVersion`",\s*`"" + [regex]::Escape($Version) + "`"")) {
     throw "assets/hypertask.rc ProductVersion does not match $Version. Pass -Bump or update assets/hypertask.rc first."
+}
+$appVerText = Get-Content "src\core\app_version.hpp" -Raw
+if ($appVerText -notmatch ('kAppVersion\s*=\s*"' + [regex]::Escape($Version) + '"')) {
+    throw "src/core/app_version.hpp kAppVersion does not match $Version. Pass -Bump or update src/core/app_version.hpp first."
 }
 
 # 2. Verify CHANGELOG.md has an entry for this version

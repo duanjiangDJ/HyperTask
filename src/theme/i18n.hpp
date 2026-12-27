@@ -502,6 +502,13 @@ enum class S : uint16_t {
     SetAdminPermOffTitle,
     SetAdminPermOffDesc,
     ToastPermAdminOff,
+    MsgPermModeFail,
+    MsgSvcWin8Required,
+    AdminStatusSvcStopped,
+    AdminStatusSvcFailed,
+    SetAdminShowBannerTitle,
+    SetAdminShowBannerDesc,
+    SetAdminStdAcctNote,
 
     Count
 };

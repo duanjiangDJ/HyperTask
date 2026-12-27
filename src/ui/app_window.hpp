@@ -220,6 +220,7 @@ private:
     void refresh_startup_list();
     void refresh_services_list();
     void refresh_users_list();
+    void refresh_admin_settings_state();
     void select_pid(uint32_t pid);
     [[nodiscard]] bool is_selected_explorer() const noexcept;
     void show_toast(const std::string& msg, bool is_error = false);
@@ -368,11 +369,18 @@ private:
     i18n::LangChoice lang_choice_ = i18n::LangChoice::Auto;
     i18n::Lang lang_ = i18n::Lang::ZhCN;
     bool is_admin_ = false;
+    core::AccountElevationKind account_elev_kind_ = core::AccountElevationKind::StandardUser;
+    bool os_supports_etw_ = true;
     bool taskmgr_replaced_ = false;
     bool silent_admin_enabled_ = false;
+    core::TaskQueryState silent_admin_task_state_ = core::TaskQueryState::Unknown;
+    bool svc_installed_ = false;
     bool telemetry_svc_enabled_ = false;
+    core::TelemetryEtwState svc_etw_state_ = core::TelemetryEtwState::Idle;
     bool net_admin_banner_dismissed_ = false;
     bool scroll_settings_to_bottom_ = false;
+    float last_settings_total_h_ = 1600.0f;
+    float last_settings_sec6_y_ = 1180.0f;
     bool admin_highlight_active_ = false;
     int64_t admin_highlight_start_qpc_ = 0;
     bool icon_probe_timer_running_ = false;

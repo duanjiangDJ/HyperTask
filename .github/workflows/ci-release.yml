@@ -51,33 +51,38 @@ jobs:
           if ($rc -notmatch ("ProductVersion`",\s*`"" + [regex]::Escape($ver) + "`"")) {
             throw "Version mismatch: tag is $($env:GITHUB_REF_NAME) but assets/hypertask.rc ProductVersion is not $ver"
           }
-          Write-Host "PE version verified: $ver" -ForegroundColor Green
+          $av = Get-Content "src\core\app_version.hpp" -Raw
+          if ($av -notmatch ('kAppVersion\s*=\s*"' + [regex]::Escape($ver) + '"')) {
+            throw "Version mismatch: tag is $($env:GITHUB_REF_NAME) but src/core/app_version.hpp kAppVersion is not $ver"
+          }
+          Write-Host "PE & app_version.hpp verified: $ver" -ForegroundColor Green
 
       - name: Build x64 Release binary & run all core unit tests
         run: |
           powershell -ExecutionPolicy Bypass -File build.ps1 -Release -Tests -Arch x64
 
-      - name: Verify x64 PE zero-external-DLL imports & strict Win7 SP1+ compatibility
+      - name: Verify x64 PE size <= 550 KB, exact 8-DLL allowlist & Win7 SP1+ compatibility
         run: |
           $exe = Get-Item "build\HyperTask.exe"
           $sizeKb = [math]::Round($exe.Length / 1KB, 1)
-          Write-Host "HyperTask (x64) size: $sizeKb KB"
+          Write-Host "HyperTask (x64) size: $sizeKb KB ($($exe.Length) B)"
+          if ($exe.Length -gt (550 * 1024)) {
+            throw "x64 binary size budget exceeded: $sizeKb KB > 550.0 KB"
+          }
 
-          $imports = (& objdump -p build\HyperTask.exe | Select-String "DLL Name:") -join "`n"
-          Write-Host $imports
-
-          $forbidden = @("libwinpthread", "libstdc++", "libgcc", "ucrtbase", "api-ms-win-crt", "d2d1", "dwrite", "dxgi", "gdiplus", "shell32", "pdh", "version", "wtsapi32", "powrprof")
-          foreach ($dll in $forbidden) {
-            if ($imports -match [regex]::Escape($dll)) {
-              throw "Forbidden static DLL import detected (x64): $dll"
-            }
+          $dllLines = @(& objdump -p build\HyperTask.exe | Select-String "DLL Name:")
+          $actualDlls = @($dllLines | ForEach-Object { ($_.Line -replace '.*DLL Name:\s*', '').Trim().ToLowerInvariant() } | Sort-Object -Unique)
+          Write-Host "Static DLLs: $($actualDlls -join ', ')"
+          $expectedDlls = @("advapi32.dll", "dwmapi.dll", "gdi32.dll", "iphlpapi.dll", "kernel32.dll", "msimg32.dll", "msvcrt.dll", "user32.dll")
+          if (Compare-Object -ReferenceObject $expectedDlls -DifferenceObject $actualDlls) {
+            throw "Static DLL import set drifted from exact 8-DLL allowlist! Actual: $($actualDlls -join ', ')"
           }
 
           $win8PlusOnly = (& objdump -p build\HyperTask.exe | Select-String "SetProcessInformation|SetProcessDpiAwarenessContext|GetDpiForWindow|GetDpiForSystem|GetSystemMetricsForDpi")
           if ($win8PlusOnly) {
             throw "Hard-imported Win8/Win10-only API detected (breaks Windows 7 SP1 compatibility): $win8PlusOnly"
           }
-          Write-Host "All x64 static import & Win7 SP1+ compatibility gates passed!" -ForegroundColor Green
+          Write-Host "All x64 size, exact 8-DLL & Win7 SP1+ compatibility gates passed!" -ForegroundColor Green
 
       - name: Stage x64 binary artifact
         run: |

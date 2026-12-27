@@ -272,6 +272,7 @@ struct NtEngine::Impl {
     uint64_t last_proc_qpc_us = 0;
     std::vector<NET_LUID> active_nic_luids;
     uint64_t nic_refresh_tick = 0;
+    SRWLOCK eco_lock = SRWLOCK_INIT;
     std::unordered_set<uint32_t> eco_pids;
 
     uint64_t seq = 0;
@@ -677,8 +678,10 @@ void NtEngine::reset_baselines() noexcept {
 }
 
 void NtEngine::mark_efficiency_pid(uint32_t pid, bool enabled) noexcept {
+    AcquireSRWLockExclusive(&impl_->eco_lock);
     if (enabled) impl_->eco_pids.insert(pid);
     else impl_->eco_pids.erase(pid);
+    ReleaseSRWLockExclusive(&impl_->eco_lock);
 }
 
 void NtEngine::trim_self_working_set() noexcept {
@@ -797,8 +800,13 @@ bool NtEngine::sample_fast_tick(SystemSnapshot& out) noexcept {
                 rec.name_len = copy_ascii_inline("System", rec.name, kMaxNameLen);
             }
         }
-        if (impl_->eco_pids.find(pid) != impl_->eco_pids.end() && rec.status != ProcessStatus::Suspended) {
-            rec.status = ProcessStatus::Efficiency;
+        {
+            AcquireSRWLockShared(&impl_->eco_lock);
+            const bool is_eco = (impl_->eco_pids.find(pid) != impl_->eco_pids.end());
+            ReleaseSRWLockShared(&impl_->eco_lock);
+            if (is_eco && rec.status != ProcessStatus::Suspended) {
+                rec.status = ProcessStatus::Efficiency;
+            }
         }
 
         if (out.processes.size() == out.processes.capacity()) ++allocs;
@@ -994,11 +1002,17 @@ bool NtEngine::sample(SystemSnapshot& out, bool skip_net) noexcept {
             all_suspended = false;
         }
 
+        bool is_eco_marked = false;
+        {
+            AcquireSRWLockShared(&impl_->eco_lock);
+            is_eco_marked = (impl_->eco_pids.find(rec.pid) != impl_->eco_pids.end());
+            ReleaseSRWLockShared(&impl_->eco_lock);
+        }
         if (rec.pid == 0 || rec.pid == 4) {
             rec.status = ProcessStatus::System;
         } else if (all_suspended) {
             rec.status = ProcessStatus::Suspended;
-        } else if (impl_->eco_pids.find(rec.pid) != impl_->eco_pids.end() || rec.base_priority <= 4) {
+        } else if (is_eco_marked || rec.base_priority <= 4) {
             rec.status = ProcessStatus::Efficiency;
         } else if (rec.cpu_percent >= 25.0f) {
             rec.status = ProcessStatus::HighUsage;

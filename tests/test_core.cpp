@@ -560,29 +560,29 @@ static void test_auto_updater_helpers() {
 
     const std::string fake_json =
         R"({"tag_name":"v1.6.0","assets":[)"
-        R"({"browser_download_url":"https://github.com/duanjiangDJ/HyperTask/releases/download/v1.6.0/HyperTask-win-x64.exe"},)"
-        R"({"browser_download_url":"https://github.com/duanjiangDJ/HyperTask/releases/download/v1.6.0/HyperTask-win-x86.exe"},)"
-        R"({"browser_download_url":"https://github.com/duanjiangDJ/HyperTask/releases/download/v1.6.0/HyperTask-win-arm64.exe"},)"
+        R"({"browser_download_url":"https://github.com/duanjiangDJ/HyperTask/releases/download/v1.6.0/HyperTask-v1.6.0-win-x64.exe"},)"
+        R"({"browser_download_url":"https://github.com/duanjiangDJ/HyperTask/releases/download/v1.6.0/HyperTask-v1.6.0-win-x86.exe"},)"
+        R"({"browser_download_url":"https://github.com/duanjiangDJ/HyperTask/releases/download/v1.6.0/HyperTask-v1.6.0-win-arm64.exe"},)"
         R"({"browser_download_url":"https://github.com/duanjiangDJ/HyperTask/releases/download/v1.6.0/SHA256SUMS.txt"}]})";
     std::string ver, exe_url, sums_url;
     CHECK(parse_github_release_json(fake_json, "HyperTask-win-x64.exe", ver, exe_url, sums_url) &&
-              ver == "1.6.0" && exe_url.ends_with("/HyperTask-win-x64.exe") && sums_url.ends_with("/SHA256SUMS.txt"),
-          "parse_github_release_json extracts version, x64 exe URL, and SHA256SUMS URL");
+              ver == "1.6.0" && exe_url.ends_with("/HyperTask-v1.6.0-win-x64.exe") && sums_url.ends_with("/SHA256SUMS.txt"),
+          "parse_github_release_json matches real CI versioned x64 exe URL and SHA256SUMS URL");
 
     const std::string fake_http_json =
         R"({"tag_name":"v1.6.0","assets":[)"
-        R"({"browser_download_url":"http://evil.example/HyperTask-win-x64.exe"},)"
+        R"({"browser_download_url":"http://evil.example/HyperTask-v1.6.0-win-x64.exe"},)"
         R"({"browser_download_url":"https://github.com/duanjiangDJ/HyperTask/releases/download/v1.6.0/SHA256SUMS.txt"}]})";
     CHECK(!parse_github_release_json(fake_http_json, "HyperTask-win-x64.exe", ver, exe_url, sums_url),
           "parse_github_release_json rejects insecure non-HTTPS asset URLs");
 
     const std::string fake_sums =
-        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef  HyperTask-win-x86.exe\r\n"
-        "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD  HyperTask-win-x64.exe\n";
+        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef  HyperTask-v1.6.0-win-x86.exe\r\n"
+        "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD  HyperTask-v1.6.0-win-x64.exe\n";
     std::string hex;
     CHECK(parse_sha256sums_line(fake_sums, "HyperTask-win-x64.exe", hex) &&
               hex == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
-          "parse_sha256sums_line extracts and normalizes lowercase 64-hex digest");
+          "parse_sha256sums_line matches CI versioned asset filename and normalizes lowercase 64-hex digest");
 
     // Standard FIPS 180-4 SHA-256 test vector: sha256("abc")
     const uint8_t abc[3] = {'a', 'b', 'c'};
@@ -597,19 +597,28 @@ static void test_telemetry_shm_ipc() {
     std::unordered_map<uint32_t, uint64_t> net_in{{1001u, 125000ULL}, {2002u, 8000ULL}};
     std::unordered_map<uint32_t, uint64_t> disk_in{{2002u, 409600ULL}, {3003u, 65536ULL}};
 
-    write_telemetry_shm_block(blk, net_in, disk_in, 10000ULL);
+    write_telemetry_shm_block(blk, net_in, disk_in, 10000ULL, TelemetryEtwState::Active, 77u, 0x12345678u);
     CHECK(blk.magic == kTelemetryShmMagic && blk.version == kTelemetryShmVersion &&
-              (blk.seq.load() & 1u) == 0u && blk.count == 3u,
-          "write_telemetry_shm_block merges net+disk PIDs and finalizes even seqlock");
+              (blk.seq.load() & 1u) == 0u && blk.count == 3u && blk.generation == 77u,
+          "write_telemetry_shm_block merges net+disk PIDs, generation, and finalizes even seqlock");
 
     std::unordered_map<uint32_t, uint64_t> net_out, disk_out;
-    const bool ok = read_telemetry_shm_block(blk, net_out, disk_out, 11000ULL, 4500ULL);
+    TelemetryReadMeta meta{};
+    const bool ok = read_telemetry_shm_block(blk, net_out, disk_out, 11000ULL, 4500ULL, &meta);
     CHECK(ok && net_out.size() == 2u && disk_out.size() == 2u &&
               net_out[1001u] == 125000ULL && net_out[2002u] == 8000ULL &&
-              disk_out[2002u] == 409600ULL && disk_out[3003u] == 65536ULL,
-          "read_telemetry_shm_block recovers exact net and disk rates for all PIDs");
+              disk_out[2002u] == 409600ULL && disk_out[3003u] == 65536ULL &&
+              meta.etw_state == TelemetryEtwState::Active && meta.generation == 77u && meta.exe_ver_tag == 0x12345678u,
+          "read_telemetry_shm_block recovers exact net/disk rates and metadata for all PIDs");
 
-    // Reject stale snapshot (> max_stale_ms)
+    // Reject Failed/Idle ETW health states even with fresh tick_ms
+    write_telemetry_shm_block(blk, net_in, disk_in, 11000ULL, TelemetryEtwState::Failed, 77u, 0x12345678u);
+    CHECK(!read_telemetry_shm_block(blk, net_out, disk_out, 11050ULL, 4500ULL, &meta) &&
+              meta.etw_state == TelemetryEtwState::Failed,
+          "read_telemetry_shm_block reports Failed ETW health instead of faking live rates");
+
+    // Restore Active & reject stale snapshot (> max_stale_ms)
+    write_telemetry_shm_block(blk, net_in, disk_in, 10000ULL, TelemetryEtwState::Active, 77u, 0x12345678u);
     CHECK(!read_telemetry_shm_block(blk, net_out, disk_out, 20000ULL, 4500ULL),
           "read_telemetry_shm_block rejects stale snapshots");
 
@@ -618,9 +627,14 @@ static void test_telemetry_shm_ipc() {
     CHECK(!read_telemetry_shm_block(blk, net_out, disk_out, 11000ULL, 4500ULL),
           "read_telemetry_shm_block rejects invalid magic");
 
-    // Read-only SCM query must never throw or mutate system services
+    CHECK(!ht::win::is_win8_or_later_version(6, 1) &&
+              ht::win::is_win8_or_later_version(6, 2) &&
+              ht::win::is_win8_or_later_version(10, 0),
+          "is_win8_or_later_version classifies Win7(6.1)=false, Win8(6.2)=true, Win10/11(10.0)=true");
+    const auto acct = query_account_elevation_kind();
     const bool installed = is_telemetry_service_installed();
-    std::cout << "[INFO] HyperTaskTelemetry service installed=" << (installed ? "yes" : "no") << "\n";
+    std::cout << "[INFO] AccountElevKind=" << static_cast<int>(acct)
+              << ", HyperTaskTelemetry installed=" << (installed ? "yes" : "no") << "\n";
 }
 
 int main() {

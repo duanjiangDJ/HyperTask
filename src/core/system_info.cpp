@@ -991,14 +991,17 @@ struct PdhGpuNpuMonitor {
         dst.has_disk_active = false;
         dst.has_disk_resp = false;
         dst.gpu_entries.clear();
+        auto pdh_cstatus_ok = [](DWORD st) noexcept -> bool {
+            return st == ERROR_SUCCESS || st == 1u; // PDH_CSTATUS_VALID_DATA (0) or PDH_CSTATUS_NEW_DATA (1)
+        };
         if (p_get_raw_val) {
             DWORD dtype = 0;
             if (c_disk_active && p_get_raw_val(c_disk_active, &dtype, &dst.disk_active) == ERROR_SUCCESS &&
-                dst.disk_active.CStatus == ERROR_SUCCESS) {
+                pdh_cstatus_ok(dst.disk_active.CStatus)) {
                 dst.has_disk_active = true;
             }
             if (c_disk_resp && p_get_raw_val(c_disk_resp, &dtype, &dst.disk_resp) == ERROR_SUCCESS &&
-                dst.disk_resp.CStatus == ERROR_SUCCESS) {
+                pdh_cstatus_ok(dst.disk_resp.CStatus)) {
                 dst.has_disk_resp = true;
             }
         }
@@ -1012,7 +1015,7 @@ struct PdhGpuNpuMonitor {
                     if (dst.gpu_entries.capacity() < 64) dst.gpu_entries.reserve(64);
                     for (DWORD i = 0; i < item_cnt; ++i) {
                         const auto& rv = items[i].RawValue;
-                        if (rv.CStatus != ERROR_SUCCESS || !items[i].szName || rv.FirstValue <= 0) continue;
+                        if (!pdh_cstatus_ok(rv.CStatus) || !items[i].szName || rv.FirstValue <= 0) continue;
                         dst.gpu_entries.push_back(GpuRawEntry{hash_wide(items[i].szName), rv.FirstValue, rv.SecondValue});
                     }
                     std::sort(dst.gpu_entries.begin(), dst.gpu_entries.end(),
@@ -1267,12 +1270,15 @@ struct PdhGpuNpuMonitor {
             bool disk_active_ok = false;
             bool disk_resp_ok = false;
             if (ref_slot && p_calc_raw) {
+                auto pdh_cstatus_ok = [](DWORD st) noexcept -> bool {
+                    return st == ERROR_SUCCESS || st == 1u;
+                };
                 if (c_disk_active && cur_slot.has_disk_active && ref_slot->has_disk_active) {
                     PDH_FMT_COUNTERVALUE cv{};
                     PDH_RAW_COUNTER r_cur = cur_slot.disk_active;
                     PDH_RAW_COUNTER r_ref = ref_slot->disk_active;
                     if (p_calc_raw(c_disk_active, PDH_FMT_DOUBLE, &r_cur, &r_ref, &cv) == ERROR_SUCCESS &&
-                        cv.CStatus == ERROR_SUCCESS && std::isfinite(cv.doubleValue)) {
+                        pdh_cstatus_ok(cv.CStatus) && std::isfinite(cv.doubleValue)) {
                         fallback_disk->active_percent = static_cast<float>(std::clamp(cv.doubleValue, 0.0, 100.0));
                         disk_active_ok = true;
                     }
@@ -1282,7 +1288,7 @@ struct PdhGpuNpuMonitor {
                     PDH_RAW_COUNTER r_cur = cur_slot.disk_resp;
                     PDH_RAW_COUNTER r_ref = ref_slot->disk_resp;
                     if (p_calc_raw(c_disk_resp, PDH_FMT_DOUBLE, &r_cur, &r_ref, &cv) == ERROR_SUCCESS &&
-                        cv.CStatus == ERROR_SUCCESS && std::isfinite(cv.doubleValue) && cv.doubleValue >= 0.0) {
+                        pdh_cstatus_ok(cv.CStatus) && std::isfinite(cv.doubleValue) && cv.doubleValue >= 0.0) {
                         fallback_disk->avg_response_ms = static_cast<float>(std::clamp(cv.doubleValue * 1000.0, 0.0, 9999.0));
                         disk_resp_ok = true;
                     }
@@ -1292,14 +1298,14 @@ struct PdhGpuNpuMonitor {
                 if (!disk_active_ok && c_disk_active) {
                     PDH_FMT_COUNTERVALUE cv{};
                     if (p_get_val(c_disk_active, PDH_FMT_DOUBLE, nullptr, &cv) == ERROR_SUCCESS &&
-                        cv.CStatus == ERROR_SUCCESS && std::isfinite(cv.doubleValue)) {
+                        (cv.CStatus == ERROR_SUCCESS || cv.CStatus == 1u) && std::isfinite(cv.doubleValue)) {
                         fallback_disk->active_percent = static_cast<float>(std::clamp(cv.doubleValue, 0.0, 100.0));
                     }
                 }
                 if (!disk_resp_ok && c_disk_resp) {
                     PDH_FMT_COUNTERVALUE cv{};
                     if (p_get_val(c_disk_resp, PDH_FMT_DOUBLE, nullptr, &cv) == ERROR_SUCCESS &&
-                        cv.CStatus == ERROR_SUCCESS && std::isfinite(cv.doubleValue) && cv.doubleValue >= 0.0) {
+                        (cv.CStatus == ERROR_SUCCESS || cv.CStatus == 1u) && std::isfinite(cv.doubleValue) && cv.doubleValue >= 0.0) {
                         fallback_disk->avg_response_ms = static_cast<float>(std::clamp(cv.doubleValue * 1000.0, 0.0, 9999.0));
                     }
                 }
@@ -1321,7 +1327,7 @@ struct PdhGpuNpuMonitor {
                 auto* items = reinterpret_cast<PPDH_FMT_COUNTERVALUE_ITEM_W>(scratch.data());
                 if (p_get_arr(hc, PDH_FMT_LARGE, &buf_sz, &item_cnt, items) == ERROR_SUCCESS) {
                     for (DWORD i = 0; i < item_cnt; ++i) {
-                        if (items[i].FmtValue.CStatus != ERROR_SUCCESS) continue;
+                        if (items[i].FmtValue.CStatus != ERROR_SUCCESS && items[i].FmtValue.CStatus != 1u) continue;
                         const uint64_t luid = parse_luid_tag(items[i].szName);
                         if (luid == 0) continue;
                         size_t slot = s_cached_mem_cnt;
@@ -1372,7 +1378,7 @@ struct PdhGpuNpuMonitor {
                     for (DWORD i = 0; i < item_cnt; ++i) {
                         const auto& rv = items[i].RawValue;
                         const wchar_t* name = items[i].szName;
-                        if (rv.CStatus != ERROR_SUCCESS || !name) continue;
+                        if ((rv.CStatus != ERROR_SUCCESS && rv.CStatus != 1u) || !name) continue;
 
                         const uint64_t h = hash_wide(name);
                         double val = 0.0;
@@ -1930,6 +1936,25 @@ struct D3dkmtGpuNpuMonitor {
 
         // 1. Refresh Dedicated & Shared VRAM per adapter every >=600ms (zero heap alloc!)
         if (last_vram_us_ == 0 || now_t < last_vram_us_ || (now_t - last_vram_us_) >= 600'000ULL) {
+            // Exact Windows 8+ WDDM _D3DKMT_QUERYSTATISTICS_SEGMENT_INFORMATION prefix (d3dkmthk.h)
+            struct D3dkmtSegmentInfoPrefix {
+                uint64_t commit_limit;        // offset 0
+                uint64_t bytes_committed;     // offset 8
+                uint64_t bytes_resident;      // offset 16
+                uint64_t total_bytes_evicted; // offset 24
+                uint32_t allocs_committed;    // offset 32
+                uint32_t allocs_resident;     // offset 36
+                uint32_t aperture;            // offset 40 (Boolean: aperture/shared segment)
+                uint32_t pad0;                // offset 44
+                uint64_t evicted_by_prio[5];  // offset 48..87
+                uint64_t sys_mem_end_addr;    // offset 88
+                uint64_t power_flags;         // offset 96
+                uint64_t segment_flags;       // offset 104 (bit 0 = WDDM 2.9+ SystemMemory)
+            };
+            static_assert(offsetof(D3dkmtSegmentInfoPrefix, bytes_resident) == 16);
+            static_assert(offsetof(D3dkmtSegmentInfoPrefix, aperture) == 40);
+            static_assert(offsetof(D3dkmtSegmentInfoPrefix, segment_flags) == 104);
+
             constexpr uint64_t kMaxVram = (1ULL << 46);
             for (size_t ai = 0; ai < ad_cnt_; ++ai) {
                 auto& ad = adapters_[ai];
@@ -1940,11 +1965,11 @@ struct D3dkmtGpuNpuMonitor {
                     qseg.AdapterLuid = ad.luid;
                     qseg.QuerySegment.SegmentId = s;
                     if (p_stats(&qseg) == 0) {
-                        uint64_t w[13]{};
-                        std::memcpy(w, qseg.QueryResult, sizeof(w));
-                        const uint64_t res = (w[2] < kMaxVram) ? w[2] : 0ULL;
-                        const bool is_aperture = ((w[12] & 1ULL) != 0ULL);
-                        if (is_aperture) shr += res;
+                        D3dkmtSegmentInfoPrefix seg{};
+                        std::memcpy(&seg, qseg.QueryResult, sizeof(seg));
+                        const uint64_t res = (seg.bytes_resident < kMaxVram) ? seg.bytes_resident : 0ULL;
+                        const bool is_shared = (seg.aperture != 0u) || ((seg.segment_flags & 1ULL) != 0ULL);
+                        if (is_shared) shr += res;
                         else ded += res;
                     }
                 }
@@ -2439,20 +2464,28 @@ struct EtwPidNetMonitor {
     TRACEHANDLE trace_handle_ = INVALID_PROCESSTRACE_HANDLE;
     HANDLE thread_ = nullptr;
     std::atomic<bool> started_{false};
-    std::atomic<bool> unavailable_{false};
+    std::atomic<bool> permanent_unsupported_{false};
     std::atomic<bool> stopping_{false};
+    uint64_t next_retry_ms_ = 0;
+    uint64_t last_tid_prune_ms_ = 0;
 
     uint32_t resolve_tid_to_pid(uint32_t tid) noexcept {
         if (tid == 0) return 0;
-        if (tid_cache_.size() != kTidCacheSlots) tid_cache_.assign(kTidCacheSlots, TidCacheEntry{});
+        const uint64_t now_ms = GetTickCount64();
+        if (tid_cache_.size() != kTidCacheSlots || (now_ms > last_tid_prune_ms_ && (now_ms - last_tid_prune_ms_) > 30000ULL)) {
+            tid_cache_.assign(kTidCacheSlots, TidCacheEntry{});
+            last_tid_prune_ms_ = now_ms;
+        }
         const size_t slot = (static_cast<size_t>(tid) * 2654435761u) & (kTidCacheSlots - 1);
-        if (tid_cache_[slot].tid == tid) return tid_cache_[slot].pid;
+        if (tid_cache_[slot].tid == tid && tid_cache_[slot].pid > 0) return tid_cache_[slot].pid;
         uint32_t pid = 0;
         if (HANDLE ht = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, FALSE, tid)) {
             pid = GetProcessIdOfThread(ht);
             CloseHandle(ht);
         }
-        tid_cache_[slot] = TidCacheEntry{tid, pid};
+        if (pid > 0) {
+            tid_cache_[slot] = TidCacheEntry{tid, pid};
+        }
         return pid;
     }
 
@@ -2493,6 +2526,8 @@ struct EtwPidNetMonitor {
         if (h != INVALID_PROCESSTRACE_HANDLE && h != 0) {
             ProcessTrace(&h, 1, nullptr, nullptr);
         }
+        // Mark dead if ProcessTrace exits (e.g., external tool stopped the session) so owner can self-heal
+        self->started_.store(false, std::memory_order_release);
         return 0;
     }
 
@@ -2511,13 +2546,33 @@ struct EtwPidNetMonitor {
         wcscpy_s(buf.name, std::size(buf.name), kSessionName);
     }
 
+    [[nodiscard]] bool is_alive() const noexcept {
+        return started_.load(std::memory_order_acquire);
+    }
+
     bool ensure_started() noexcept {
         if (started_.load(std::memory_order_acquire)) return true;
-        if (unavailable_.load(std::memory_order_acquire)) return false;
+        if (permanent_unsupported_.load(std::memory_order_acquire)) return false;
 
-        if (!is_current_process_elevated()) {
-            unavailable_.store(true, std::memory_order_release);
+        if (!ht::win::is_win8_or_later() || !is_current_process_elevated()) {
+            permanent_unsupported_.store(true, std::memory_order_release);
             return false;
+        }
+
+        const uint64_t now_ms = GetTickCount64();
+        if (next_retry_ms_ != 0 && now_ms < next_retry_ms_) {
+            return false;
+        }
+
+        // Clean up any finished prior consumer thread handle before restarting
+        if (thread_) {
+            WaitForSingleObject(thread_, 500);
+            CloseHandle(thread_);
+            thread_ = nullptr;
+        }
+        if (trace_handle_ != INVALID_PROCESSTRACE_HANDLE && trace_handle_ != 0) {
+            CloseTrace(trace_handle_);
+            trace_handle_ = INVALID_PROCESSTRACE_HANDLE;
         }
 
         // Stop any stale session left over from a prior crash before starting fresh
@@ -2530,8 +2585,11 @@ struct EtwPidNetMonitor {
         TRACEHANDLE sh = 0;
         const ULONG st = StartTraceW(&sh, kSessionName, &start_buf.props);
         if (st != ERROR_SUCCESS) {
-            // Expected on Win7 SP1 (ERROR_INVALID_PARAMETER for SYSTEM_LOGGER_MODE) or restricted policies
-            unavailable_.store(true, std::memory_order_release);
+            if (st == ERROR_INVALID_PARAMETER || st == ERROR_NOT_SUPPORTED) {
+                permanent_unsupported_.store(true, std::memory_order_release);
+            } else {
+                next_retry_ms_ = now_ms + 5000ULL;
+            }
             return false;
         }
 
@@ -2544,25 +2602,27 @@ struct EtwPidNetMonitor {
         if (th == INVALID_PROCESSTRACE_HANDLE || th == 0) {
             init_props(stop_buf);
             ControlTraceW(sh, kSessionName, &stop_buf.props, EVENT_TRACE_CONTROL_STOP);
-            unavailable_.store(true, std::memory_order_release);
+            next_retry_ms_ = now_ms + 5000ULL;
             return false;
         }
 
         session_handle_ = sh;
         trace_handle_ = th;
         stopping_.store(false, std::memory_order_release);
+        started_.store(true, std::memory_order_release);
         thread_ = CreateThread(nullptr, 65536, &EtwPidNetMonitor::thread_proc, this, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr);
         if (!thread_) {
+            started_.store(false, std::memory_order_release);
             CloseTrace(trace_handle_);
             trace_handle_ = INVALID_PROCESSTRACE_HANDLE;
             init_props(stop_buf);
             ControlTraceW(session_handle_, kSessionName, &stop_buf.props, EVENT_TRACE_CONTROL_STOP);
             session_handle_ = 0;
-            unavailable_.store(true, std::memory_order_release);
+            next_retry_ms_ = now_ms + 5000ULL;
             return false;
         }
 
-        started_.store(true, std::memory_order_release);
+        next_retry_ms_ = 0;
         return true;
     }
 
@@ -2574,28 +2634,32 @@ struct EtwPidNetMonitor {
     }
 
     void stop() noexcept {
-        if (!started_.exchange(false, std::memory_order_acq_rel)) return;
+        const bool was_started = started_.exchange(false, std::memory_order_acq_rel);
+        if (!was_started && !thread_ && session_handle_ == 0) return;
         stopping_.store(true, std::memory_order_release);
-        SessionBuf stop_buf{};
-        init_props(stop_buf);
-        ControlTraceW(session_handle_, kSessionName, &stop_buf.props, EVENT_TRACE_CONTROL_STOP);
+        if (session_handle_ != 0) {
+            SessionBuf stop_buf{};
+            init_props(stop_buf);
+            ControlTraceW(session_handle_, kSessionName, &stop_buf.props, EVENT_TRACE_CONTROL_STOP);
+            session_handle_ = 0;
+        }
         if (trace_handle_ != INVALID_PROCESSTRACE_HANDLE && trace_handle_ != 0) {
             CloseTrace(trace_handle_);
             trace_handle_ = INVALID_PROCESSTRACE_HANDLE;
         }
         if (thread_) {
-            WaitForSingleObject(thread_, 1500);
+            WaitForSingleObject(thread_, 3500);
             CloseHandle(thread_);
             thread_ = nullptr;
         }
-        session_handle_ = 0;
         AcquireSRWLockExclusive(&lock_);
         totals_.clear();
         disk_totals_.clear();
         ReleaseSRWLockExclusive(&lock_);
+        tid_cache_.clear();
         anchor_head_ = 0;
         anchor_count_ = 0;
-        unavailable_.store(false, std::memory_order_release);
+        next_retry_ms_ = 0;
     }
 
     void reset_baselines() noexcept {
@@ -3279,6 +3343,10 @@ bool start_shared_etw_monitor() noexcept {
     return g_etw_net.ensure_started();
 }
 
+bool is_shared_etw_monitor_alive() noexcept {
+    return g_etw_net.is_alive();
+}
+
 void flush_shared_etw_monitor() noexcept {
     g_etw_net.flush();
 }
@@ -3294,11 +3362,16 @@ void stop_shared_etw_monitor() noexcept {
 }
 
 void prime_tcp_net_baseline() {
-    std::unordered_map<uint32_t, uint64_t> dummy;
+    std::unordered_map<uint32_t, uint64_t> dummy_net, dummy_disk;
+    // Respect service-first ETW ownership during startup warmup too (never hijack HyperTaskTelemetry's session!)
+    if (is_telemetry_service_running()) {
+        (void)poll_telemetry_service_client(dummy_net, dummy_disk);
+        return;
+    }
     if (g_etw_net.ensure_started()) {
-        g_etw_net.poll(dummy, nullptr, 1'250'000'000ULL);
+        g_etw_net.poll(dummy_net, nullptr, 1'250'000'000ULL);
     } else {
-        g_tcp_net.poll(dummy, nullptr, 1'250'000'000ULL);
+        g_tcp_net.poll(dummy_net, nullptr, 1'250'000'000ULL);
     }
 }
 
@@ -3431,13 +3504,16 @@ void update_hardware_dynamic(HardwareSpecs& specs, const SystemSnapshot& snap,
         }
         const uint64_t max_phys_net_bps = std::clamp<uint64_t>(
             total_link_bytes_sec, 1'250'000'000ULL /* 10 Gbps */, 125'000'000'000ULL /* 1 Tbps */);
-        if (g_etw_net.ensure_started()) {
-            g_etw_net.poll(specs.net_pid_bps, &specs.disk_pid_bps, max_phys_net_bps);
+        // Priority 1: Always prefer a healthy running HyperTaskTelemetry service (even from elevated GUIs)
+        // so elevated and non-elevated instances never fight over the shared HyperTaskNetEtw kernel session!
+        if (poll_telemetry_service_client(specs.net_pid_bps, specs.disk_pid_bps)) {
+            if (g_etw_net.is_alive()) g_etw_net.stop();
             specs.net_pid_conns.clear();
             specs.pid_net_etw_active = true;
             specs.pid_disk_etw_active = true;
             specs.pid_net_requires_admin = false;
-        } else if (poll_telemetry_service_client(specs.net_pid_bps, specs.disk_pid_bps)) {
+        } else if (g_etw_net.ensure_started()) {
+            g_etw_net.poll(specs.net_pid_bps, &specs.disk_pid_bps, max_phys_net_bps);
             specs.net_pid_conns.clear();
             specs.pid_net_etw_active = true;
             specs.pid_disk_etw_active = true;
@@ -3447,11 +3523,16 @@ void update_hardware_dynamic(HardwareSpecs& specs, const SystemSnapshot& snap,
             specs.disk_pid_bps.clear();
             specs.pid_net_etw_active = false;
             specs.pid_disk_etw_active = false;
-            // Without Admin/ETW, per-process network is always incomplete (new TCP sockets & all UDP/QUIC
-            // cannot be measured even if a few existing sockets already have EStats enabled by another tool).
             static const bool s_elev = is_current_process_elevated();
             specs.pid_net_requires_admin = !s_elev;
         }
+    } else {
+        // Clear cached per-PID rates when on tabs that do not poll ETW so stale values never linger
+        specs.net_pid_bps.clear();
+        specs.net_pid_conns.clear();
+        specs.disk_pid_bps.clear();
+        specs.pid_net_etw_active = false;
+        specs.pid_disk_etw_active = false;
     }
 
     // Per-socket CPU utilization & lockstep histories

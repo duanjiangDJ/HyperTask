@@ -345,22 +345,30 @@ ProcessActionResult terminate_process_tree(uint32_t pid, const SystemSnapshot& s
     if (pid == 0 || pid == 4) {
         return {false, ERROR_ACCESS_DENIED, ht::i18n::tr_active_utf8(ht::i18n::S::MsgProtectKernelTerm)};
     }
-    std::vector<uint32_t> order;
+    std::vector<std::pair<uint32_t, uint64_t>> order;
     std::unordered_set<uint32_t> seen;
-    order.push_back(pid);
+    uint64_t root_ctime = 0;
+    for (const auto& p : snap.processes) {
+        if (p.pid == pid) { root_ctime = p.create_time_100ns; break; }
+    }
+    order.push_back({pid, root_ctime});
     seen.insert(pid);
     for (size_t i = 0; i < order.size(); ++i) {
-        const uint32_t cur = order[i];
+        const uint32_t cur = order[i].first;
+        const uint64_t cur_ctime = order[i].second;
         for (const auto& p : snap.processes) {
-            if (p.parent_pid == cur && p.pid != 0 && p.pid != 4 && seen.insert(p.pid).second) {
-                order.push_back(p.pid);
+            // Skip recycled-PID false children whose creation time precedes the parent's creation time
+            if (p.parent_pid == cur && p.pid != 0 && p.pid != 4 &&
+                (cur_ctime == 0 || p.create_time_100ns == 0 || p.create_time_100ns >= cur_ctime) &&
+                seen.insert(p.pid).second) {
+                order.push_back({p.pid, p.create_time_100ns});
             }
         }
     }
     uint32_t killed = 0, failed = 0;
     DWORD last_err = 0;
     for (auto it = order.rbegin(); it != order.rend(); ++it) {
-        auto r = terminate_process(*it);
+        auto r = terminate_process(it->first);
         if (r.ok) ++killed;
         else { ++failed; last_err = r.win32_error; }
     }
@@ -932,6 +940,10 @@ ProcessActionResult set_taskmgr_replaced_direct(bool enable) {
         if (s != ERROR_SUCCESS) return {false, static_cast<uint32_t>(s), ht::i18n::tr_active_utf8(ht::i18n::S::MsgIfeoSetFail)};
         return {true, 0, ht::i18n::tr_active_utf8(ht::i18n::S::MsgIfeoReplacedOk)};
     } else {
+        // Verify ownership before removing Debugger so we never wipe a third-party replacement (e.g. Process Explorer)
+        if (!is_taskmgr_replaced()) {
+            return {true, 0, ht::i18n::tr_active_utf8(ht::i18n::S::MsgIfeoRestoredOk)};
+        }
         HKEY key = nullptr;
         const LONG rc = RegOpenKeyExW(
             HKEY_LOCAL_MACHINE, kIfeoTaskMgrKey, 0,
@@ -942,10 +954,13 @@ ProcessActionResult set_taskmgr_replaced_direct(bool enable) {
         if (rc != ERROR_SUCCESS) {
             return {false, static_cast<uint32_t>(rc), ht::i18n::tr_active_utf8(ht::i18n::S::MsgIfeoRestoreAdmin)};
         }
-        RegDeleteValueW(key, L"Debugger");
+        const LONG del_rc = RegDeleteValueW(key, L"Debugger");
         DWORD subkeys = 0, values = 0;
         RegQueryInfoKeyW(key, nullptr, nullptr, nullptr, &subkeys, nullptr, nullptr, &values, nullptr, nullptr, nullptr, nullptr);
         RegCloseKey(key);
+        if (del_rc != ERROR_SUCCESS && del_rc != ERROR_FILE_NOT_FOUND) {
+            return {false, static_cast<uint32_t>(del_rc), ht::i18n::tr_active_utf8(ht::i18n::S::MsgIfeoToggleFail)};
+        }
         if (subkeys == 0 && values == 0) {
             RegDeleteKeyExW(HKEY_LOCAL_MACHINE, kIfeoTaskMgrKey, KEY_WOW64_64KEY, 0);
         }
@@ -1054,17 +1069,40 @@ std::string current_user_sid_utf8() {
 }
 } // namespace
 
+AccountElevationKind query_account_elevation_kind() noexcept {
+    HANDLE tok = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &tok)) {
+        return is_current_process_elevated() ? AccountElevationKind::ElevatedAdmin : AccountElevationKind::StandardUser;
+    }
+    TOKEN_ELEVATION_TYPE et = TokenElevationTypeDefault;
+    DWORD sz = sizeof(et);
+    const BOOL ok = GetTokenInformation(tok, TokenElevationType, &et, sz, &sz);
+    CloseHandle(tok);
+    if (ok) {
+        if (et == TokenElevationTypeFull) return AccountElevationKind::ElevatedAdmin;
+        if (et == TokenElevationTypeLimited) return AccountElevationKind::SplitTokenAdmin;
+    }
+    return is_current_process_elevated() ? AccountElevationKind::ElevatedAdmin : AccountElevationKind::StandardUser;
+}
+
+TaskQueryState query_silent_admin_task_state() noexcept {
+    DWORD exit_code = 1;
+    // schtasks /Query succeeds even for non-admin Medium Integrity users (verified on Win11)
+    if (!run_hidden_exe(L"schtasks.exe /Query /TN \"HyperTaskAdmin\"", exit_code)) {
+        return TaskQueryState::Unknown;
+    }
+    return (exit_code == 0) ? TaskQueryState::Ready : TaskQueryState::Missing;
+}
+
 bool is_silent_admin_task_enabled() noexcept {
     if (ht::i18n::load_pref_u32(L"SilentAdmin", 0u) == 0u) return false;
-    // HKLM\...\Schedule\TaskCache\Tree is Administrators-only (returns ERROR_ACCESS_DENIED when non-admin!),
-    // so only cross-check the registry tree when already elevated; non-admin relies on the HKCU preference.
     return is_current_process_elevated() ? silent_admin_task_exists_reg() : true;
 }
 
-ProcessActionResult set_silent_admin_task_direct(bool enable) {
+ProcessActionResult set_silent_admin_task_direct(bool enable, const wchar_t* target_exe) {
     DWORD exit_code = 1;
     if (enable) {
-        const std::wstring self = get_self_exe_path_w();
+        const std::wstring self = (target_exe && *target_exe) ? std::wstring(target_exe) : get_self_exe_path_w();
         if (self.empty()) return {false, ERROR_FILE_NOT_FOUND, ht::i18n::tr_active_utf8(ht::i18n::S::MsgSelfPathFail)};
 
         // Compact XML built in narrow UTF-8 (tiny .rdata) then encoded as UTF-16LE with BOM for schtasks /XML
@@ -1089,19 +1127,19 @@ ProcessActionResult set_silent_admin_task_direct(bool enable) {
                   "</Exec></Actions></Task>";
 
         const int wlen = MultiByteToWideChar(CP_UTF8, 0, xml_u8.data(), static_cast<int>(xml_u8.size()), nullptr, 0);
-        if (wlen <= 0) return {false, GetLastError(), ht::i18n::tr_active_utf8(ht::i18n::S::MsgIfeoToggleFail)};
+        if (wlen <= 0) return {false, GetLastError(), ht::i18n::tr_active_utf8(ht::i18n::S::MsgPermModeFail)};
         std::wstring xml_w(static_cast<size_t>(wlen), L'\0');
         MultiByteToWideChar(CP_UTF8, 0, xml_u8.data(), static_cast<int>(xml_u8.size()), xml_w.data(), wlen);
 
         wchar_t tmp_dir[MAX_PATH]{};
         wchar_t tmp_xml[MAX_PATH]{};
         if (GetTempPathW(MAX_PATH, tmp_dir) == 0 || GetTempFileNameW(tmp_dir, L"htx", 0, tmp_xml) == 0) {
-            return {false, GetLastError(), ht::i18n::tr_active_utf8(ht::i18n::S::MsgIfeoToggleFail)};
+            return {false, GetLastError(), ht::i18n::tr_active_utf8(ht::i18n::S::MsgPermModeFail)};
         }
         HANDLE hf = CreateFileW(tmp_xml, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY, nullptr);
         if (hf == INVALID_HANDLE_VALUE) {
             DeleteFileW(tmp_xml);
-            return {false, GetLastError(), ht::i18n::tr_active_utf8(ht::i18n::S::MsgIfeoToggleFail)};
+            return {false, GetLastError(), ht::i18n::tr_active_utf8(ht::i18n::S::MsgPermModeFail)};
         }
         const uint16_t bom = 0xFEFFu;
         DWORD wr = 0;
@@ -1113,21 +1151,40 @@ ProcessActionResult set_silent_admin_task_direct(bool enable) {
         const bool ok = run_hidden_exe(cmd, exit_code) && exit_code == 0;
         DeleteFileW(tmp_xml);
         if (!ok) {
-            return {false, exit_code, ht::i18n::tr_active_utf8(ht::i18n::S::MsgIfeoToggleFail)};
+            return {false, exit_code, ht::i18n::tr_active_utf8(ht::i18n::S::MsgPermModeFail)};
         }
         ht::i18n::save_pref_u32(L"SilentAdmin", 1u);
         return {true, 0, ht::i18n::tr_active_utf8(ht::i18n::S::ToastSilentAdminOn)};
     } else {
-        run_hidden_exe(L"schtasks.exe /Delete /TN \"HyperTaskAdmin\" /F", exit_code);
+        if (!silent_admin_task_exists_reg()) {
+            ht::i18n::save_pref_u32(L"SilentAdmin", 0u);
+            return {true, 0, ht::i18n::tr_active_utf8(ht::i18n::S::ToastSilentAdminOff)};
+        }
+        if (!run_hidden_exe(L"schtasks.exe /Delete /TN \"HyperTaskAdmin\" /F", exit_code) || exit_code != 0) {
+            if (silent_admin_task_exists_reg()) {
+                return {false, exit_code, ht::i18n::tr_active_utf8(ht::i18n::S::MsgPermModeFail)};
+            }
+        }
         ht::i18n::save_pref_u32(L"SilentAdmin", 0u);
         return {true, 0, ht::i18n::tr_active_utf8(ht::i18n::S::ToastSilentAdminOff)};
     }
 }
 
 bool try_launch_via_silent_admin_task() noexcept {
-    if (is_current_process_elevated() || !is_silent_admin_task_enabled()) return false;
+    if (is_current_process_elevated() || ht::i18n::load_pref_u32(L"SilentAdmin", 0u) == 0u) return false;
     DWORD exit_code = 1;
-    return run_hidden_exe(L"schtasks.exe /Run /TN \"HyperTaskAdmin\"", exit_code) && exit_code == 0;
+    if (!run_hidden_exe(L"schtasks.exe /Run /TN \"HyperTaskAdmin\"", exit_code) || exit_code != 0) {
+        return false;
+    }
+    // Wait up to 1.2s to verify the elevated instance actually created its window; if the task target
+    // was moved/deleted or blocked, fall back gracefully to launching the normal window instead of vanishing!
+    for (int i = 0; i < 30; ++i) {
+        if (FindWindowW(L"HyperTaskMainWindow", nullptr) != nullptr) {
+            return true;
+        }
+        Sleep(40);
+    }
+    return false;
 }
 
 ProcessActionResult relaunch_self_as_admin(HWND owner, const wchar_t* extra_args) {

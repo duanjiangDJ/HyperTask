@@ -64,7 +64,7 @@ int main() {
             return ht::core::run_telemetry_service_main();
         }
         if (iequals_w(a, L"--install-service")) {
-            auto res = ht::core::set_telemetry_service_direct(true);
+            auto res = ht::core::set_permanent_admin_mode_direct(ht::core::PermanentAdminMode::TelemetryService);
             return res.ok ? 0 : 1;
         }
         if (iequals_w(a, L"--uninstall-service")) {
@@ -84,7 +84,7 @@ int main() {
             return res.ok ? 0 : 1;
         }
         if (iequals_w(a, L"--install-silent-admin")) {
-            auto res = ht::core::set_silent_admin_task_direct(true);
+            auto res = ht::core::set_permanent_admin_mode_direct(ht::core::PermanentAdminMode::SilentAdmin);
             return res.ok ? 0 : 1;
         }
         if (iequals_w(a, L"--uninstall-silent-admin")) {

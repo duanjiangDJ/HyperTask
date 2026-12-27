@@ -64,15 +64,19 @@ Utf8Pool* ensure_utf8_pool() noexcept {
         }
 
         size_t off = 0;
-        for (size_t i = 0; i < kTableRows * kLangCols; ++i) {
-            p->table_offsets[i] = static_cast<uint16_t>(off);
-            while (off < packed::kI18nRawSize && out[off] != '\0') ++off;
-            if (off < packed::kI18nRawSize) ++off;
+        for (size_t col = 0; col < kLangCols; ++col) {
+            for (size_t r = 0; r < kTableRows; ++r) {
+                p->table_offsets[r * kLangCols + col] = static_cast<uint16_t>(off);
+                while (off < packed::kI18nRawSize && out[off] != '\0') ++off;
+                if (off < packed::kI18nRawSize) ++off;
+            }
         }
-        for (size_t i = 0; i < kProcRows * 5; ++i) {
-            p->proc_offsets[i] = static_cast<uint16_t>(off);
-            while (off < packed::kI18nRawSize && out[off] != '\0') ++off;
-            if (off < packed::kI18nRawSize) ++off;
+        for (size_t col = 0; col < 5; ++col) {
+            for (size_t r = 0; r < kProcRows; ++r) {
+                p->proc_offsets[r * 5 + col] = static_cast<uint16_t>(off);
+                while (off < packed::kI18nRawSize && out[off] != '\0') ++off;
+                if (off < packed::kI18nRawSize) ++off;
+            }
         }
 
         g_utf8_pool.store(p, std::memory_order_release);

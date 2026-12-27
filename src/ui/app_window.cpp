@@ -104,6 +104,7 @@ enum HitKind : int {
     HitHideNetBannerForever = 64,
     HitOpenAdminSettings = 66,
     HitSetPermAdminMode = 67,
+    HitToggleShowAdminBanner = 68,
 };
 
 enum ContextMenuId : UINT {
@@ -470,9 +471,13 @@ AppWindow::AppWindow() {
     net_admin_banner_dismissed_ = (i18n::load_pref_u32(L"HideNetAdminBanner", 0u) != 0u);
     load_hotkeys();
     is_admin_ = core::is_current_process_elevated();
+    account_elev_kind_ = core::query_account_elevation_kind();
+    os_supports_etw_ = ht::win::is_win8_or_later();
     taskmgr_replaced_ = core::is_taskmgr_replaced();
     silent_admin_enabled_ = core::is_silent_admin_task_enabled();
-    telemetry_svc_enabled_ = core::is_telemetry_service_installed() && core::is_telemetry_service_running();
+    svc_installed_ = core::is_telemetry_service_installed();
+    telemetry_svc_enabled_ = svc_installed_ && core::is_telemetry_service_running();
+    svc_etw_state_ = core::query_telemetry_service_etw_state();
 }
 
 AppWindow::~AppWindow() {
@@ -853,6 +858,15 @@ bool AppWindow::create(HINSTANCE instance, int show_cmd, int initial_tab) {
     ShowWindow(hwnd_, show_cmd);
     if (always_on_top_) {
         SetWindowPos(hwnd_, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+    // Allow non-elevated single-instance launches to wake/activate an elevated tray window across UIPI!
+    if (is_admin_) {
+        using FnChangeMsgFilterEx = BOOL(WINAPI*)(HWND, UINT, DWORD, PCHANGEFILTERSTRUCT);
+        if (HMODULE u32 = GetModuleHandleW(L"user32.dll")) {
+            auto fn = reinterpret_cast<FnChangeMsgFilterEx>(
+                reinterpret_cast<void*>(GetProcAddress(u32, "ChangeWindowMessageFilterEx")));
+            if (fn) fn(hwnd_, kMsgActivateFromCli, MSGFLT_ALLOW, nullptr);
+        }
     }
     update_smooth_graph_pacer();
     if (bench_mode_ && bench_window_qpc_ == 0) {
@@ -1582,10 +1596,12 @@ void AppWindow::run_sampler_loop() {
                                      active_p == NavPage::AppHistory || active_p == NavPage::Users);
         // Always keep Disk Active, GPU (overall + engines + VRAM), and NPU 1:1 lockstepped with CPU/Mem/Net!
         // Skip expensive per-PID GPU aggregation when minimized or on tabs without the GPU column.
-        const bool collect_pid_gpu = !minimized && active_p == NavPage::Processes &&
-                                     gpu_col_visible_atomic_.load(std::memory_order_relaxed);
+        const bool collect_pid_gpu = !minimized &&
+                                     ((active_p == NavPage::Processes && gpu_col_visible_atomic_.load(std::memory_order_relaxed)) ||
+                                      active_p == NavPage::Users);
         const bool poll_cpu_freq = !minimized && on_perf;
-        const bool need_proc_net = !minimized && need_proc_list && (active_p == NavPage::Processes);
+        const bool need_proc_net = !minimized && need_proc_list &&
+                                   (active_p == NavPage::Processes || active_p == NavPage::Users);
 
         const bool reuse_nic_mon = !local_hw.nics.empty() && local_hw.nics[0].luid_value != 0;
         bool ok = false;
@@ -2018,6 +2034,8 @@ void AppWindow::switch_page(NavPage p, bool allow_animate) {
         refresh_users_list();
     } else if (p == NavPage::Services && services_.empty()) {
         refresh_services_list();
+    } else if (p == NavPage::Settings) {
+        refresh_admin_settings_state();
     } else if (p == NavPage::Details || p == NavPage::Processes) {
         rebuild_model();
         trigger_immediate_sample();
@@ -3029,35 +3047,59 @@ void AppWindow::on_left_down(float x, float y, bool double_click) {
             case HitSetPermAdminMode: {
                 const int target_i = std::clamp(it->param, 0, 2);
                 const auto target = static_cast<core::PermanentAdminMode>(target_i);
-                const int cur_i = telemetry_svc_enabled_ ? 1 : (silent_admin_enabled_ ? 2 : 0);
-                const bool both_on = telemetry_svc_enabled_ && silent_admin_enabled_;
-                if (target_i == cur_i && !both_on) return;
+
+                if (target == core::PermanentAdminMode::TelemetryService && !os_supports_etw_) {
+                    show_toast(i18n::tr_utf8(lang_, i18n::S::MsgSvcWin8Required), true);
+                    return;
+                }
+                if (target == core::PermanentAdminMode::SilentAdmin &&
+                    account_elev_kind_ == core::AccountElevationKind::StandardUser) {
+                    show_toast(i18n::tr_utf8(lang_, i18n::S::SetAdminStdAcctNote), false);
+                    return;
+                }
+
+                const bool task_present = (silent_admin_task_state_ == core::TaskQueryState::Ready) ||
+                                          (silent_admin_task_state_ == core::TaskQueryState::Unknown && silent_admin_enabled_);
+                const bool any_installed = svc_installed_ || task_present;
+                const bool svc_healthy = svc_installed_ && telemetry_svc_enabled_ &&
+                                         svc_etw_state_ != core::TelemetryEtwState::Failed;
+                const bool exact_match =
+                    (target_i == 0 && !any_installed) ||
+                    (target_i == 1 && svc_healthy && !task_present) ||
+                    (target_i == 2 && !svc_installed_ && task_present && silent_admin_enabled_);
+                if (exact_match) return;
 
                 if (target == core::PermanentAdminMode::TelemetryService) {
                     const int ans = MessageBoxW(
                         hwnd_,
                         L(i18n::S::DlgSvcHelperBody),
                         L(i18n::S::DlgSvcHelperTitle),
-                        MB_YESNO | MB_ICONINFORMATION);
+                        MB_YESNO | MB_ICONINFORMATION | MB_DEFBUTTON2);
                     if (ans != IDYES) return;
                 } else if (target == core::PermanentAdminMode::SilentAdmin) {
                     const int ans = MessageBoxW(
                         hwnd_,
                         L(i18n::S::DlgSilentAdminBody),
                         L(i18n::S::DlgSilentAdminTitle),
-                        MB_YESNO | MB_ICONINFORMATION);
+                        MB_YESNO | MB_ICONINFORMATION | MB_DEFBUTTON2);
                     if (ans != IDYES) return;
                 }
 
+                // Close any client SHM/event handles synchronously BEFORE restarting/switching the service
+                core::close_telemetry_service_client_now();
                 auto res = core::set_permanent_admin_mode(target, hwnd_);
-                telemetry_svc_enabled_ = core::is_telemetry_service_installed() && core::is_telemetry_service_running();
-                silent_admin_enabled_ = core::is_silent_admin_task_enabled();
-                core::reset_telemetry_service_client();
-                show_toast(res.message, !res.ok);
+                refresh_admin_settings_state();
+                show_toast(res.message, !res.ok && res.win32_error != ERROR_CANCELLED);
                 trigger_immediate_sample();
                 InvalidateRect(hwnd_, nullptr, FALSE);
                 return;
             }
+
+            case HitToggleShowAdminBanner:
+                net_admin_banner_dismissed_ = !net_admin_banner_dismissed_;
+                i18n::save_pref_u32(L"HideNetAdminBanner", net_admin_banner_dismissed_ ? 1u : 0u);
+                InvalidateRect(hwnd_, nullptr, FALSE);
+                return;
 
             case HitOpenAdminSettings: {
                 switch_page(NavPage::Settings, false);
@@ -4236,23 +4278,24 @@ void AppWindow::draw_processes_page(const theme::SemanticTheme& t, RectF area) {
     y += 36.0f;
 
     // Dismissible non-admin banner when kernel ETW per-process network/disk telemetry is unavailable
-    if (hw_specs_.pid_net_requires_admin && proc_col_vis_[5] && !net_admin_banner_dismissed_) {
+    if (hw_specs_.pid_net_requires_admin && !net_admin_banner_dismissed_) {
         const RectF br = make_rect(area.left, y, area.right, y + 30.0f);
         const float btn_top = br.top + 4.0f;
         const float btn_bot = br.bottom - 4.0f;
         const RectF x_r = make_rect(br.right - 26.0f, btn_top, br.right - 4.0f, btn_bot);
 
+        // Prioritize primary action ("Open Settings") + close button on narrow windows; drop "Don't show again" first
         const wchar_t* dont_lbl = L(i18n::S::BtnDontShowAgain);
         const float dont_w = std::ceil(renderer_.measure_text_width(dont_lbl, FontStyle::Small)) + 16.0f;
-        const RectF dont_r = make_rect(x_r.left - 4.0f - dont_w, btn_top, x_r.left - 4.0f, btn_bot);
-
         const wchar_t* cfg_lbl = L(i18n::S::BtnOpenAdminSettings);
         const float cfg_w = std::ceil(renderer_.measure_text_width(cfg_lbl, FontStyle::SmallBold)) + 18.0f;
-        const RectF cfg_r = make_rect(dont_r.left - 6.0f - cfg_w, btn_top, dont_r.left - 6.0f, btn_bot);
 
-        const bool show_dont = (dont_r.left > br.left + 84.0f);
-        const bool show_cfg = show_dont && (cfg_r.left > br.left + 120.0f);
-        const float text_right = show_cfg ? (cfg_r.left - 8.0f) : (show_dont ? (dont_r.left - 8.0f) : (x_r.left - 6.0f));
+        const bool show_dont = (x_r.left - 10.0f - dont_w - cfg_w > br.left + 120.0f);
+        const RectF dont_r = make_rect(x_r.left - 4.0f - dont_w, btn_top, x_r.left - 4.0f, btn_bot);
+        const float cfg_right = show_dont ? (dont_r.left - 6.0f) : (x_r.left - 6.0f);
+        const RectF cfg_r = make_rect(cfg_right - cfg_w, btn_top, cfg_right, btn_bot);
+        const bool show_cfg = (cfg_r.left > br.left + 72.0f);
+        const float text_right = show_cfg ? (cfg_r.left - 8.0f) : (x_r.left - 6.0f);
 
         const bool x_hov = point_in_rect(hover_x_, hover_y_, x_r);
         const bool dont_hov = show_dont && !x_hov && point_in_rect(hover_x_, hover_y_, dont_r);
@@ -6136,6 +6179,15 @@ void AppWindow::draw_services_page(const theme::SemanticTheme& t, RectF area) {
                             static_cast<float>(filtered_service_idx_.size()) * kRowHeight, vh);
 }
 
+void AppWindow::refresh_admin_settings_state() {
+    svc_installed_ = core::is_telemetry_service_installed();
+    telemetry_svc_enabled_ = svc_installed_ && core::is_telemetry_service_running();
+    svc_etw_state_ = core::query_telemetry_service_etw_state();
+    silent_admin_task_state_ = core::query_silent_admin_task_state();
+    silent_admin_enabled_ = (silent_admin_task_state_ == core::TaskQueryState::Ready) ||
+                            (silent_admin_task_state_ == core::TaskQueryState::Unknown && core::is_silent_admin_task_enabled());
+}
+
 // =================================================================================================
 // PAGE 8: SETTINGS (Redesigned 6-Section Fluent 2 + Toggle Switches + Custom Hotkeys + Adaptive!)
 // =================================================================================================
@@ -6146,6 +6198,12 @@ void AppWindow::draw_settings_page(const theme::SemanticTheme& t, RectF area) {
     const float vh = std::max(1.0f, list_viewport_.height());
     const float max_w = std::min(820.0f, list_viewport_.width());
     const float x0 = list_viewport_.left;
+
+    // Pre-scroll on frame 1 to Section 6 heading (never clips the title on 480 DIP minimum-height windows)
+    if (scroll_settings_to_bottom_) {
+        const float max_s = std::max(0.0f, last_settings_total_h_ - vh);
+        scroll_offset_ = std::min(max_s, std::max(0.0f, last_settings_sec6_y_ - 8.0f));
+    }
 
     renderer_.push_clip(list_viewport_);
     float y = list_viewport_.top - scroll_offset_;
@@ -6407,8 +6465,10 @@ void AppWindow::draw_settings_page(const theme::SemanticTheme& t, RectF area) {
     }
 
     // ── Section 6: 管理员权限 (Administrator Privileges: Temporary vs Mutually Exclusive Permanent) ──
+    float sec6_rel_y = (y - start_y) + 10.0f;
     {
         y += 10.0f;
+        sec6_rel_y = y - start_y;
         constexpr float kHdrH = 28.0f;
         constexpr float kTempCardH = 72.0f;
         constexpr float kPermHdrH = 54.0f;
@@ -6421,17 +6481,22 @@ void AppWindow::draw_settings_page(const theme::SemanticTheme& t, RectF area) {
             QueryPerformanceCounter(&now);
             const double el_ms = static_cast<double>(now.QuadPart - admin_highlight_start_qpc_) / anim_qpc_freq_ms_;
             if (el_ms >= 0.0 && el_ms < 1700.0) {
-                const float norm = static_cast<float>(el_ms / 1700.0);
-                const float b2 = norm * 2.0f;
-                const float beat = b2 - static_cast<float>(static_cast<int>(b2));
-                const float arch = 4.0f * beat * (1.0f - beat);
-                pulse = arch * arch * (1.0f - 0.25f * norm);
+                if (!animations_enabled_) {
+                    // Respect reduced-motion preference: calm static emphasis border without flashing
+                    pulse = 0.65f;
+                } else {
+                    const float norm = static_cast<float>(el_ms / 1700.0);
+                    const float b2 = norm * 2.0f;
+                    const float beat = b2 - static_cast<float>(static_cast<int>(b2));
+                    const float arch = 4.0f * beat * (1.0f - beat);
+                    pulse = arch * arch * (1.0f - 0.25f * norm);
+                }
             }
         }
         const theme::Color pulse_wash = theme::with_alpha(t.accent, 0.14f * pulse);
         const theme::Color pulse_ring = theme::with_alpha(t.accent, 0.90f * pulse);
 
-        // Section heading + live status badge
+        // Section heading + live status badge reflecting true token & service ETW health
         const RectF hdr_r = make_rect(x0 + 2.0f, y, x0 + max_w, y + 24.0f);
         if (hdr_r.bottom >= list_viewport_.top && hdr_r.top <= list_viewport_.bottom) {
             const float title_x = (pulse > 0.01f) ? (x0 + 10.0f) : (x0 + 2.0f);
@@ -6444,13 +6509,28 @@ void AppWindow::draw_settings_page(const theme::SemanticTheme& t, RectF area) {
             renderer_.draw_text(sec_lbl, make_rect(title_x, y, title_x + sec_w + 4.0f, y + 24.0f),
                                 pulse > 0.15f ? t.accent : t.text_primary, FontStyle::Heading);
 
-            const wchar_t* badge_lbl = is_admin_
-                                           ? L(i18n::S::AdminStatusElevated)
-                                           : (telemetry_svc_enabled_ ? L(i18n::S::AdminStatusSvcActive) : L(i18n::S::AdminStatusStandard));
-            const theme::Color badge_fg = (is_admin_ || telemetry_svc_enabled_) ? t.ok : t.text_secondary;
-            const theme::Color badge_bg = (is_admin_ || telemetry_svc_enabled_)
-                                              ? theme::blend_over(theme::with_alpha(t.ok, 0.14f), t.surface_card)
-                                              : t.surface_subtle;
+            const wchar_t* badge_lbl = L(i18n::S::AdminStatusStandard);
+            theme::Color badge_fg = t.text_secondary;
+            theme::Color badge_bg = t.surface_subtle;
+            if (is_admin_) {
+                badge_lbl = L(i18n::S::AdminStatusElevated);
+                badge_fg = t.ok;
+                badge_bg = theme::blend_over(theme::with_alpha(t.ok, 0.14f), t.surface_card);
+            } else if (telemetry_svc_enabled_) {
+                if (svc_etw_state_ == core::TelemetryEtwState::Failed) {
+                    badge_lbl = L(i18n::S::AdminStatusSvcFailed);
+                    badge_fg = t.danger;
+                    badge_bg = theme::blend_over(theme::with_alpha(t.danger, 0.14f), t.surface_card);
+                } else {
+                    badge_lbl = L(i18n::S::AdminStatusSvcActive);
+                    badge_fg = t.ok;
+                    badge_bg = theme::blend_over(theme::with_alpha(t.ok, 0.14f), t.surface_card);
+                }
+            } else if (svc_installed_) {
+                badge_lbl = L(i18n::S::AdminStatusSvcStopped);
+                badge_fg = t.warn;
+                badge_bg = theme::blend_over(theme::with_alpha(t.warn, 0.14f), t.surface_card);
+            }
             const float badge_w = std::ceil(renderer_.measure_text_width(badge_lbl, FontStyle::SmallBold)) + 16.0f;
             const float bx = title_x + sec_w + 12.0f;
             if (bx + badge_w <= x0 + max_w) {
@@ -6493,7 +6573,7 @@ void AppWindow::draw_settings_page(const theme::SemanticTheme& t, RectF area) {
                                     t.text_muted, FontStyle::Small);
                 renderer_.draw_line(r.left + 14.0f, r.top + kPermHdrH, r.right - 14.0f, r.top + kPermHdrH, t.border_subtle, 1.0f);
 
-                const int active_perm = telemetry_svc_enabled_ ? 1 : (silent_admin_enabled_ ? 2 : 0);
+                const int active_perm = svc_installed_ ? 1 : (silent_admin_enabled_ ? 2 : 0);
                 static constexpr i18n::S kOptTitle[3] = {
                     i18n::S::SetAdminPermOffTitle, i18n::S::SetSvcHelperTitle, i18n::S::SetSilentAdminTitle};
                 static constexpr i18n::S kOptDesc[3] = {
@@ -6502,9 +6582,12 @@ void AppWindow::draw_settings_page(const theme::SemanticTheme& t, RectF area) {
                 float ry = r.top + kPermHdrH + 4.0f;
                 for (int i = 0; i < 3; ++i) {
                     const RectF row_r = make_rect(r.left + 8.0f, ry, r.right - 8.0f, ry + kRadioRowH - 4.0f);
+                    const bool disabled_opt =
+                        (i == 1 && !os_supports_etw_) ||
+                        (i == 2 && account_elev_kind_ == core::AccountElevationKind::StandardUser);
                     const bool sel = (active_perm == i);
-                    const bool hov = point_in_rect(hover_x_, hover_y_, row_r);
-                    const bool prs = is_pressed(HitSetPermAdminMode, i);
+                    const bool hov = !disabled_opt && point_in_rect(hover_x_, hover_y_, row_r);
+                    const bool prs = !disabled_opt && is_pressed(HitSetPermAdminMode, i);
 
                     if (sel || hov || prs) {
                         const theme::Color rbg = prs ? theme::blend_over(theme::with_alpha(t.accent, 0.14f), t.surface_card)
@@ -6528,24 +6611,36 @@ void AppWindow::draw_settings_page(const theme::SemanticTheme& t, RectF area) {
                         renderer_.stroke_rounded_rect(outer_c, 9.0f, hov ? t.accent : t.text_muted, 1.35f);
                     }
 
-                    renderer_.draw_text(L(kOptTitle[i]), make_rect(row_r.left + 38.0f, row_r.top + 6.0f, row_r.right - 12.0f, row_r.top + 26.0f),
-                                        t.text_primary, sel ? FontStyle::BodyMedium : FontStyle::Body);
-                    renderer_.draw_text(L(kOptDesc[i]), make_rect(row_r.left + 38.0f, row_r.top + 27.0f, row_r.right - 12.0f, row_r.bottom - 5.0f),
+                    std::wstring title_txt = L(kOptTitle[i]);
+                    if (i == 2 && account_elev_kind_ == core::AccountElevationKind::StandardUser) {
+                        title_txt += L(i18n::S::SetAdminStdAcctNote);
+                    }
+                    const wchar_t* desc_txt = (i == 1 && !os_supports_etw_) ? L(i18n::S::MsgSvcWin8Required) : L(kOptDesc[i]);
+                    renderer_.draw_text(title_txt, make_rect(row_r.left + 38.0f, row_r.top + 6.0f, row_r.right - 12.0f, row_r.top + 26.0f),
+                                        disabled_opt ? t.text_muted : t.text_primary, sel ? FontStyle::BodyMedium : FontStyle::Body);
+                    renderer_.draw_text(desc_txt, make_rect(row_r.left + 38.0f, row_r.top + 27.0f, row_r.right - 12.0f, row_r.bottom - 5.0f),
                                         t.text_muted, FontStyle::Small);
                     add_hit(row_r, HitSetPermAdminMode, i);
                     ry += kRadioRowH;
                 }
                 if (pulse > 0.01f) renderer_.stroke_rounded_rect(r, 8.0f, pulse_ring, 2.0f);
             }
-            y += kPermCardH + 10.0f;
+            y += kPermCardH + 8.0f;
         }
+
+        // Recovery toggle for Processes page non-admin elevation banner
+        draw_toggle_row(L(i18n::S::SetAdminShowBannerTitle), L(i18n::S::SetAdminShowBannerDesc),
+                        !net_admin_banner_dismissed_, HitToggleShowAdminBanner);
     }
 
     renderer_.pop_clip();
     const float total_h = y - start_y;
+    last_settings_total_h_ = total_h;
+    last_settings_sec6_y_ = sec6_rel_y;
     if (scroll_settings_to_bottom_) {
         scroll_settings_to_bottom_ = false;
-        const float target_scroll = std::max(0.0f, total_h - vh);
+        const float max_s = std::max(0.0f, total_h - vh);
+        const float target_scroll = std::min(max_s, std::max(0.0f, sec6_rel_y - 8.0f));
         if (std::fabs(scroll_offset_ - target_scroll) > 1.0f) {
             scroll_offset_ = target_scroll;
             InvalidateRect(hwnd_, nullptr, FALSE);

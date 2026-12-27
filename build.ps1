@@ -48,6 +48,7 @@ $optFlags = if ($Release) {
         @("-Oz", "-DNDEBUG") + $archFlags + @(
           "-fno-exceptions", "-fno-rtti", "-fno-threadsafe-statics",
           "-fno-unwind-tables", "-fno-asynchronous-unwind-tables", "-fno-ident",
+          "-fomit-frame-pointer", "-fno-semantic-interposition",
           "-ffunction-sections", "-fdata-sections", "-fmerge-all-constants", "-s",
           "-Wl,--gc-sections", "-Wl,--strip-all", "-Wl,--build-id=none",
           "-Xlinker", "--stack", "-Xlinker", "524288,16384")
