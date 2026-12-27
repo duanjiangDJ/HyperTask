@@ -9,6 +9,7 @@
 // - Fully language-adaptive controls (zh-CN / zh-TW / en-US / ja-JP, auto system default)
 // - Redesigned Fluent 2 Settings with modern toggle switches, customizable hotkeys, and official TaskMgr replacement
 
+#include "../core/auto_updater.hpp"
 #include "../core/nt_engine.hpp"
 #include "../core/process_model.hpp"
 #include "../core/process_ops.hpp"
@@ -221,6 +222,7 @@ private:
     [[nodiscard]] bool is_selected_explorer() const noexcept;
     void show_toast(const std::string& msg, bool is_error = false);
     void reset_table_columns(bool details_table);
+    void set_search_focused(bool focused) noexcept;
     [[nodiscard]] float current_rail_width() const noexcept;
 
     // System tray & window flags
@@ -276,6 +278,9 @@ private:
     core::ProcessMetaCache meta_cache_{};
     core::AppIdentityCache id_cache_{};
     core::AppHistoryTracker app_history_{};
+    core::AutoUpdater updater_{};
+    bool auto_update_enabled_ = true;
+    bool update_ready_toasted_ = false;
 
     // Collapsible process groups (used in BOTH Grouped and Flat modes!)
     ProcessViewMode proc_view_mode_ = ProcessViewMode::Grouped;
@@ -448,6 +453,12 @@ private:
     uint32_t pressed_hit_extra_ = 0;
 
     bool search_focused_ = false;
+    bool ime_associated_ = false;
+    uint32_t last_rail_proc_cnt_ = 0xFFFFFFFFu;
+    int last_rail_cpu_int_ = -1;
+    int last_tray_cpu_int_ = -1;
+    int last_tray_mem_int_ = -1;
+    int last_tray_gpu_int_ = -1;
     uint32_t selected_pid_ = 0;
     float hover_x_ = -1.0f;
     float hover_y_ = -1.0f;

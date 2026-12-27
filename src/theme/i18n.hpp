@@ -462,6 +462,25 @@ enum class S : uint16_t {
     MsgSvcStoppedFmt,
     MsgSvcRestartedFmt,
 
+    // Per-process network admin hint & Auto-updater
+    NetAdminBanner,
+    SetAutoUpdateTitle,
+    SetAutoUpdateDesc,
+    UpdateCurrentVerFmt,
+    UpdateStatusIdle,
+    UpdateStatusChecking,
+    UpdateStatusUpToDate,
+    UpdateStatusDownloadingFmt,
+    UpdateStatusReadyFmt,
+    UpdateStatusReadyAdminFmt,
+    UpdateStatusFailed,
+    BtnCheckUpdate,
+    BtnApplyUpdateNow,
+    ToastUpdateChecking,
+    ToastUpdateReadyFmt,
+    ToastAutoUpdateOn,
+    ToastAutoUpdateOff,
+
     Count
 };
 

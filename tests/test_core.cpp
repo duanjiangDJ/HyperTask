@@ -1,3 +1,4 @@
+#include "../src/core/auto_updater.hpp"
 #include "../src/core/nt_engine.hpp"
 #include "../src/core/process_model.hpp"
 #include "../src/core/process_ops.hpp"
@@ -468,6 +469,104 @@ static void test_tcp_estats_sanity() {
     CHECK(valid && bps == 100'000ULL, "compute_tcp_estats_conn_bps handles independent in/out reset without underflow");
 }
 
+static void test_etw_net_parser() {
+    static constexpr GUID kTcpIp = {0x9a280ac0, 0xc8e0, 0x11d1, {0x84, 0xe2, 0x00, 0xc0, 0x4f, 0xb9, 0x98, 0xa2}};
+    static constexpr GUID kUdpIp = {0xbf3a50c5, 0xa9c9, 0x4988, {0xa0, 0x05, 0x2d, 0xf0, 0xb7, 0xc8, 0x0f, 0x80}};
+    static constexpr GUID kOther = {0x11111111, 0x2222, 0x3333, {0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb}};
+
+    uint32_t pid = 0, bytes = 0;
+
+    // 1. Valid TCPv4 Recv (192.168.1.10 <- 1.1.1.1)
+    uint8_t v4[20]{};
+    const uint32_t p1 = 4242, sz1 = 65536;
+    const uint32_t d1 = 0x0A01A8C0u; // 192.168.1.10
+    const uint32_t s1 = 0x01010101u; // 1.1.1.1
+    std::memcpy(v4 + 0, &p1, 4);
+    std::memcpy(v4 + 4, &sz1, 4);
+    std::memcpy(v4 + 8, &d1, 4);
+    std::memcpy(v4 + 12, &s1, 4);
+    CHECK(parse_etw_net_event(kTcpIp, 11, v4, sizeof(v4), pid, bytes) && pid == 4242 && bytes == 65536,
+          "parse_etw_net_event parses valid TCPv4 Recv event");
+
+    // 2. Valid UDPv4 Send (HTTP/3 QUIC!)
+    CHECK(parse_etw_net_event(kUdpIp, 10, v4, sizeof(v4), pid, bytes) && pid == 4242 && bytes == 65536,
+          "parse_etw_net_event parses valid UDPv4/QUIC Send event");
+
+    // 3. IPv4 pure loopback (127.0.0.1 <-> 127.0.0.1) must be skipped
+    uint8_t v4_lb[20]{};
+    const uint32_t lb4 = 0x0100007Fu; // 127.0.0.1
+    std::memcpy(v4_lb + 0, &p1, 4);
+    std::memcpy(v4_lb + 4, &sz1, 4);
+    std::memcpy(v4_lb + 8, &lb4, 4);
+    std::memcpy(v4_lb + 12, &lb4, 4);
+    CHECK(!parse_etw_net_event(kTcpIp, 10, v4_lb, sizeof(v4_lb), pid, bytes),
+          "parse_etw_net_event skips pure IPv4 loopback (127.0.0.1 <-> 127.0.0.1)");
+
+    // 4. Valid UDPv6 Recv & IPv6 loopback skip
+    uint8_t v6[44]{};
+    std::memcpy(v6 + 0, &p1, 4);
+    std::memcpy(v6 + 4, &sz1, 4);
+    v6[8] = 0x26; v6[24] = 0x24; // non-loopback global IPv6
+    CHECK(parse_etw_net_event(kUdpIp, 27, v6, sizeof(v6), pid, bytes) && pid == 4242 && bytes == 65536,
+          "parse_etw_net_event parses valid UDPv6 Recv event");
+
+    uint8_t v6_lb[44]{};
+    std::memcpy(v6_lb + 0, &p1, 4);
+    std::memcpy(v6_lb + 4, &sz1, 4);
+    v6_lb[8 + 15] = 1;
+    v6_lb[24 + 15] = 1;
+    CHECK(!parse_etw_net_event(kTcpIp, 26, v6_lb, sizeof(v6_lb), pid, bytes),
+          "parse_etw_net_event skips pure IPv6 loopback (::1 <-> ::1)");
+
+    // 5. Rejects unknown provider, PID <= 4, and corrupt >16MB size
+    CHECK(!parse_etw_net_event(kOther, 10, v4, sizeof(v4), pid, bytes),
+          "parse_etw_net_event rejects non-network ETW providers");
+    const uint32_t bad_sz = 32u * 1024u * 1024u;
+    std::memcpy(v4 + 4, &bad_sz, 4);
+    CHECK(!parse_etw_net_event(kTcpIp, 10, v4, sizeof(v4), pid, bytes),
+          "parse_etw_net_event rejects corrupt >16MB packet size");
+}
+
+static void test_auto_updater_helpers() {
+    CHECK(compare_semver("v1.6.0", "1.5.1") > 0, "compare_semver: v1.6.0 > 1.5.1");
+    CHECK(compare_semver("1.5.1", "v1.5.1") == 0, "compare_semver: 1.5.1 == v1.5.1");
+    CHECK(compare_semver("1.10.0", "1.9.9") > 0, "compare_semver: 1.10.0 > 1.9.9");
+    CHECK(compare_semver("1.5.0", "1.5.1") < 0, "compare_semver: 1.5.0 < 1.5.1 (downgrade guard)");
+
+    const std::string fake_json =
+        R"({"tag_name":"v1.6.0","assets":[)"
+        R"({"browser_download_url":"https://github.com/duanjiangDJ/HyperTask/releases/download/v1.6.0/HyperTask-win-x64.exe"},)"
+        R"({"browser_download_url":"https://github.com/duanjiangDJ/HyperTask/releases/download/v1.6.0/HyperTask-win-x86.exe"},)"
+        R"({"browser_download_url":"https://github.com/duanjiangDJ/HyperTask/releases/download/v1.6.0/HyperTask-win-arm64.exe"},)"
+        R"({"browser_download_url":"https://github.com/duanjiangDJ/HyperTask/releases/download/v1.6.0/SHA256SUMS.txt"}]})";
+    std::string ver, exe_url, sums_url;
+    CHECK(parse_github_release_json(fake_json, "HyperTask-win-x64.exe", ver, exe_url, sums_url) &&
+              ver == "1.6.0" && exe_url.ends_with("/HyperTask-win-x64.exe") && sums_url.ends_with("/SHA256SUMS.txt"),
+          "parse_github_release_json extracts version, x64 exe URL, and SHA256SUMS URL");
+
+    const std::string fake_http_json =
+        R"({"tag_name":"v1.6.0","assets":[)"
+        R"({"browser_download_url":"http://evil.example/HyperTask-win-x64.exe"},)"
+        R"({"browser_download_url":"https://github.com/duanjiangDJ/HyperTask/releases/download/v1.6.0/SHA256SUMS.txt"}]})";
+    CHECK(!parse_github_release_json(fake_http_json, "HyperTask-win-x64.exe", ver, exe_url, sums_url),
+          "parse_github_release_json rejects insecure non-HTTPS asset URLs");
+
+    const std::string fake_sums =
+        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef  HyperTask-win-x86.exe\r\n"
+        "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD  HyperTask-win-x64.exe\n";
+    std::string hex;
+    CHECK(parse_sha256sums_line(fake_sums, "HyperTask-win-x64.exe", hex) &&
+              hex == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+          "parse_sha256sums_line extracts and normalizes lowercase 64-hex digest");
+
+    // Standard FIPS 180-4 SHA-256 test vector: sha256("abc")
+    const uint8_t abc[3] = {'a', 'b', 'c'};
+    std::string digest;
+    CHECK(compute_sha256_bytes(abc, 3, digest) &&
+              digest == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+          "compute_sha256_bytes matches FIPS 180-4 SHA-256('abc') vector via advapi32 CryptoAPI");
+}
+
 int main() {
     std::cout << "=== HyperTask Core Unit Test Suite ===\n";
     test_v9_i18n_identity_and_lazy_dlls();
@@ -475,6 +574,8 @@ int main() {
     test_nt_engine_live();
     test_hardware_and_app_history();
     test_tcp_estats_sanity();
+    test_etw_net_parser();
+    test_auto_updater_helpers();
     test_process_model_and_ops();
 
     if (g_failures == 0) {

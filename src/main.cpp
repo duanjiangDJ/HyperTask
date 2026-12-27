@@ -1,3 +1,4 @@
+#include "core/auto_updater.hpp"
 #include "core/process_ops.hpp"
 #include "core/win_compat.hpp"
 #include "ui/app_window.hpp"
@@ -100,6 +101,12 @@ int main() {
             initial_tab = static_cast<int>(args[++i][0] - L'0');
             continue;
         }
+    }
+
+    // Atomic next-launch self-update swap (runs BEFORE single-instance check or window creation;
+    // skips during --bench-startup so benchmark timings stay unaffected).
+    if (bench_out.empty() && ht::core::try_apply_staged_update_on_startup(GetCommandLineW())) {
+        return 0;
     }
 
     // Single-instance activation: when opened via Ctrl+Shift+Esc / Taskbar / taskmgr while already running,

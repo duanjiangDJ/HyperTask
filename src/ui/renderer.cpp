@@ -400,7 +400,17 @@ void Renderer::set_gpu_graphs_wanted(bool want_gpu) noexcept {
     }
 }
 
+void Renderer::clear_cached_chart_geos() noexcept {
+    for (auto& g : d2d_chart_geos_) {
+        if (g.area_geo) { static_cast<ID2D1PathGeometry*>(g.area_geo)->Release(); g.area_geo = nullptr; }
+        if (g.line_geo) { static_cast<ID2D1PathGeometry*>(g.line_geo)->Release(); g.line_geo = nullptr; }
+        if (g.sec_geo) { static_cast<ID2D1PathGeometry*>(g.sec_geo)->Release(); g.sec_geo = nullptr; }
+    }
+    d2d_chart_geos_.clear();
+}
+
 void Renderer::release_gpu_resources() noexcept {
+    clear_cached_chart_geos();
     if (d2d_grad_brush_) {
         static_cast<ID2D1LinearGradientBrush*>(d2d_grad_brush_)->Release();
         d2d_grad_brush_ = nullptr;
@@ -574,8 +584,8 @@ void Renderer::render_chart_cmd_cpu(const SmoothChartCmd& cmd, float frac) {
     const float step_x = px_w / static_cast<float>(std::max<uint16_t>(1, cmd.visible_intervals));
 
     if (show_grid || is_mini) {
-        HPEN gpen = CreatePen(PS_SOLID, 1, cmd.grid_color.to_colorref());
-        HGDIOBJ old_p = SelectObject(mem_dc_, gpen);
+        HGDIOBJ old_p = SelectObject(mem_dc_, GetStockObject(DC_PEN));
+        SetDCPenColor(mem_dc_, cmd.grid_color.to_colorref());
         if (is_mini) {
             const int mid_y = static_cast<int>(std::lround(px_t + px_h * 0.5f));
             MoveToEx(mem_dc_, bl, mid_y, nullptr);
@@ -603,7 +613,6 @@ void Renderer::render_chart_cmd_cpu(const SmoothChartCmd& cmd, float frac) {
             }
         }
         SelectObject(mem_dc_, old_p);
-        DeleteObject(gpen);
     }
 
     if (cmd.count >= 2) {
@@ -719,18 +728,17 @@ void Renderer::render_chart_cmd_cpu(const SmoothChartCmd& cmd, float frac) {
 
     RestoreDC(mem_dc_, saved);
 
-    // Subtle crisp plot border
-    HPEN bpen = CreatePen(PS_SOLID, 1, cmd.border_color.to_colorref());
-    HGDIOBJ old_bp = SelectObject(mem_dc_, bpen);
+    // Subtle crisp plot border (reuses DC_PEN -> zero CreatePen/DeleteObject churn!)
+    HGDIOBJ old_bp = SelectObject(mem_dc_, GetStockObject(DC_PEN));
+    SetDCPenColor(mem_dc_, cmd.border_color.to_colorref());
     HGDIOBJ old_bb = SelectObject(mem_dc_, GetStockObject(NULL_BRUSH));
     const int rad = std::max(1, px(2.0f) * 2);
     RoundRect(mem_dc_, bl, bt, br, bb, rad, rad);
     SelectObject(mem_dc_, old_bb);
     SelectObject(mem_dc_, old_bp);
-    DeleteObject(bpen);
 }
 
-void Renderer::render_chart_cmd_gpu(const SmoothChartCmd& cmd, float frac) {
+void Renderer::render_chart_cmd_gpu(size_t cmd_idx, const SmoothChartCmd& cmd, float frac) {
     auto* factory = static_cast<ID2D1Factory*>(d2d_factory_);
     auto* rt = static_cast<ID2D1HwndRenderTarget*>(d2d_rt_);
     auto* brush = static_cast<ID2D1SolidColorBrush*>(d2d_brush_);
@@ -789,150 +797,180 @@ void Renderer::render_chart_cmd_gpu(const SmoothChartCmd& cmd, float frac) {
         }
     }
 
-    // 3. Hardware sub-pixel anti-aliased gradient area + monotone cubic Bezier primary & dashed secondary curves
+    // 3. Cached per-sample GPU PathGeometry + hardware horizontal translation:
+    //    Built ONCE per telemetry sample (1 Hz) at frac=0, then replayed across all 60-240 Hz VSync frames
+    //    via Matrix3x2F::Translation(-use_frac * step_x, 0) -> 0 Bezier math & 0 COM allocs on smooth frames!
     if (cmd.count >= 2) {
-        const size_t cap = std::min<size_t>(cmd.count, core::kHistoryCapacity);
-        const float shift_x = smooth ? ((1.0f - use_frac) * step_x) : 0.0f;
-        const float start_x = px_r - step_x * static_cast<float>(cap - 1) + shift_x;
+        if (d2d_chart_geos_.size() <= cmd_idx) d2d_chart_geos_.resize(cmd_idx + 1);
+        CachedChartGeo& cache = d2d_chart_geos_[cmd_idx];
 
-        float xs[core::kHistoryCapacity];
-        float ys[core::kHistoryCapacity];
-        D2D1_POINT_2F pts[core::kHistoryCapacity];
-        for (size_t i = 0; i < cap; ++i) {
-            xs[i] = start_x + step_x * static_cast<float>(i);
-            ys[i] = px_b - cmd.norm_vals[i] * (px_h - 1.0f);
-            pts[i] = D2D1::Point2F(xs[i], ys[i]);
+        if (!cache.area_geo && !cache.line_geo) {
+            cache.step_x = step_x;
+            const size_t cap = std::min<size_t>(cmd.count, core::kHistoryCapacity);
+            const float base_shift_x = smooth ? step_x : 0.0f;
+            const float start_x = px_r - step_x * static_cast<float>(cap - 1) + base_shift_x;
+
+            float xs[core::kHistoryCapacity];
+            float ys[core::kHistoryCapacity];
+            D2D1_POINT_2F pts[core::kHistoryCapacity];
+            for (size_t i = 0; i < cap; ++i) {
+                xs[i] = start_x + step_x * static_cast<float>(i);
+                ys[i] = px_b - cmd.norm_vals[i] * (px_h - 1.0f);
+                pts[i] = D2D1::Point2F(xs[i], ys[i]);
+            }
+            CubicSeg2F bsegs[core::kHistoryCapacity];
+            const size_t bseg_cnt = (smooth && cap >= 3) ? build_monotone_cubic_beziers(xs, ys, cap, px_t, px_b, bsegs) : 0;
+
+            ID2D1PathGeometry* area_geo = nullptr;
+            if (SUCCEEDED(factory->CreatePathGeometry(&area_geo)) && area_geo) {
+                ID2D1GeometrySink* sink = nullptr;
+                if (SUCCEEDED(area_geo->Open(&sink)) && sink) {
+                    sink->BeginFigure(D2D1::Point2F(pts[0].x, px_b), D2D1_FIGURE_BEGIN_FILLED);
+                    sink->AddLine(pts[0]);
+                    if (bseg_cnt > 0) {
+                        for (size_t i = 0; i < bseg_cnt; ++i) {
+                            sink->AddBezier(D2D1::BezierSegment(
+                                D2D1::Point2F(bsegs[i].c1x, bsegs[i].c1y),
+                                D2D1::Point2F(bsegs[i].c2x, bsegs[i].c2y),
+                                D2D1::Point2F(bsegs[i].p2x, bsegs[i].p2y)));
+                        }
+                    } else if (cap > 1) {
+                        sink->AddLines(pts + 1, static_cast<UINT32>(cap - 1));
+                    }
+                    sink->AddLine(D2D1::Point2F(pts[cap - 1].x, px_b));
+                    sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+                    sink->Close();
+                    sink->Release();
+                    cache.area_geo = area_geo;
+                } else {
+                    area_geo->Release();
+                }
+            }
+
+            ID2D1PathGeometry* line_geo = nullptr;
+            if (SUCCEEDED(factory->CreatePathGeometry(&line_geo)) && line_geo) {
+                ID2D1GeometrySink* sink = nullptr;
+                if (SUCCEEDED(line_geo->Open(&sink)) && sink) {
+                    sink->BeginFigure(pts[0], D2D1_FIGURE_BEGIN_HOLLOW);
+                    if (bseg_cnt > 0) {
+                        for (size_t i = 0; i < bseg_cnt; ++i) {
+                            sink->AddBezier(D2D1::BezierSegment(
+                                D2D1::Point2F(bsegs[i].c1x, bsegs[i].c1y),
+                                D2D1::Point2F(bsegs[i].c2x, bsegs[i].c2y),
+                                D2D1::Point2F(bsegs[i].p2x, bsegs[i].p2y)));
+                        }
+                    } else if (cap > 1) {
+                        sink->AddLines(pts + 1, static_cast<UINT32>(cap - 1));
+                    }
+                    sink->EndFigure(D2D1_FIGURE_END_OPEN);
+                    sink->Close();
+                    sink->Release();
+                    cache.line_geo = line_geo;
+                } else {
+                    line_geo->Release();
+                }
+            }
+
+            if (has_sec) {
+                const size_t scap = std::min<size_t>(cmd.sec_count, core::kHistoryCapacity);
+                const float s_start_x = px_r - step_x * static_cast<float>(scap - 1) + base_shift_x;
+                float sxs[core::kHistoryCapacity];
+                float sys[core::kHistoryCapacity];
+                D2D1_POINT_2F spts[core::kHistoryCapacity];
+                for (size_t i = 0; i < scap; ++i) {
+                    sxs[i] = s_start_x + step_x * static_cast<float>(i);
+                    sys[i] = px_b - cmd.sec_norm_vals[i] * (px_h - 1.0f);
+                    spts[i] = D2D1::Point2F(sxs[i], sys[i]);
+                }
+                CubicSeg2F sbsegs[core::kHistoryCapacity];
+                const size_t sb_cnt = (smooth && scap >= 3) ? build_monotone_cubic_beziers(sxs, sys, scap, px_t, px_b, sbsegs) : 0;
+                ID2D1PathGeometry* sgeo = nullptr;
+                if (SUCCEEDED(factory->CreatePathGeometry(&sgeo)) && sgeo) {
+                    ID2D1GeometrySink* sink = nullptr;
+                    if (SUCCEEDED(sgeo->Open(&sink)) && sink) {
+                        sink->BeginFigure(spts[0], D2D1_FIGURE_BEGIN_HOLLOW);
+                        if (sb_cnt > 0) {
+                            for (size_t i = 0; i < sb_cnt; ++i) {
+                                sink->AddBezier(D2D1::BezierSegment(
+                                    D2D1::Point2F(sbsegs[i].c1x, sbsegs[i].c1y),
+                                    D2D1::Point2F(sbsegs[i].c2x, sbsegs[i].c2y),
+                                    D2D1::Point2F(sbsegs[i].p2x, sbsegs[i].p2y)));
+                            }
+                        } else if (scap > 1) {
+                            sink->AddLines(spts + 1, static_cast<UINT32>(scap - 1));
+                        }
+                        sink->EndFigure(D2D1_FIGURE_END_OPEN);
+                        sink->Close();
+                        sink->Release();
+                        cache.sec_geo = sgeo;
+                    } else {
+                        sgeo->Release();
+                    }
+                }
+            }
         }
-        CubicSeg2F bsegs[core::kHistoryCapacity];
-        const size_t bseg_cnt = (smooth && cap >= 3) ? build_monotone_cubic_beziers(xs, ys, cap, px_t, px_b, bsegs) : 0;
 
         const D2D1_RECT_F inner_clip = D2D1::RectF(px_l, px_t, px_r, px_b);
         rt->PushAxisAlignedClip(inner_clip, D2D1_ANTIALIAS_MODE_ALIASED);
         rt->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
 
-        ID2D1PathGeometry* area_geo = nullptr;
-        ID2D1PathGeometry* line_geo = nullptr;
-        if (SUCCEEDED(factory->CreatePathGeometry(&area_geo)) && area_geo) {
-            ID2D1GeometrySink* sink = nullptr;
-            if (SUCCEEDED(area_geo->Open(&sink)) && sink) {
-                sink->BeginFigure(D2D1::Point2F(pts[0].x, px_b), D2D1_FIGURE_BEGIN_FILLED);
-                sink->AddLine(pts[0]);
-                if (bseg_cnt > 0) {
-                    for (size_t i = 0; i < bseg_cnt; ++i) {
-                        sink->AddBezier(D2D1::BezierSegment(
-                            D2D1::Point2F(bsegs[i].c1x, bsegs[i].c1y),
-                            D2D1::Point2F(bsegs[i].c2x, bsegs[i].c2y),
-                            D2D1::Point2F(bsegs[i].p2x, bsegs[i].p2y)));
-                    }
-                } else if (cap > 1) {
-                    sink->AddLines(pts + 1, static_cast<UINT32>(cap - 1));
-                }
-                sink->AddLine(D2D1::Point2F(pts[cap - 1].x, px_b));
-                sink->EndFigure(D2D1_FIGURE_END_CLOSED);
-                sink->Close();
-                sink->Release();
+        if (smooth && use_frac > 0.0f) {
+            rt->SetTransform(D2D1::Matrix3x2F::Translation(-use_frac * cache.step_x, 0.0f));
+        }
 
-                if (is_spark || is_mini) {
-                    brush->SetColor(to_d2d_color(cmd.top_grad));
-                    rt->FillGeometry(area_geo, brush);
-                } else {
-                    const uint32_t tk = cmd.top_grad.to_colorref();
-                    const uint32_t bk = cmd.bot_grad.to_colorref();
-                    if (!d2d_grad_brush_ || d2d_grad_top_key_ != tk || d2d_grad_bot_key_ != bk ||
-                        std::fabs(d2d_grad_t_ - px_t) > 0.5f || std::fabs(d2d_grad_b_ - px_b) > 0.5f) {
-                        if (d2d_grad_brush_) {
-                            static_cast<ID2D1LinearGradientBrush*>(d2d_grad_brush_)->Release();
-                            d2d_grad_brush_ = nullptr;
-                        }
-                        D2D1_GRADIENT_STOP stops[2] = {
-                            {0.0f, to_d2d_color(cmd.top_grad)},
-                            {1.0f, to_d2d_color(cmd.bot_grad)},
-                        };
-                        ID2D1GradientStopCollection* gsc = nullptr;
-                        if (SUCCEEDED(rt->CreateGradientStopCollection(stops, 2, &gsc)) && gsc) {
-                            ID2D1LinearGradientBrush* lgb = nullptr;
-                            if (SUCCEEDED(rt->CreateLinearGradientBrush(
-                                    D2D1::LinearGradientBrushProperties(D2D1::Point2F(0.0f, px_t), D2D1::Point2F(0.0f, px_b)),
-                                    gsc, &lgb)) && lgb) {
-                                d2d_grad_brush_ = lgb;
-                                d2d_grad_top_key_ = tk;
-                                d2d_grad_bot_key_ = bk;
-                                d2d_grad_t_ = px_t;
-                                d2d_grad_b_ = px_b;
-                            }
-                            gsc->Release();
-                        }
-                    }
+        if (cache.area_geo) {
+            auto* area_geo = static_cast<ID2D1PathGeometry*>(cache.area_geo);
+            if (is_spark || is_mini) {
+                brush->SetColor(to_d2d_color(cmd.top_grad));
+                rt->FillGeometry(area_geo, brush);
+            } else {
+                const uint32_t tk = cmd.top_grad.to_colorref();
+                const uint32_t bk = cmd.bot_grad.to_colorref();
+                if (!d2d_grad_brush_ || d2d_grad_top_key_ != tk || d2d_grad_bot_key_ != bk ||
+                    std::fabs(d2d_grad_t_ - px_t) > 0.5f || std::fabs(d2d_grad_b_ - px_b) > 0.5f) {
                     if (d2d_grad_brush_) {
-                        rt->FillGeometry(area_geo, static_cast<ID2D1LinearGradientBrush*>(d2d_grad_brush_));
+                        static_cast<ID2D1LinearGradientBrush*>(d2d_grad_brush_)->Release();
+                        d2d_grad_brush_ = nullptr;
                     }
-                }
-            }
-            area_geo->Release();
-        }
-
-        if (SUCCEEDED(factory->CreatePathGeometry(&line_geo)) && line_geo) {
-            ID2D1GeometrySink* sink = nullptr;
-            if (SUCCEEDED(line_geo->Open(&sink)) && sink) {
-                sink->BeginFigure(pts[0], D2D1_FIGURE_BEGIN_HOLLOW);
-                if (bseg_cnt > 0) {
-                    for (size_t i = 0; i < bseg_cnt; ++i) {
-                        sink->AddBezier(D2D1::BezierSegment(
-                            D2D1::Point2F(bsegs[i].c1x, bsegs[i].c1y),
-                            D2D1::Point2F(bsegs[i].c2x, bsegs[i].c2y),
-                            D2D1::Point2F(bsegs[i].p2x, bsegs[i].p2y)));
-                    }
-                } else if (cap > 1) {
-                    sink->AddLines(pts + 1, static_cast<UINT32>(cap - 1));
-                }
-                sink->EndFigure(D2D1_FIGURE_END_OPEN);
-                sink->Close();
-                sink->Release();
-                brush->SetColor(to_d2d_color(cmd.line_color));
-                rt->DrawGeometry(line_geo, brush, std::max(1.0f, cmd.stroke_px));
-            }
-            line_geo->Release();
-        }
-
-        if (has_sec) {
-            const size_t scap = std::min<size_t>(cmd.sec_count, core::kHistoryCapacity);
-            const float s_start_x = px_r - step_x * static_cast<float>(scap - 1) + shift_x;
-            float sxs[core::kHistoryCapacity];
-            float sys[core::kHistoryCapacity];
-            D2D1_POINT_2F spts[core::kHistoryCapacity];
-            for (size_t i = 0; i < scap; ++i) {
-                sxs[i] = s_start_x + step_x * static_cast<float>(i);
-                sys[i] = px_b - cmd.sec_norm_vals[i] * (px_h - 1.0f);
-                spts[i] = D2D1::Point2F(sxs[i], sys[i]);
-            }
-            CubicSeg2F sbsegs[core::kHistoryCapacity];
-            const size_t sb_cnt = (smooth && scap >= 3) ? build_monotone_cubic_beziers(sxs, sys, scap, px_t, px_b, sbsegs) : 0;
-            ID2D1PathGeometry* sgeo = nullptr;
-            if (SUCCEEDED(factory->CreatePathGeometry(&sgeo)) && sgeo) {
-                ID2D1GeometrySink* sink = nullptr;
-                if (SUCCEEDED(sgeo->Open(&sink)) && sink) {
-                    sink->BeginFigure(spts[0], D2D1_FIGURE_BEGIN_HOLLOW);
-                    if (sb_cnt > 0) {
-                        for (size_t i = 0; i < sb_cnt; ++i) {
-                            sink->AddBezier(D2D1::BezierSegment(
-                                D2D1::Point2F(sbsegs[i].c1x, sbsegs[i].c1y),
-                                D2D1::Point2F(sbsegs[i].c2x, sbsegs[i].c2y),
-                                D2D1::Point2F(sbsegs[i].p2x, sbsegs[i].p2y)));
+                    D2D1_GRADIENT_STOP stops[2] = {
+                        {0.0f, to_d2d_color(cmd.top_grad)},
+                        {1.0f, to_d2d_color(cmd.bot_grad)},
+                    };
+                    ID2D1GradientStopCollection* gsc = nullptr;
+                    if (SUCCEEDED(rt->CreateGradientStopCollection(stops, 2, &gsc)) && gsc) {
+                        ID2D1LinearGradientBrush* lgb = nullptr;
+                        if (SUCCEEDED(rt->CreateLinearGradientBrush(
+                                D2D1::LinearGradientBrushProperties(D2D1::Point2F(0.0f, px_t), D2D1::Point2F(0.0f, px_b)),
+                                gsc, &lgb)) && lgb) {
+                            d2d_grad_brush_ = lgb;
+                            d2d_grad_top_key_ = tk;
+                            d2d_grad_bot_key_ = bk;
+                            d2d_grad_t_ = px_t;
+                            d2d_grad_b_ = px_b;
                         }
-                    } else if (scap > 1) {
-                        sink->AddLines(spts + 1, static_cast<UINT32>(scap - 1));
+                        gsc->Release();
                     }
-                    sink->EndFigure(D2D1_FIGURE_END_OPEN);
-                    sink->Close();
-                    sink->Release();
-                    brush->SetColor(to_d2d_color(cmd.secondary_color));
-                    rt->DrawGeometry(sgeo, brush, std::max(1.0f, cmd.sec_stroke_px),
-                                     static_cast<ID2D1StrokeStyle*>(d2d_dash_style_));
                 }
-                sgeo->Release();
+                if (d2d_grad_brush_) {
+                    rt->FillGeometry(area_geo, static_cast<ID2D1LinearGradientBrush*>(d2d_grad_brush_));
+                }
             }
         }
 
+        if (cache.line_geo) {
+            brush->SetColor(to_d2d_color(cmd.line_color));
+            rt->DrawGeometry(static_cast<ID2D1PathGeometry*>(cache.line_geo), brush, std::max(1.0f, cmd.stroke_px));
+        }
+
+        if (cache.sec_geo) {
+            brush->SetColor(to_d2d_color(cmd.secondary_color));
+            rt->DrawGeometry(static_cast<ID2D1PathGeometry*>(cache.sec_geo), brush, std::max(1.0f, cmd.sec_stroke_px),
+                             static_cast<ID2D1StrokeStyle*>(d2d_dash_style_));
+        }
+
+        if (smooth && use_frac > 0.0f) {
+            rt->SetTransform(D2D1::Matrix3x2F::Identity());
+        }
         rt->PopAxisAlignedClip();
     }
 
@@ -966,9 +1004,10 @@ bool Renderer::present_gpu_frame(float frac, bool upload_base_gdi) {
     if (draw_sparks) last_spark_frac_ = frac;
 
     bool any_tooltip = false;
-    for (const auto& cmd : smooth_charts_) {
+    for (size_t ci = 0; ci < smooth_charts_.size(); ++ci) {
+        const auto& cmd = smooth_charts_[ci];
         if (!draw_sparks && ((cmd.flags & 2u) != 0)) continue;
-        render_chart_cmd_gpu(cmd, frac);
+        render_chart_cmd_gpu(ci, cmd, frac);
         if ((cmd.flags & 16u) != 0) any_tooltip = true;
     }
 
@@ -999,13 +1038,24 @@ bool Renderer::present_gpu_frame(float frac, bool upload_base_gdi) {
 
 bool Renderer::present_smooth_charts_only(float new_frac, HDC target_hdc) {
     if (!can_fast_smooth_present()) return false;
-    smooth_scroll_frac_ = std::clamp(new_frac, 0.0f, 1.0f);
+    const float clamped = std::clamp(new_frac, 0.0f, 1.0f);
+    // Skip redundant VSync presents when chart shift is < 0.12 px (e.g. plateau at frac=1.0 or 2s interval at 240Hz)
+    float max_step_x = 1.0f;
+    for (const auto& cmd : smooth_charts_) {
+        const float sx = std::max(1.0f, cmd.px_r - cmd.px_l) / static_cast<float>(std::max<uint16_t>(1, cmd.visible_intervals));
+        if (sx > max_step_x) max_step_x = sx;
+    }
+    if (last_presented_frac_ >= 0.0f && std::fabs(clamped - last_presented_frac_) * max_step_x < 0.12f) {
+        return true;
+    }
+    smooth_scroll_frac_ = clamped;
 
     if (want_gpu_) {
         const bool had_rt = (d2d_rt_ != nullptr && gpu_w_px_ == buf_w_px_ && gpu_h_px_ == buf_h_px_);
         if (ensure_gpu_target()) {
             // Retained GPU backbuffer: skip full-window GDI BitBlt unless target was just created/resized!
             if (present_gpu_frame(smooth_scroll_frac_, !had_rt)) {
+                last_presented_frac_ = clamped;
                 return true;
             }
         }
@@ -1023,6 +1073,7 @@ bool Renderer::present_smooth_charts_only(float new_frac, HDC target_hdc) {
                    mem_dc_, cmd.px_bounds.left, cmd.px_bounds.top, SRCCOPY);
         }
     }
+    last_presented_frac_ = clamped;
     return true;
 }
 
@@ -1034,7 +1085,9 @@ bool Renderer::begin_draw(const theme::SemanticTheme& t) {
     clip_depth_ = 0;
     current_bg_ = t.window_bg;
     current_card_bg_ = t.surface_card;
+    clear_cached_chart_geos();
     smooth_charts_.clear();
+    last_presented_frac_ = -1.0f;
     gpu_frame_active_ = (want_gpu_ && ensure_gpu_target());
 
     SetBkMode(mem_dc_, TRANSPARENT);
@@ -1090,7 +1143,9 @@ bool Renderer::end_draw(HDC target_hdc, bool force_gdi_present) {
     bool presented = false;
     if (!force_gdi_present && gpu_frame_active_ && !smooth_charts_.empty()) {
         presented = present_gpu_frame(smooth_scroll_frac_, true);
-        if (!presented) {
+        if (presented) {
+            last_presented_frac_ = smooth_scroll_frac_;
+        } else {
             // Instant automatic CPU fallback if GPU target was lost mid-frame
             for (const auto& cmd : smooth_charts_) {
                 render_chart_cmd_cpu(cmd, smooth_scroll_frac_);

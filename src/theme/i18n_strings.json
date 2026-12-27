@@ -2165,6 +2165,108 @@
       "已重新啟動服務：%s",
       "Restarted service: %s",
       "サービスを再起動: %s"
+    ],
+    [
+      "进程网络监控需要管理员权限（点击以管理员身份重启）",
+      "處理程序網路監控需要系統管理員權限（點擊以系統管理員身分重新啟動）",
+      "Per-process network requires Administrator privileges (click to relaunch)",
+      "プロセス別ネットワーク監視には管理者権限が必要です（クリックして再起動）"
+    ],
+    [
+      "自动更新",
+      "自動更新",
+      "Automatic updates",
+      "自動アップデート"
+    ],
+    [
+      "启动时在后台静默检查并下载新版本，准备就绪后于下次启动自动替换。",
+      "啟動時於背景靜默檢查並下載新版本，準備就緒後於下次啟動自動替換。",
+      "Silently check and download new releases in the background, then apply on next launch.",
+      "起動時にバックグラウンドで更新を確認・ダウンロードし、次回起動時に自動適用します。"
+    ],
+    [
+      "当前版本：v%s",
+      "目前版本：v%s",
+      "Current version: v%s",
+      "現在のバージョン: v%s"
+    ],
+    [
+      "将在后台定期检查更新",
+      "將在背景定期檢查更新",
+      "Checks automatically in the background",
+      "バックグラウンドで定期的に確認します"
+    ],
+    [
+      "正在检查更新...",
+      "正在檢查更新...",
+      "Checking for updates...",
+      "アップデートを確認中..."
+    ],
+    [
+      "已是最新版本",
+      "已是最新版本",
+      "You're up to date",
+      "最新バージョンです"
+    ],
+    [
+      "正在后台下载 v%s...",
+      "正在背景下載 v%s...",
+      "Downloading v%s in background...",
+      "v%s をバックグラウンドでダウンロード中..."
+    ],
+    [
+      "v%s 已就绪，下次启动自动更新",
+      "v%s 已就緒，下次啟動自動更新",
+      "v%s ready — will apply on next launch",
+      "v%s の準備完了（次回起動時に適用）"
+    ],
+    [
+      "v%s 已就绪（目录受保护，点击以管理员应用）",
+      "v%s 已就緒（資料夾受保護，點擊以系統管理員套用）",
+      "v%s ready (protected folder — click to apply as Admin)",
+      "v%s の準備完了（保護フォルダのため管理者権限で適用）"
+    ],
+    [
+      "检查更新失败，请稍后重试",
+      "檢查更新失敗，請稍後重試",
+      "Update check failed — try again later",
+      "更新の確認に失敗しました。後でお試しください"
+    ],
+    [
+      "立即检查",
+      "立即檢查",
+      "Check now",
+      "今すぐ確認"
+    ],
+    [
+      "立即重启更新",
+      "立即重新啟動更新",
+      "Restart to update",
+      "再起動して更新"
+    ],
+    [
+      "正在后台检查新版本...",
+      "正在背景檢查新版本...",
+      "Checking for updates...",
+      "アップデートを確認中..."
+    ],
+    [
+      "新版本 v%s 已下载完成，将在下次启动时自动更新",
+      "新版本 v%s 已下載完成，將在下次啟動時自動更新",
+      "v%s downloaded — will apply on next launch",
+      "v%s のダウンロード完了（次回起動時に自動更新）"
+    ],
+    [
+      "已开启自动更新",
+      "已開啟自動更新",
+      "Automatic updates enabled",
+      "自動アップデートを有効にしました"
+    ],
+    [
+      "已关闭自动更新",
+      "已關閉自動更新",
+      "Automatic updates disabled",
+      "自動アップデートを無効にしました"
     ]
   ],
   "proc_names": [

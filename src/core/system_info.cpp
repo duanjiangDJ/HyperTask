@@ -1,6 +1,8 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+#include <evntrace.h>
+#include <evntcons.h>
 #include <iphlpapi.h>
 #include <tcpestats.h>
 #include <pdh.h>
@@ -16,6 +18,7 @@
 #include "../theme/i18n.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -916,14 +919,21 @@ struct PdhGpuNpuMonitor {
         double val = 0.0;
     };
 
-    static constexpr size_t kPdhRingCap = 24;
+    static constexpr size_t kPdhRingCap = 8;
+    struct PdhInstMeta {
+        uint64_t hash = 0;
+        uint64_t luid = 0;
+        uint32_t pid = 0;
+        bool is_gfx = false;
+        char ekey[32]{};
+    };
     struct PdhRawSlot {
         uint64_t qpc_us = 0;
         bool has_disk_active = false;
         bool has_disk_resp = false;
         PDH_RAW_COUNTER disk_active{};
         PDH_RAW_COUNTER disk_resp{};
-        std::vector<GpuRawEntry> gpu_entries; // sorted by hash, active FirstValue > 0 only (~100 entries)
+        std::vector<GpuRawEntry> gpu_entries; // sorted by hash, active FirstValue > 0 only
     };
 
     FnOpenQueryW p_open = nullptr;
@@ -943,6 +953,8 @@ struct PdhGpuNpuMonitor {
     std::vector<BYTE> scratch;
     std::vector<PidEngSample> pid_scratch_;
     std::array<PdhRawSlot, kPdhRingCap> ring_{};
+    static constexpr size_t kInstCacheSlots = 512;
+    std::vector<PdhInstMeta> inst_cache_;
     size_t ring_head_ = 0;
     size_t ring_count_ = 0;
     bool initialized = false;
@@ -996,7 +1008,7 @@ struct PdhGpuNpuMonitor {
                 if (scratch.size() < buf_sz) scratch.resize(buf_sz + 8192);
                 auto* items = reinterpret_cast<PPDH_RAW_COUNTER_ITEM_W>(scratch.data());
                 if (p_get_raw_arr(c_engine, &buf_sz, &item_cnt, items) == ERROR_SUCCESS) {
-                    if (dst.gpu_entries.capacity() < 192) dst.gpu_entries.reserve(192);
+                    if (dst.gpu_entries.capacity() < 64) dst.gpu_entries.reserve(64);
                     for (DWORD i = 0; i < item_cnt; ++i) {
                         const auto& rv = items[i].RawValue;
                         if (rv.CStatus != ERROR_SUCCESS || !items[i].szName || rv.FirstValue <= 0) continue;
@@ -1033,11 +1045,25 @@ struct PdhGpuNpuMonitor {
         p_add(query, L"\\GPU Engine(*)\\Utilization Percentage", 0, &c_engine);
         p_add(query, L"\\GPU Adapter Memory(*)\\Dedicated Usage", 0, &c_mem_ded);
         p_add(query, L"\\GPU Adapter Memory(*)\\Shared Usage", 0, &c_mem_shr);
-        // Skip PhysicalDisk PDH counters when direct IOCTL_DISK_PERFORMANCE is available
-        if (!g_disk_perf.any_available()) {
+        // Never load perfdisk.dll / PhysicalDisk PDH counters unless IOCTL_DISK_PERFORMANCE is truly unavailable
+        bool ioctl_ok = g_disk_perf.any_available();
+        if (!ioctl_ok) {
+            HANDLE dh = CreateFileW(L"\\\\.\\PhysicalDrive0", 0, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                    nullptr, OPEN_EXISTING, 0, nullptr);
+            if (dh != INVALID_HANDLE_VALUE) {
+                BYTE dp[128]{};
+                DWORD ret = 0;
+                if (DeviceIoControl(dh, 0x00070020u /* IOCTL_DISK_PERFORMANCE */, nullptr, 0, dp, sizeof(dp), &ret, nullptr) && ret >= 72) {
+                    ioctl_ok = true;
+                }
+                CloseHandle(dh);
+            }
+        }
+        if (!ioctl_ok) {
             p_add(query, L"\\PhysicalDisk(_Total)\\% Disk Time", 0, &c_disk_active);
             p_add(query, L"\\PhysicalDisk(_Total)\\Avg. Disk sec/Transfer", 0, &c_disk_resp);
         }
+        inst_cache_.assign(kInstCacheSlots, PdhInstMeta{});
         if (p_collect(query) == ERROR_SUCCESS) {
             capture_raw_slot(ring_[0], now_us(), true);
             ring_head_ = 0;
@@ -1279,10 +1305,10 @@ struct PdhGpuNpuMonitor {
             }
         }
 
-        // 1. Read Dedicated & Shared GPU Adapter Memory per LUID (zero-alloc stack table, refresh at >=180ms)
+        // 1. Read Dedicated & Shared GPU Adapter Memory per LUID (zero-alloc stack table, refresh at >=600ms)
         static LuidMem s_cached_mem[kMaxAdapters]{};
         static size_t s_cached_mem_cnt = 0;
-        const bool refresh_vram = (s_cached_mem_cnt == 0 || now_t < last_vram_qpc_us || (now_t - last_vram_qpc_us) >= 180'000ULL);
+        const bool refresh_vram = (s_cached_mem_cnt == 0 || now_t < last_vram_qpc_us || (now_t - last_vram_qpc_us) >= 600'000ULL);
         if (refresh_vram) {
             s_cached_mem_cnt = 0;
             auto read_mem_counter = [&](PDH_HCOUNTER hc, bool is_ded) {
@@ -1341,7 +1367,7 @@ struct PdhGpuNpuMonitor {
                 auto* items = reinterpret_cast<PPDH_RAW_COUNTER_ITEM_W>(scratch.data());
                 if (p_get_raw_arr(c_engine, &buf_sz, &item_cnt, items) == ERROR_SUCCESS && item_cnt > 0) {
                     raw_gpu_ok = true;
-                    if (cur_slot.gpu_entries.capacity() < 192) cur_slot.gpu_entries.reserve(192);
+                    if (cur_slot.gpu_entries.capacity() < 64) cur_slot.gpu_entries.reserve(64);
                     const auto& ref_vec = ref_slot->gpu_entries;
 
                     for (DWORD i = 0; i < item_cnt; ++i) {
@@ -1349,9 +1375,9 @@ struct PdhGpuNpuMonitor {
                         const wchar_t* name = items[i].szName;
                         if (rv.CStatus != ERROR_SUCCESS || !name) continue;
 
+                        const uint64_t h = hash_wide(name);
                         double val = 0.0;
                         if (rv.FirstValue > 0) {
-                            const uint64_t h = hash_wide(name);
                             cur_slot.gpu_entries.push_back(GpuRawEntry{h, rv.FirstValue, rv.SecondValue});
                             auto it = std::lower_bound(ref_vec.begin(), ref_vec.end(), h,
                                                        [](const GpuRawEntry& e, uint64_t key) { return e.hash < key; });
@@ -1365,20 +1391,31 @@ struct PdhGpuNpuMonitor {
                             }
                         }
 
-                        char ekey[32]{};
-                        if (parse_engtype_key(name, ekey, sizeof(ekey)) == 0) continue;
-                        const uint64_t luid = parse_luid_tag(name);
-                        const int ai = find_or_add_adapter(adapters, ad_cnt, luid);
+                        // O(1) direct-mapped instance metadata cache (avoids 300+ wcsstr parses per tick!)
+                        if (inst_cache_.size() != kInstCacheSlots) inst_cache_.assign(kInstCacheSlots, PdhInstMeta{});
+                        PdhInstMeta& cm = inst_cache_[static_cast<size_t>(h) & (kInstCacheSlots - 1)];
+                        if (cm.hash != h) {
+                            cm.hash = h;
+                            cm.ekey[0] = '\0';
+                            if (parse_engtype_key(name, cm.ekey, sizeof(cm.ekey)) > 0) {
+                                cm.luid = parse_luid_tag(name);
+                                cm.pid = extract_pid_tag(name);
+                                cm.is_gfx = is_gfx_engine_key(cm.ekey);
+                            } else {
+                                cm.luid = 0;
+                                cm.pid = 0;
+                                cm.is_gfx = false;
+                            }
+                        }
+                        if (cm.ekey[0] == '\0' || cm.luid == 0) continue;
+                        const int ai = find_or_add_adapter(adapters, ad_cnt, cm.luid);
                         if (ai < 0) continue;
-                        if (is_gfx_engine_key(ekey)) adapters[ai].has_3d_or_vid = true;
-                        const int eidx = find_or_add_eng_accum(adapters[ai].eng_sums, adapters[ai].eng_cnt, 24, ekey);
+                        if (cm.is_gfx) adapters[ai].has_3d_or_vid = true;
+                        const int eidx = find_or_add_eng_accum(adapters[ai].eng_sums, adapters[ai].eng_cnt, 24, cm.ekey);
                         if (eidx < 0) continue;
                         adapters[ai].eng_sums[eidx].sum += val;
-                        if (collect_pid_util && val > 0.01) {
-                            const uint32_t pid = extract_pid_tag(name);
-                            if (pid > 4) {
-                                pid_scratch_.push_back(PidEngSample{pid, static_cast<uint16_t>((ai << 5) | (eidx & 31)), val});
-                            }
+                        if (collect_pid_util && val > 0.01 && cm.pid > 4) {
+                            pid_scratch_.push_back(PidEngSample{cm.pid, static_cast<uint16_t>((ai << 5) | (eidx & 31)), val});
                         }
                     }
                     std::sort(cur_slot.gpu_entries.begin(), cur_slot.gpu_entries.end(),
@@ -1680,6 +1717,8 @@ struct TcpPidNetMonitor {
     std::vector<BYTE> v6_buf;
     double qpc_freq = 0.0;
     uint32_t gen = 0;
+    bool saw_access_denied_ = false;
+    bool any_readable_ = false;
 
     static bool is_v4_loopback(DWORD addr) noexcept {
         return (addr & 0xFFu) == 127u;
@@ -1689,6 +1728,9 @@ struct TcpPidNetMonitor {
         for (int i = 0; i < 15; ++i) if (addr[i] != 0) return false;
         return addr[15] == 1;
     }
+
+    [[nodiscard]] bool any_readable() const noexcept { return any_readable_; }
+    [[nodiscard]] bool saw_access_denied() const noexcept { return saw_access_denied_; }
 
     void reset_baselines() noexcept {
         anchor_head_ = 0;
@@ -1753,6 +1795,7 @@ struct TcpPidNetMonitor {
         }
 
         out_pid_bps.clear();
+        any_readable_ = false;
 
         // 1. IPv4 TCP connections
         {
@@ -1785,21 +1828,20 @@ struct TcpPidNetMonitor {
                     row.dwRemoteAddr = r.dwRemoteAddr;
                     row.dwRemotePort = r.dwRemotePort;
 
-                    bool estats_active = false;
                     auto en_it = enabled_conns.find(key);
                     if (en_it == enabled_conns.end()) {
                         TCP_ESTATS_DATA_RW_v0 rw{};
                         rw.EnableCollection = TRUE;
                         const DWORD set_rc = SetPerTcpConnectionEStats(
                             &row, TcpConnectionEstatsData, reinterpret_cast<PUCHAR>(&rw), 0, sizeof(rw), 0);
-                        estats_active = (set_rc == NO_ERROR);
-                        enabled_conns.emplace(key, EnabledState{gen, estats_active});
+                        if (set_rc == ERROR_ACCESS_DENIED) saw_access_denied_ = true;
+                        enabled_conns.emplace(key, EnabledState{gen, set_rc == NO_ERROR});
                     } else {
                         en_it->second.gen = gen;
-                        estats_active = en_it->second.active;
                     }
-                    if (!estats_active) continue;
 
+                    // Always attempt opportunistic read (even when SetPerTcpConnectionEStats returned ACCESS_DENIED),
+                    // strictly gating on rw_out.EnableCollection != 0 so uninitialized kernel data is NEVER read!
                     TCP_ESTATS_DATA_RW_v0 rw_out{};
                     TCP_ESTATS_DATA_ROD_v0 rod{};
                     if (GetPerTcpConnectionEStats(&row, TcpConnectionEstatsData,
@@ -1810,6 +1852,7 @@ struct TcpPidNetMonitor {
                         const uint64_t cur_in = static_cast<uint64_t>(rod.DataBytesIn);
                         const uint64_t cur_out = static_cast<uint64_t>(rod.DataBytesOut);
                         if (!col_on || cur_in >= kMaxConnCounterBytes || cur_out >= kMaxConnCounterBytes) continue;
+                        any_readable_ = true;
 
                         bool store_ok = true;
                         if (ref_anchor) {
@@ -1868,20 +1911,17 @@ struct TcpPidNetMonitor {
                     row.dwRemoteScopeId = r.dwRemoteScopeId;
                     row.dwRemotePort = r.dwRemotePort;
 
-                    bool estats_active = false;
                     auto en_it = enabled_conns.find(key);
                     if (en_it == enabled_conns.end()) {
                         TCP_ESTATS_DATA_RW_v0 rw{};
                         rw.EnableCollection = TRUE;
                         const DWORD set_rc = SetPerTcp6ConnectionEStats(
                             &row, TcpConnectionEstatsData, reinterpret_cast<PUCHAR>(&rw), 0, sizeof(rw), 0);
-                        estats_active = (set_rc == NO_ERROR);
-                        enabled_conns.emplace(key, EnabledState{gen, estats_active});
+                        if (set_rc == ERROR_ACCESS_DENIED) saw_access_denied_ = true;
+                        enabled_conns.emplace(key, EnabledState{gen, set_rc == NO_ERROR});
                     } else {
                         en_it->second.gen = gen;
-                        estats_active = en_it->second.active;
                     }
-                    if (!estats_active) continue;
 
                     TCP_ESTATS_DATA_RW_v0 rw_out{};
                     TCP_ESTATS_DATA_ROD_v0 rod{};
@@ -1893,6 +1933,7 @@ struct TcpPidNetMonitor {
                         const uint64_t cur_in = static_cast<uint64_t>(rod.DataBytesIn);
                         const uint64_t cur_out = static_cast<uint64_t>(rod.DataBytesOut);
                         if (!col_on || cur_in >= kMaxConnCounterBytes || cur_out >= kMaxConnCounterBytes) continue;
+                        any_readable_ = true;
 
                         bool store_ok = true;
                         if (ref_anchor) {
@@ -1934,6 +1975,244 @@ struct TcpPidNetMonitor {
 };
 
 TcpPidNetMonitor g_tcp_net;
+
+// Real-time kernel ETW per-PID network monitor (TCPv4 + TCPv6 + UDPv4 + UDPv6 / HTTP/3 QUIC).
+// Uses private System Logger session ("HyperTaskNetEtw") on Win8/10/11 Admin -> never conflicts with
+// NT Kernel Logger or Resource Monitor, 0 extra DLL imports (advapi32.dll only), ~32 KB kernel buffer!
+struct EtwPidNetMonitor {
+    static constexpr wchar_t kSessionName[] = L"HyperTaskNetEtw";
+    static constexpr size_t kAnchorCap = 4;
+
+    struct SessionBuf {
+        EVENT_TRACE_PROPERTIES props;
+        wchar_t name[64];
+    };
+
+    struct Anchor {
+        uint64_t qpc = 0;
+        std::unordered_map<uint32_t, uint64_t> bytes;
+    };
+
+    SRWLOCK lock_ = SRWLOCK_INIT;
+    std::unordered_map<uint32_t, uint64_t> totals_;
+    std::array<Anchor, kAnchorCap> anchors_;
+    size_t anchor_head_ = 0;
+    size_t anchor_count_ = 0;
+    double qpc_freq_ = 0.0;
+
+    TRACEHANDLE session_handle_ = 0;
+    TRACEHANDLE trace_handle_ = INVALID_PROCESSTRACE_HANDLE;
+    HANDLE thread_ = nullptr;
+    std::atomic<bool> started_{false};
+    std::atomic<bool> unavailable_{false};
+    std::atomic<bool> stopping_{false};
+
+    static void WINAPI on_event_record(PEVENT_RECORD rec) {
+        if (!rec || !rec->UserContext) return;
+        auto* self = static_cast<EtwPidNetMonitor*>(rec->UserContext);
+        if (self->stopping_.load(std::memory_order_relaxed)) return;
+
+        uint32_t pid = 0;
+        uint32_t bytes = 0;
+        if (!parse_etw_net_event(rec->EventHeader.ProviderId,
+                                 rec->EventHeader.EventDescriptor.Opcode,
+                                 static_cast<const uint8_t*>(rec->UserData),
+                                 rec->UserDataLength,
+                                 pid, bytes)) {
+            return;
+        }
+        AcquireSRWLockExclusive(&self->lock_);
+        self->totals_[pid] += bytes;
+        ReleaseSRWLockExclusive(&self->lock_);
+    }
+
+    static DWORD WINAPI thread_proc(LPVOID param) {
+        auto* self = static_cast<EtwPidNetMonitor*>(param);
+        TRACEHANDLE h = self->trace_handle_;
+        if (h != INVALID_PROCESSTRACE_HANDLE && h != 0) {
+            ProcessTrace(&h, 1, nullptr, nullptr);
+        }
+        return 0;
+    }
+
+    static void init_props(SessionBuf& buf) noexcept {
+        std::memset(&buf, 0, sizeof(buf));
+        buf.props.Wnode.BufferSize = sizeof(SessionBuf);
+        buf.props.Wnode.Flags = WNODE_FLAG_TRACED_GUID;
+        buf.props.Wnode.ClientContext = 1; // QPC
+        buf.props.LogFileMode = EVENT_TRACE_REAL_TIME_MODE | EVENT_TRACE_SYSTEM_LOGGER_MODE;
+        buf.props.EnableFlags = EVENT_TRACE_FLAG_NETWORK_TCPIP;
+        buf.props.BufferSize = 4; // 4 KB kernel buffers -> ultra-low RAM & rapid real-time flush
+        buf.props.MinimumBuffers = 2;
+        buf.props.MaximumBuffers = 8;
+        buf.props.FlushTimer = 1;
+        buf.props.LoggerNameOffset = sizeof(EVENT_TRACE_PROPERTIES);
+        wcscpy_s(buf.name, std::size(buf.name), kSessionName);
+    }
+
+    bool ensure_started() noexcept {
+        if (started_.load(std::memory_order_acquire)) return true;
+        if (unavailable_.load(std::memory_order_acquire)) return false;
+
+        if (!is_current_process_elevated()) {
+            unavailable_.store(true, std::memory_order_release);
+            return false;
+        }
+
+        // Stop any stale session left over from a prior crash before starting fresh
+        SessionBuf stop_buf{};
+        init_props(stop_buf);
+        ControlTraceW(0, kSessionName, &stop_buf.props, EVENT_TRACE_CONTROL_STOP);
+
+        SessionBuf start_buf{};
+        init_props(start_buf);
+        TRACEHANDLE sh = 0;
+        const ULONG st = StartTraceW(&sh, kSessionName, &start_buf.props);
+        if (st != ERROR_SUCCESS) {
+            // Expected on Win7 SP1 (ERROR_INVALID_PARAMETER for SYSTEM_LOGGER_MODE) or restricted policies
+            unavailable_.store(true, std::memory_order_release);
+            return false;
+        }
+
+        EVENT_TRACE_LOGFILEW log{};
+        log.LoggerName = const_cast<LPWSTR>(kSessionName);
+        log.ProcessTraceMode = PROCESS_TRACE_MODE_REAL_TIME | PROCESS_TRACE_MODE_EVENT_RECORD;
+        log.EventRecordCallback = &EtwPidNetMonitor::on_event_record;
+        log.Context = this;
+        const TRACEHANDLE th = OpenTraceW(&log);
+        if (th == INVALID_PROCESSTRACE_HANDLE || th == 0) {
+            init_props(stop_buf);
+            ControlTraceW(sh, kSessionName, &stop_buf.props, EVENT_TRACE_CONTROL_STOP);
+            unavailable_.store(true, std::memory_order_release);
+            return false;
+        }
+
+        session_handle_ = sh;
+        trace_handle_ = th;
+        stopping_.store(false, std::memory_order_release);
+        thread_ = CreateThread(nullptr, 65536, &EtwPidNetMonitor::thread_proc, this, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr);
+        if (!thread_) {
+            CloseTrace(trace_handle_);
+            trace_handle_ = INVALID_PROCESSTRACE_HANDLE;
+            init_props(stop_buf);
+            ControlTraceW(session_handle_, kSessionName, &stop_buf.props, EVENT_TRACE_CONTROL_STOP);
+            session_handle_ = 0;
+            unavailable_.store(true, std::memory_order_release);
+            return false;
+        }
+
+        started_.store(true, std::memory_order_release);
+        return true;
+    }
+
+    void stop() noexcept {
+        if (!started_.exchange(false, std::memory_order_acq_rel)) return;
+        stopping_.store(true, std::memory_order_release);
+        SessionBuf stop_buf{};
+        init_props(stop_buf);
+        ControlTraceW(session_handle_, kSessionName, &stop_buf.props, EVENT_TRACE_CONTROL_STOP);
+        if (trace_handle_ != INVALID_PROCESSTRACE_HANDLE && trace_handle_ != 0) {
+            CloseTrace(trace_handle_);
+            trace_handle_ = INVALID_PROCESSTRACE_HANDLE;
+        }
+        if (thread_) {
+            WaitForSingleObject(thread_, 1500);
+            CloseHandle(thread_);
+            thread_ = nullptr;
+        }
+        session_handle_ = 0;
+    }
+
+    void reset_baselines() noexcept {
+        anchor_head_ = 0;
+        anchor_count_ = 0;
+    }
+
+    void poll(std::unordered_map<uint32_t, uint64_t>& out_pid_bps, uint64_t max_phys_net_bps) {
+        if (qpc_freq_ == 0.0) {
+            LARGE_INTEGER f{};
+            QueryPerformanceFrequency(&f);
+            qpc_freq_ = f.QuadPart > 0 ? static_cast<double>(f.QuadPart) : 1.0;
+        }
+
+        LARGE_INTEGER now{};
+        QueryPerformanceCounter(&now);
+        const uint64_t now_qpc = static_cast<uint64_t>(now.QuadPart);
+
+        if (anchor_count_ > 0) {
+            const uint64_t head_qpc = anchors_[anchor_head_].qpc;
+            const double head_gap = (now_qpc >= head_qpc) ? static_cast<double>(now_qpc - head_qpc) / qpc_freq_ : 999.0;
+            if (now_qpc < head_qpc || head_gap > 30.0) {
+                anchor_head_ = 0;
+                anchor_count_ = 0;
+            }
+        }
+
+        const Anchor* ref_anchor = nullptr;
+        if (anchor_count_ > 0) {
+            size_t ref_idx = (anchor_head_ + kAnchorCap - (anchor_count_ - 1)) % kAnchorCap;
+            for (size_t back = 0; back < anchor_count_; ++back) {
+                const size_t idx = (anchor_head_ + kAnchorCap - back) % kAnchorCap;
+                const double age_sec = (now_qpc > anchors_[idx].qpc)
+                                           ? static_cast<double>(now_qpc - anchors_[idx].qpc) / qpc_freq_
+                                           : 0.0;
+                if (age_sec >= 0.30) {
+                    ref_idx = idx;
+                    break;
+                }
+            }
+            ref_anchor = &anchors_[ref_idx];
+        }
+        const double win_sec = (ref_anchor && now_qpc > ref_anchor->qpc)
+                                   ? static_cast<double>(now_qpc - ref_anchor->qpc) / qpc_freq_
+                                   : 0.0;
+        const double head_age_sec = (anchor_count_ > 0 && now_qpc > anchors_[anchor_head_].qpc)
+                                        ? static_cast<double>(now_qpc - anchors_[anchor_head_].qpc) / qpc_freq_
+                                        : 1.0;
+        const bool commit_new = (anchor_count_ == 0) || (head_age_sec >= 0.15);
+        const size_t next_idx = (anchor_count_ == 0) ? 0 : ((anchor_head_ + 1) % kAnchorCap);
+        Anchor* dst_anchor = (commit_new && ref_anchor != &anchors_[next_idx]) ? &anchors_[next_idx] : nullptr;
+
+        out_pid_bps.clear();
+
+        AcquireSRWLockExclusive(&lock_);
+        if (dst_anchor) {
+            dst_anchor->qpc = now_qpc;
+            dst_anchor->bytes = totals_;
+        }
+        if (ref_anchor && win_sec > 0.025 && win_sec < 30.0) {
+            for (const auto& [pid, cur_b] : totals_) {
+                auto it = ref_anchor->bytes.find(pid);
+                const uint64_t prev_b = (it != ref_anchor->bytes.end()) ? it->second : 0ULL;
+                if (cur_b > prev_b) {
+                    const double rate = static_cast<double>(cur_b - prev_b) / win_sec;
+                    if (std::isfinite(rate) && rate >= 1.0) {
+                        out_pid_bps[pid] = std::min<uint64_t>(max_phys_net_bps, static_cast<uint64_t>(rate));
+                    }
+                }
+            }
+        }
+        // Compact dormant PID entries if map ever grows huge
+        if (totals_.size() > 1024 && ref_anchor) {
+            for (auto it = totals_.begin(); it != totals_.end();) {
+                auto rit = ref_anchor->bytes.find(it->first);
+                if (rit != ref_anchor->bytes.end() && rit->second == it->second && out_pid_bps.find(it->first) == out_pid_bps.end()) {
+                    it = totals_.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+        }
+        ReleaseSRWLockExclusive(&lock_);
+
+        if (dst_anchor) {
+            anchor_head_ = next_idx;
+            if (anchor_count_ < kAnchorCap) ++anchor_count_;
+        }
+    }
+};
+
+EtwPidNetMonitor g_etw_net;
 
 void update_cpu_live_mhz(CpuSpecs& cpu) {
     if (cpu.logical_cores == 0) return;
@@ -2417,9 +2696,62 @@ uint64_t compute_tcp_estats_conn_bps(bool collection_enabled,
     return static_cast<uint64_t>(rate);
 }
 
+bool parse_etw_net_event(const GUID& provider_guid,
+                         uint8_t opcode,
+                         const uint8_t* user_data,
+                         uint16_t user_data_len,
+                         uint32_t& out_pid,
+                         uint32_t& out_bytes) noexcept {
+    static constexpr GUID kTcpIpGuid = {0x9a280ac0, 0xc8e0, 0x11d1, {0x84, 0xe2, 0x00, 0xc0, 0x4f, 0xb9, 0x98, 0xa2}};
+    static constexpr GUID kUdpIpGuid = {0xbf3a50c5, 0xa9c9, 0x4988, {0xa0, 0x05, 0x2d, 0xf0, 0xb7, 0xc8, 0x0f, 0x80}};
+    if (!user_data) return false;
+    const bool is_net = (std::memcmp(&provider_guid, &kTcpIpGuid, sizeof(GUID)) == 0) ||
+                        (std::memcmp(&provider_guid, &kUdpIpGuid, sizeof(GUID)) == 0);
+    if (!is_net) return false;
+
+    const bool is_v4 = (opcode == 10 || opcode == 11);
+    const bool is_v6 = (opcode == 26 || opcode == 27);
+    if (!is_v4 && !is_v6) return false;
+
+    const uint16_t min_len = is_v4 ? 16u : 40u;
+    if (user_data_len < min_len) return false;
+
+    uint32_t pid = 0;
+    uint32_t sz = 0;
+    std::memcpy(&pid, user_data, 4);
+    std::memcpy(&sz, user_data + 4, 4);
+    if (pid <= 4 || sz == 0 || sz > (16u * 1024u * 1024u)) return false;
+
+    if (is_v4) {
+        uint32_t daddr = 0, saddr = 0;
+        std::memcpy(&daddr, user_data + 8, 4);
+        std::memcpy(&saddr, user_data + 12, 4);
+        // Skip pure local loopback (127.x.x.x <-> 127.x.x.x) to match Task Manager & prevent local-proxy double counting
+        if ((daddr & 0xFFu) == 127u && (saddr & 0xFFu) == 127u) return false;
+    } else {
+        auto is_v6_lb = [](const uint8_t* a) noexcept {
+            for (int i = 0; i < 15; ++i) if (a[i] != 0) return false;
+            return a[15] == 1;
+        };
+        if (is_v6_lb(user_data + 8) && is_v6_lb(user_data + 24)) return false;
+    }
+
+    out_pid = pid;
+    out_bytes = sz;
+    return true;
+}
+
+void shutdown_hardware_monitors() noexcept {
+    g_etw_net.stop();
+}
+
 void prime_tcp_net_baseline() {
     std::unordered_map<uint32_t, uint64_t> dummy;
-    g_tcp_net.poll(dummy, 1'250'000'000ULL);
+    if (g_etw_net.ensure_started()) {
+        g_etw_net.poll(dummy, 1'250'000'000ULL);
+    } else {
+        g_tcp_net.poll(dummy, 1'250'000'000ULL);
+    }
 }
 
 void init_hardware_specs(HardwareSpecs& specs) {
@@ -2463,6 +2795,7 @@ void reset_hardware_baselines() noexcept {
     g_disk_perf.reset_baselines();
     g_nic_mon.reset_baselines();
     g_pdh_gpu.reset_baselines();
+    g_etw_net.reset_baselines();
     g_tcp_net.reset_baselines();
 }
 
@@ -2542,7 +2875,16 @@ void update_hardware_dynamic(HardwareSpecs& specs, const SystemSnapshot& snap,
         }
         const uint64_t max_phys_net_bps = std::clamp<uint64_t>(
             total_link_bytes_sec, 1'250'000'000ULL /* 10 Gbps */, 125'000'000'000ULL /* 1 Tbps */);
-        g_tcp_net.poll(specs.net_pid_bps, max_phys_net_bps);
+        if (g_etw_net.ensure_started()) {
+            g_etw_net.poll(specs.net_pid_bps, max_phys_net_bps);
+            specs.pid_net_etw_active = true;
+            specs.pid_net_requires_admin = false;
+        } else {
+            g_tcp_net.poll(specs.net_pid_bps, max_phys_net_bps);
+            specs.pid_net_etw_active = false;
+            static const bool s_elev = is_current_process_elevated();
+            specs.pid_net_requires_admin = (!s_elev && !g_tcp_net.any_readable());
+        }
     }
 
     // Per-socket CPU utilization & lockstep histories

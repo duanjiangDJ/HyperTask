@@ -1,4 +1,5 @@
 #include "app_window.hpp"
+#include "../core/app_version.hpp"
 #include "../core/win_compat.hpp"
 
 #include <dwmapi.h>
@@ -18,6 +19,7 @@ constexpr UINT kMsgSnapshotReady = WM_APP + 1;
 constexpr UINT kMsgTrayIcon = WM_APP + 2;
 constexpr UINT kMsgActivateFromCli = WM_APP + 3;
 constexpr UINT kMsgSmoothFrame = WM_APP + 4;
+constexpr UINT kMsgUpdateStateChanged = WM_APP + 5;
 constexpr UINT kTrayIconId = 1001;
 constexpr UINT_PTR kAnimTimerId = 1002;
 constexpr UINT_PTR kIconProbeTimerId = 1003;
@@ -95,6 +97,9 @@ enum HitKind : int {
     HitSetStartPage = 56,
     HitToggleSmoothGraphs = 57,
     HitCapPin = 58,
+    HitToggleAutoUpdate = 59,
+    HitCheckUpdateNow = 60,
+    HitApplyUpdateNow = 61,
 };
 
 enum ContextMenuId : UINT {
@@ -391,6 +396,8 @@ void sync_hw_dynamic_fields(core::HardwareSpecs& dst, const core::HardwareSpecs&
     sync_gpu_info_dynamic(dst.gpu, src.gpu);
     dst.gpu_pid_util = src.gpu_pid_util;
     dst.net_pid_bps = src.net_pid_bps;
+    dst.pid_net_etw_active = src.pid_net_etw_active;
+    dst.pid_net_requires_admin = src.pid_net_requires_admin;
 
     dst.npu.util_percent = src.npu.util_percent;
     dst.npu.shared_used_bytes = src.npu.shared_used_bytes;
@@ -451,14 +458,17 @@ AppWindow::AppWindow() {
     smooth_graphs_enabled_ = (i18n::load_pref_u32(L"SmoothGraphs", 1u) != 0u);
     always_on_top_ = (i18n::load_pref_u32(L"AlwaysOnTop", 0u) != 0u);
     expand_groups_by_default_ = (i18n::load_pref_u32(L"ExpandGroupsDefault", 0u) != 0u);
+    auto_update_enabled_ = (i18n::load_pref_u32(L"AutoUpdate", 1u) != 0u);
     load_hotkeys();
     is_admin_ = core::is_current_process_elevated();
     taskmgr_replaced_ = core::is_taskmgr_replaced();
 }
 
 AppWindow::~AppWindow() {
+    updater_.stop();
     stop_vsync_thread();
     stop_sampler_thread();
+    core::shutdown_hardware_monitors();
     remove_tray_icon();
     if (vsync_wake_event_) {
         CloseHandle(vsync_wake_event_);
@@ -841,6 +851,13 @@ bool AppWindow::create(HINSTANCE instance, int show_cmd, int initial_tab) {
     }
     UpdateWindow(hwnd_);
     SetForegroundWindow(hwnd_);
+
+    // Silent background auto-update check (delayed 4s so cold startup has 0% overhead)
+    updater_.attach_window(hwnd_, kMsgUpdateStateChanged);
+    updater_.refresh_staged_state();
+    if (auto_update_enabled_ && !bench_mode_) {
+        updater_.start_check(false, 4000);
+    }
     return true;
 }
 
@@ -853,6 +870,33 @@ int AppWindow::run_message_loop() {
     return static_cast<int>(msg.wParam);
 }
 
+static void set_window_ime_enabled(HWND hwnd, bool enabled) noexcept {
+    if (!hwnd) return;
+    using FnImmAssocEx = BOOL(WINAPI*)(HWND, void*, DWORD);
+    static FnImmAssocEx p_assoc = nullptr;
+    static bool tried = false;
+    if (!tried) {
+        tried = true;
+        HMODULE m = GetModuleHandleW(L"imm32.dll");
+        if (!m) m = LoadLibraryW(L"imm32.dll");
+        if (m) {
+            p_assoc = reinterpret_cast<FnImmAssocEx>(reinterpret_cast<void*>(GetProcAddress(m, "ImmAssociateContextEx")));
+        }
+    }
+    if (p_assoc) {
+        // IACE_DEFAULT = 0x0010 restores default IME context; 0 detaches IME context cleanly
+        p_assoc(hwnd, nullptr, enabled ? 0x0010u : 0u);
+    }
+}
+
+void AppWindow::set_search_focused(bool focused) noexcept {
+    search_focused_ = focused;
+    if (hwnd_ && ime_associated_ != focused) {
+        set_window_ime_enabled(hwnd_, focused);
+        ime_associated_ = focused;
+    }
+}
+
 LRESULT CALLBACK AppWindow::wnd_proc_thunk(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     AppWindow* self = nullptr;
     if (msg == WM_NCCREATE) {
@@ -860,6 +904,9 @@ LRESULT CALLBACK AppWindow::wnd_proc_thunk(HWND hwnd, UINT msg, WPARAM wp, LPARA
         self = static_cast<AppWindow*>(cs->lpCreateParams);
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
         self->hwnd_ = hwnd;
+        // Detach IME context until search box is actually focused (prevents 3rd-party IME DLL bloat on idle startup!)
+        set_window_ime_enabled(hwnd, false);
+        self->ime_associated_ = false;
     } else {
         self = reinterpret_cast<AppWindow*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
     }
@@ -1061,6 +1108,20 @@ LRESULT AppWindow::handle_message(UINT msg, WPARAM wp, LPARAM lp) {
             on_smooth_frame();
             return 0;
 
+        case kMsgUpdateStateChanged: {
+            const auto st = updater_.status();
+            if ((st.state == core::UpdateState::ReadyToApply || st.state == core::UpdateState::ReadyNeedsAdmin) &&
+                !st.target_version.empty() && !update_ready_toasted_) {
+                update_ready_toasted_ = true;
+                char tbuf[192];
+                ht::win::fmt_a(tbuf, sizeof(tbuf), i18n::tr_utf8(lang_, i18n::S::ToastUpdateReadyFmt), st.target_version.c_str());
+                show_toast(tbuf);
+            } else if (page_ == NavPage::Settings) {
+                InvalidateRect(hwnd_, nullptr, FALSE);
+            }
+            return 0;
+        }
+
         case kMsgActivateFromCli: {
             restore_from_tray();
             const int tab = static_cast<int>(wp);
@@ -1173,7 +1234,10 @@ LRESULT AppWindow::handle_message(UINT msg, WPARAM wp, LPARAM lp) {
                 icon_probe_timer_running_ = false;
             }
             finish_page_transition();
+            updater_.stop();
+            stop_vsync_thread();
             stop_sampler_thread();
+            core::shutdown_hardware_monitors();
             remove_tray_icon();
             id_cache_.clear();
             PostQuitMessage(0);
@@ -1204,6 +1268,13 @@ static BOOL lazy_shell_notify_icon(DWORD msg, NOTIFYICONDATAW* nid) {
 
 void AppWindow::update_tray_icon(bool add_or_modify) {
     if (!hwnd_) return;
+    const int cpu_i = static_cast<int>(std::lround(snapshot_.sys.total_cpu_percent));
+    const int mem_i = static_cast<int>(std::lround(snapshot_.sys.mem_load_percent));
+    const int gpu_i = static_cast<int>(std::lround(hw_specs_.gpu.util_overall));
+    if (!add_or_modify && tray_icon_added_ &&
+        cpu_i == last_tray_cpu_int_ && mem_i == last_tray_mem_int_ && gpu_i == last_tray_gpu_int_) {
+        return;
+    }
     NOTIFYICONDATAW nid{};
     nid.cbSize = sizeof(nid);
     nid.hWnd = hwnd_;
@@ -1214,9 +1285,17 @@ void AppWindow::update_tray_icon(bool add_or_modify) {
     ht::win::fmt_w(nid.szTip, 128, L(i18n::S::TrayTooltipFmt),
                   snapshot_.sys.total_cpu_percent, snapshot_.sys.mem_load_percent, hw_specs_.gpu.util_overall);
     if (!tray_icon_added_ && add_or_modify) {
-        if (lazy_shell_notify_icon(NIM_ADD, &nid)) tray_icon_added_ = true;
+        if (lazy_shell_notify_icon(NIM_ADD, &nid)) {
+            tray_icon_added_ = true;
+            last_tray_cpu_int_ = cpu_i;
+            last_tray_mem_int_ = mem_i;
+            last_tray_gpu_int_ = gpu_i;
+        }
     } else if (tray_icon_added_) {
         lazy_shell_notify_icon(NIM_MODIFY, &nid);
+        last_tray_cpu_int_ = cpu_i;
+        last_tray_mem_int_ = mem_i;
+        last_tray_gpu_int_ = gpu_i;
     }
 }
 
@@ -1266,7 +1345,7 @@ void AppWindow::set_summary_mode(SummaryMode mode) {
     } else {
         page_ = NavPage::Performance;
         active_page_atomic_.store(static_cast<uint8_t>(NavPage::Performance), std::memory_order_relaxed);
-        search_focused_ = false;
+        set_search_focused(false);
 
         RECT cur_rc{};
         GetWindowRect(hwnd_, &cur_rc);
@@ -1338,8 +1417,11 @@ void AppWindow::run_sampler_loop() {
         local_hw = back_hw_specs_;
     }
 
-    // ── Parallel 3-Wave Startup Pipeline (makes ALL 5 per-process hardware metrics live in ~100–250ms!) ──
-    // Wave 0 (t = 0 ms): Prime PDH GPU/NPU T0 on a concurrent one-shot helper thread AND TCP EStats T0 immediately!
+    // Wave 0 (t = 0 ms): Prime PDH GPU/NPU T0 ONLY if starting on Processes/Performance/Summary!
+    const auto init_p = static_cast<NavPage>(active_page_atomic_.load(std::memory_order_relaxed));
+    const bool want_pdh_startup = !window_minimized_.load(std::memory_order_relaxed) &&
+                                  (init_p == NavPage::Processes || init_p == NavPage::Performance ||
+                                   summary_mode_atomic_.load(std::memory_order_relaxed) != 0);
     struct PdhPrimeCtx {
         int64_t done_qpc = 0;
         static DWORD WINAPI thread_proc(LPVOID p) {
@@ -1351,8 +1433,12 @@ void AppWindow::run_sampler_loop() {
             return 0;
         }
     } pdh_ctx{};
-    HANDLE pdh_prime_thread = CreateThread(nullptr, 0, &PdhPrimeCtx::thread_proc, &pdh_ctx, 0, nullptr);
-    core::prime_tcp_net_baseline();
+    HANDLE pdh_prime_thread = want_pdh_startup
+                                  ? CreateThread(nullptr, 65536, &PdhPrimeCtx::thread_proc, &pdh_ctx, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr)
+                                  : nullptr;
+    if (init_p == NavPage::Processes) {
+        core::prime_tcp_net_baseline();
+    }
 
     // Wave 1 (t ≈ 45 ms, while Win11 window pop-in & PDH T0 run concurrently):
     // 2nd delta sample -> LIVE CPU%, Memory, Disk I/O, AND Per-PID Network across all processes immediately!
@@ -1400,9 +1486,9 @@ void AppWindow::run_sampler_loop() {
         }
         if (sampler_running_.load(std::memory_order_relaxed)) {
             engine_.sample_hybrid(local_snap);
-            core::update_hardware_dynamic(local_hw, local_snap, true, true);
-            core::apply_gpu_pid_util(local_snap, local_hw);
-            core::apply_net_pid_bps(local_snap, local_hw);
+            core::update_hardware_dynamic(local_hw, local_snap, want_pdh_startup, init_p == NavPage::Processes);
+            if (want_pdh_startup) core::apply_gpu_pid_util(local_snap, local_hw);
+            if (init_p == NavPage::Processes) core::apply_net_pid_bps(local_snap, local_hw);
             {
                 SrwGuard lk(snap_lock_);
                 back_snapshot_.sequence = local_snap.sequence;
@@ -1424,6 +1510,7 @@ void AppWindow::run_sampler_loop() {
         CloseHandle(pdh_prime_thread);
     }
 
+    bool pdh_activated = want_pdh_startup;
     LARGE_INTEGER last_loop_qpc{};
     QueryPerformanceCounter(&last_loop_qpc);
     bool first_steady_tick = true;
@@ -1480,15 +1567,29 @@ void AppWindow::run_sampler_loop() {
         const bool need_proc_net = !minimized && need_proc_list &&
                                    (active_p == NavPage::Processes && net_col_visible_atomic_.load(std::memory_order_relaxed));
 
+        const bool reuse_nic_mon = !local_hw.nics.empty() && local_hw.nics[0].luid_value != 0;
         bool ok = false;
         if (!need_proc_list) {
-            ok = engine_.sample_system_only(local_snap);
+            ok = engine_.sample_system_only(local_snap, reuse_nic_mon);
         } else {
-            ok = engine_.sample_hybrid(local_snap);
+            ok = engine_.sample_hybrid(local_snap, reuse_nic_mon);
         }
 
+        const bool poll_pdh_now = pdh_activated || on_perf || collect_pid_gpu;
+        if (poll_pdh_now) pdh_activated = true;
+
         if (ok) {
-            core::update_hardware_dynamic(local_hw, local_snap, true, need_proc_net, collect_pid_gpu, poll_cpu_freq);
+            core::update_hardware_dynamic(local_hw, local_snap, poll_pdh_now, need_proc_net, collect_pid_gpu, poll_cpu_freq);
+            if (reuse_nic_mon) {
+                uint64_t sum_rx = 0, sum_tx = 0;
+                for (const auto& n : local_hw.nics) {
+                    sum_rx += n.rx_bps;
+                    sum_tx += n.tx_bps;
+                }
+                local_snap.sys.net_recv_bps = sum_rx;
+                local_snap.sys.net_send_bps = sum_tx;
+                local_snap.net_mbps_history.push(static_cast<float>(static_cast<double>(sum_rx + sum_tx) / (1024.0 * 1024.0)));
+            }
             if (need_proc_list) {
                 core::apply_gpu_pid_util(local_snap, local_hw);
                 core::apply_net_pid_bps(local_snap, local_hw);
@@ -1522,7 +1623,7 @@ void AppWindow::start_sampler_thread() {
     if (!wake_event_) {
         wake_event_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     }
-    sampler_thread_ = CreateThread(nullptr, 0, &AppWindow::sampler_thread_proc, this, 0, nullptr);
+    sampler_thread_ = CreateThread(nullptr, 65536, &AppWindow::sampler_thread_proc, this, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr);
 }
 
 void AppWindow::stop_sampler_thread() {
@@ -1578,7 +1679,7 @@ void AppWindow::ensure_vsync_thread() {
     if (!vsync_wake_event_) {
         vsync_wake_event_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     }
-    vsync_thread_ = CreateThread(nullptr, 0, &AppWindow::vsync_thread_proc, this, 0, nullptr);
+    vsync_thread_ = CreateThread(nullptr, 65536, &AppWindow::vsync_thread_proc, this, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr);
 }
 
 void AppWindow::stop_vsync_thread() {
@@ -1725,8 +1826,22 @@ void AppWindow::on_snapshot_ready() {
 
     // Defer telemetry repaint during active animation so motion stays locked at 60 FPS with 0 stutter
     if (!anim_active_ && !rail_anim_active_) {
-        full_paint_pending_.store(true, std::memory_order_release);
-        InvalidateRect(hwnd_, nullptr, FALSE);
+        const bool is_static_tab = (summary_mode_ == SummaryMode::None) &&
+                                   (page_ == NavPage::Settings || page_ == NavPage::Startup || page_ == NavPage::Services);
+        if (is_static_tab) {
+            const int cur_cpu_i = static_cast<int>(std::lround(snapshot_.sys.total_cpu_percent));
+            if (!rail_collapsed_ && (snapshot_.sys.process_count != last_rail_proc_cnt_ || cur_cpu_i != last_rail_cpu_int_)) {
+                last_rail_proc_cnt_ = snapshot_.sys.process_count;
+                last_rail_cpu_int_ = cur_cpu_i;
+                const float s = renderer_.dpi_scale();
+                RECT rail_rc{0, 0, static_cast<LONG>(std::ceil(current_rail_width() * s)) + 2,
+                             static_cast<LONG>(std::ceil(renderer_.height() * s))};
+                InvalidateRect(hwnd_, &rail_rc, FALSE);
+            }
+        } else {
+            full_paint_pending_.store(true, std::memory_order_release);
+            InvalidateRect(hwnd_, nullptr, FALSE);
+        }
     }
 }
 
@@ -1861,7 +1976,7 @@ void AppWindow::switch_page(NavPage p, bool allow_animate) {
     horiz_scroll_ = 0.0f;
     hovered_row_ = -1;
     hovered_hit_idx_ = -1;
-    search_focused_ = false;
+    set_search_focused(false);
 
     if (p == NavPage::Performance) {
         trigger_immediate_sample();
@@ -1884,6 +1999,9 @@ void AppWindow::switch_page(NavPage p, bool allow_animate) {
     }
     capturing_hotkey_idx_ = -1;
     update_smooth_graph_pacer();
+    if (old_p == NavPage::Performance && p != NavPage::Performance) {
+        core::NtEngine::trim_self_working_set();
+    }
     InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
@@ -2120,19 +2238,18 @@ void AppWindow::rebuild_grouped_rows() {
         bool has_app_window = false;
     };
 
-    // Group processes by lowercase image name AND fold console/crashpad helper children into their parent app group!
-    std::unordered_map<uint32_t, std::string> pid_to_key;
-    pid_to_key.reserve(rows.size() * 2);
+    // Zero-string-alloc PID -> record_index map for helper-child folding (eliminates 350+ heap strings/sec!)
+    std::unordered_map<uint32_t, uint32_t> pid_to_rec;
+    pid_to_rec.reserve(rows.size() * 2);
     for (const auto& dr : rows) {
         if (dr.record_index >= snapshot_.processes.size()) continue;
-        const auto& p = snapshot_.processes[dr.record_index];
-        pid_to_key.emplace(p.pid, to_lower_ascii(std::string_view(p.name, p.name_len)));
+        pid_to_rec.emplace(snapshot_.processes[dr.record_index].pid, dr.record_index);
     }
 
-    auto is_helper_child = [](const std::string& k) -> bool {
+    auto is_helper_child = [](std::string_view k) noexcept -> bool {
         return k == "conhost.exe" || k == "openconsole.exe" || k == "crashpad_handler.exe";
     };
-    auto is_root_shell = [](const std::string& k) -> bool {
+    auto is_root_shell = [](std::string_view k) noexcept -> bool {
         return k == "explorer.exe" || k == "services.exe" || k == "svchost.exe" ||
                k == "wininit.exe" || k == "winlogon.exe" || k == "system" || k == "smss.exe";
     };
@@ -2148,9 +2265,13 @@ void AppWindow::rebuild_grouped_rows() {
         const auto& meta = meta_cache_.get_or_probe(p, false);
         std::string key = to_lower_ascii(std::string_view(p.name, p.name_len));
         if (is_helper_child(key) && p.parent_pid > 4) {
-            auto pit = pid_to_key.find(p.parent_pid);
-            if (pit != pid_to_key.end() && !pit->second.empty() && !is_root_shell(pit->second)) {
-                key = pit->second;
+            auto pit = pid_to_rec.find(p.parent_pid);
+            if (pit != pid_to_rec.end() && pit->second < snapshot_.processes.size()) {
+                const auto& par = snapshot_.processes[pit->second];
+                std::string pkey = to_lower_ascii(std::string_view(par.name, par.name_len));
+                if (!pkey.empty() && !is_root_shell(pkey)) {
+                    key = std::move(pkey);
+                }
             }
         }
 
@@ -2665,7 +2786,7 @@ void AppWindow::on_left_down(float x, float y, bool double_click) {
                 return;
 
             case HitSearchBox:
-                search_focused_ = true;
+                set_search_focused(true);
                 clicked_search = true;
                 InvalidateRect(hwnd_, nullptr, FALSE);
                 return;
@@ -2715,7 +2836,7 @@ void AppWindow::on_left_down(float x, float y, bool double_click) {
                         toggle_group_expanded(row.group_key);
                     }
                 }
-                search_focused_ = false;
+                set_search_focused(false);
                 InvalidateRect(hwnd_, nullptr, FALSE);
                 return;
 
@@ -2866,9 +2987,36 @@ void AppWindow::on_left_down(float x, float y, bool double_click) {
                 set_expand_groups_default(!expand_groups_by_default_);
                 return;
 
+            case HitToggleAutoUpdate:
+                auto_update_enabled_ = !auto_update_enabled_;
+                i18n::save_pref_u32(L"AutoUpdate", auto_update_enabled_ ? 1u : 0u);
+                show_toast(i18n::tr_utf8(lang_, auto_update_enabled_ ? i18n::S::ToastAutoUpdateOn : i18n::S::ToastAutoUpdateOff));
+                if (auto_update_enabled_) {
+                    updater_.start_check(false, 200);
+                }
+                InvalidateRect(hwnd_, nullptr, FALSE);
+                return;
+
+            case HitCheckUpdateNow:
+                show_toast(i18n::tr_utf8(lang_, i18n::S::ToastUpdateChecking));
+                updater_.start_check(true, 0);
+                InvalidateRect(hwnd_, nullptr, FALSE);
+                return;
+
+            case HitApplyUpdateNow: {
+                const auto st = updater_.status();
+                const bool needs_admin = (st.state == core::UpdateState::ReadyNeedsAdmin);
+                if (core::relaunch_to_apply_staged_update(hwnd_, needs_admin)) {
+                    PostMessageW(hwnd_, WM_CLOSE, 0, 0);
+                } else {
+                    show_toast(i18n::tr_utf8(lang_, i18n::S::MsgAdminRestartFail), true);
+                }
+                return;
+            }
+
             case HitHotkeyBind:
                 capturing_hotkey_idx_ = (capturing_hotkey_idx_ == it->param) ? -1 : it->param;
-                search_focused_ = false;
+                set_search_focused(false);
                 InvalidateRect(hwnd_, nullptr, FALSE);
                 return;
 
@@ -2935,7 +3083,7 @@ void AppWindow::on_left_down(float x, float y, bool double_click) {
     }
 
     if (!clicked_search && search_focused_) {
-        search_focused_ = false;
+        set_search_focused(false);
         InvalidateRect(hwnd_, nullptr, FALSE);
     }
 }
@@ -3353,7 +3501,7 @@ void AppWindow::on_key_down(WPARAM vk) {
     }
 
     if (ctrl && vk == 'F' && summary_mode_ == SummaryMode::None) {
-        search_focused_ = true;
+        set_search_focused(true);
         InvalidateRect(hwnd_, nullptr, FALSE);
         return;
     }
@@ -3366,7 +3514,7 @@ void AppWindow::on_key_down(WPARAM vk) {
             query_.search_text.clear();
             rebuild_model();
         }
-        search_focused_ = false;
+        set_search_focused(false);
         InvalidateRect(hwnd_, nullptr, FALSE);
         return;
     }
@@ -3988,6 +4136,21 @@ void AppWindow::draw_processes_page(const theme::SemanticTheme& t, RectF area) {
 
     y += 36.0f;
 
+    // Honest non-admin banner when kernel per-process network telemetry is blocked by Windows privilege boundaries
+    if (hw_specs_.pid_net_requires_admin && proc_col_vis_[5]) {
+        const RectF br = make_rect(area.left, y, area.right, y + 26.0f);
+        const bool bhov = point_in_rect(hover_x_, hover_y_, br);
+        const theme::Color bbg = theme::blend_over(theme::with_alpha(t.accent, bhov ? 0.16f : 0.10f), t.surface_card);
+        const theme::Color bbd = theme::blend_over(theme::with_alpha(t.accent, bhov ? 0.65f : 0.35f), t.border_subtle);
+        renderer_.fill_rounded_rect(br, 6.0f, bbg);
+        renderer_.stroke_rounded_rect(br, 6.0f, bbd, 1.0f);
+        renderer_.draw_icon(theme::lucide::IconId::Shield, make_rect(br.left + 8.0f, br.top + 6.0f, br.left + 22.0f, br.top + 20.0f), t.accent, 1.6f);
+        renderer_.draw_text(L(i18n::S::NetAdminBanner), make_rect(br.left + 28.0f, br.top, br.right - 10.0f, br.bottom),
+                            t.text_primary, FontStyle::SmallBold);
+        add_hit(br, HitRelaunchAdmin);
+        y += 32.0f;
+    }
+
     const float footer_h = has_sel ? 30.0f : 0.0f;
     const RectF card = make_rect(area.left, y, area.right, area.bottom - (has_sel ? footer_h + 6.0f : 0.0f));
     renderer_.draw_card(card, t, 8.0f);
@@ -4263,7 +4426,12 @@ void AppWindow::draw_processes_page(const theme::SemanticTheme& t, RectF area) {
             }
         }
         if (proc_col_vis_[5]) {
-            if (net_as_percent_) {
+            const bool net_admin_blocked = hw_specs_.pid_net_requires_admin && disp_net == 0 &&
+                                           (snapshot_.sys.net_recv_bps + snapshot_.sys.net_send_bps) >= 1024ULL;
+            if (net_admin_blocked) {
+                renderer_.draw_text(L"—", make_rect(col_left[5] + 4.0f, ry, col_right[5] - 8.0f, ry + kRowHeight),
+                                    t.text_muted, FontStyle::MonoSmall, TextAlign::Right);
+            } else if (net_as_percent_) {
                 const double np = disp_net > 0 ? std::min(100.0, static_cast<double>(disp_net) * 100.0 / static_cast<double>(total_net)) : 0.0;
                 ht::win::fmt_a(cell, sizeof(cell), "%.1f%%", np);
                 renderer_.draw_text_utf8(cell, make_rect(col_left[5] + 4.0f, ry, col_right[5] - 8.0f, ry + kRowHeight),
@@ -5538,9 +5706,15 @@ void AppWindow::draw_users_page(const theme::SemanticTheme& t, RectF area) {
                     else ht::win::fmt_a(b, sizeof(b), "0 MB/s");
                     renderer_.draw_text_utf8(b, make_rect(cx[4] + 4.0f, py, cx[5] - 8.0f, py + kRowHeight),
                                              dio > 0 ? t.text_primary : t.text_muted, FontStyle::MonoSmall, TextAlign::Right);
-                    format_mbps(p->net_bps, b, sizeof(b));
-                    renderer_.draw_text_utf8(b, make_rect(cx[5] + 4.0f, py, cx[6] - 8.0f, py + kRowHeight),
-                                             p->net_bps > 0 ? t.net_color : t.text_muted, FontStyle::MonoSmall, TextAlign::Right);
+                    if (hw_specs_.pid_net_requires_admin && p->net_bps == 0 &&
+                        (snapshot_.sys.net_recv_bps + snapshot_.sys.net_send_bps) >= 1024ULL) {
+                        renderer_.draw_text(L"—", make_rect(cx[5] + 4.0f, py, cx[6] - 8.0f, py + kRowHeight),
+                                            t.text_muted, FontStyle::MonoSmall, TextAlign::Right);
+                    } else {
+                        format_mbps(p->net_bps, b, sizeof(b));
+                        renderer_.draw_text_utf8(b, make_rect(cx[5] + 4.0f, py, cx[6] - 8.0f, py + kRowHeight),
+                                                 p->net_bps > 0 ? t.net_color : t.text_muted, FontStyle::MonoSmall, TextAlign::Right);
+                    }
                     ht::win::fmt_a(b, sizeof(b), "%.1f%%", p->gpu_percent);
                     renderer_.draw_text_utf8(b, make_rect(cx[6] + 4.0f, py, cx[7] - 8.0f, py + kRowHeight),
                                              p->gpu_percent >= 0.1f ? t.gpu_color : t.text_muted, FontStyle::MonoSmall, TextAlign::Right);
@@ -5916,6 +6090,62 @@ void AppWindow::draw_settings_page(const theme::SemanticTheme& t, RectF area) {
         draw_chip_card(L(i18n::S::SetLangTitle), L(i18n::S::SetLangDesc), lang_items, std::size(lang_items), HitSetLang);
     }
     draw_toggle_row(L(i18n::S::SetExpandGroupsTitle), L(i18n::S::SetExpandGroupsDesc), expand_groups_by_default_, HitToggleExpandGroups);
+    draw_toggle_row(L(i18n::S::SetAutoUpdateTitle), L(i18n::S::SetAutoUpdateDesc), auto_update_enabled_, HitToggleAutoUpdate);
+    {
+        const auto upd = updater_.status();
+        const bool is_ready = (upd.state == core::UpdateState::ReadyToApply || upd.state == core::UpdateState::ReadyNeedsAdmin);
+        const bool is_busy = (upd.state == core::UpdateState::Checking || upd.state == core::UpdateState::Downloading);
+        const RectF r = make_rect(x0, y, x0 + max_w, y + 60.0f);
+        if (r.bottom >= list_viewport_.top && r.top <= list_viewport_.bottom) {
+            renderer_.draw_card(r, t, 8.0f);
+            char ver_line[96];
+            ht::win::fmt_a(ver_line, sizeof(ver_line), i18n::tr_utf8(lang_, i18n::S::UpdateCurrentVerFmt), core::kAppVersion);
+
+            char st_line[192];
+            theme::Color st_col = t.text_muted;
+            switch (upd.state) {
+                case core::UpdateState::Checking:
+                    ht::win::fmt_a(st_line, sizeof(st_line), "%s", i18n::tr_utf8(lang_, i18n::S::UpdateStatusChecking));
+                    st_col = t.accent;
+                    break;
+                case core::UpdateState::UpToDate:
+                    ht::win::fmt_a(st_line, sizeof(st_line), "%s", i18n::tr_utf8(lang_, i18n::S::UpdateStatusUpToDate));
+                    st_col = t.ok;
+                    break;
+                case core::UpdateState::Downloading:
+                    ht::win::fmt_a(st_line, sizeof(st_line), i18n::tr_utf8(lang_, i18n::S::UpdateStatusDownloadingFmt), upd.target_version.c_str());
+                    st_col = t.accent;
+                    break;
+                case core::UpdateState::ReadyToApply:
+                    ht::win::fmt_a(st_line, sizeof(st_line), i18n::tr_utf8(lang_, i18n::S::UpdateStatusReadyFmt), upd.target_version.c_str());
+                    st_col = t.ok;
+                    break;
+                case core::UpdateState::ReadyNeedsAdmin:
+                    ht::win::fmt_a(st_line, sizeof(st_line), i18n::tr_utf8(lang_, i18n::S::UpdateStatusReadyAdminFmt), upd.target_version.c_str());
+                    st_col = t.warn;
+                    break;
+                case core::UpdateState::Failed:
+                    ht::win::fmt_a(st_line, sizeof(st_line), "%s", i18n::tr_utf8(lang_, i18n::S::UpdateStatusFailed));
+                    st_col = t.danger;
+                    break;
+                case core::UpdateState::Idle:
+                default:
+                    ht::win::fmt_a(st_line, sizeof(st_line), "%s", i18n::tr_utf8(lang_, i18n::S::UpdateStatusIdle));
+                    break;
+            }
+
+            const wchar_t* btn_lbl = is_ready ? L(i18n::S::BtnApplyUpdateNow) : L(i18n::S::BtnCheckUpdate);
+            const float bw = measure_button_w(theme::lucide::IconId::Count, btn_lbl, 92.0f);
+            renderer_.draw_text_utf8(ver_line, make_rect(r.left + 16.0f, r.top + 9.0f, r.right - bw - 28.0f, r.top + 29.0f),
+                                     t.text_primary, FontStyle::BodyMedium);
+            renderer_.draw_text_utf8(st_line, make_rect(r.left + 16.0f, r.top + 31.0f, r.right - bw - 28.0f, r.bottom - 7.0f),
+                                     st_col, FontStyle::Small);
+            draw_action_button(t, make_rect(r.right - 16.0f - bw, r.top + 16.0f, r.right - 16.0f, r.top + 44.0f),
+                               theme::lucide::IconId::Count, btn_lbl, t.accent,
+                               is_ready ? HitApplyUpdateNow : HitCheckUpdateNow, !is_busy, 0, is_ready);
+        }
+        y += 66.0f;
+    }
 
     // ── Section 2: 外观与窗口 (Appearance & Window) ──
     draw_section_hdr(L(i18n::S::SetSecAppearance));

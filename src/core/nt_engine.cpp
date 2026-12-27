@@ -225,7 +225,7 @@ struct NtEngine::Impl {
     std::vector<HT_SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION> cpu_cur;
     // 24-slot zero-alloc rolling baseline ring (>=350ms integration window) eliminates 15.6ms kernel-tick
     // quantization (0%/50%/100% stepping) when holding F5 at ~30Hz repeat rate!
-    static constexpr size_t kCpuRingCap = 24;
+    static constexpr size_t kCpuRingCap = 10;
     struct CpuRawSnap {
         uint64_t qpc_us = 0;
         std::vector<HT_SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION> cores;
@@ -254,7 +254,7 @@ struct NtEngine::Impl {
 
     // 24-slot zero-alloc rolling baseline rings (>=350ms integration window) for System Disk & Network rates
     // eliminate sawtooth spikes and micro-interval quantization under rapid F5 refresh!
-    static constexpr size_t kIoRingCap = 24;
+    static constexpr size_t kIoRingCap = 10;
     struct PairRawSnap {
         uint64_t qpc_us = 0;
         uint64_t a = 0;
@@ -301,8 +301,8 @@ struct NtEngine::Impl {
                 reinterpret_cast<void*>(GetProcAddress(ntdll, "NtQuerySystemInformation")));
         }
 
-        // Compact pre-sizing: ~384 KiB for Class 5 (auto-grows only if needed); basic_buf is lazy-allocated on demand!
-        proc_buf.resize(384 * 1024);
+        // Compact pre-sizing: ~224 KiB for Class 5 (auto-grows only if needed); basic_buf is lazy-allocated on demand!
+        proc_buf.resize(224 * 1024);
         cpu_cur.resize(logical_cores);
         for (auto& slot : cpu_ring_) {
             slot.qpc_us = 0;
@@ -685,7 +685,7 @@ void NtEngine::trim_self_working_set() noexcept {
     SetProcessWorkingSetSize(GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1));
 }
 
-bool NtEngine::sample_system_only(SystemSnapshot& out) noexcept {
+bool NtEngine::sample_system_only(SystemSnapshot& out, bool skip_net) noexcept {
     const uint64_t t0 = impl_->now_us();
     const double dt_sec = (impl_->last_sys_qpc_us > 0 && t0 > impl_->last_sys_qpc_us)
                               ? static_cast<double>(t0 - impl_->last_sys_qpc_us) / 1'000'000.0
@@ -700,7 +700,7 @@ bool NtEngine::sample_system_only(SystemSnapshot& out) noexcept {
     impl_->sample_cpu(sys);
     impl_->sample_memory(sys);
     impl_->sample_disk_io_fast(sys);
-    impl_->sample_network(sys);
+    if (!skip_net) impl_->sample_network(sys);
     sys.heap_allocs_per_tick = 0;
 
     const uint64_t t1 = impl_->now_us();
@@ -711,7 +711,9 @@ bool NtEngine::sample_system_only(SystemSnapshot& out) noexcept {
     out.kernel_history.push(sys.kernel_cpu_percent);
     out.mem_history.push(sys.mem_load_percent);
     out.disk_mbps_history.push(static_cast<float>(static_cast<double>(sys.disk_read_bps + sys.disk_write_bps) / (1024.0 * 1024.0)));
-    out.net_mbps_history.push(static_cast<float>(static_cast<double>(sys.net_recv_bps + sys.net_send_bps) / (1024.0 * 1024.0)));
+    if (!skip_net) {
+        out.net_mbps_history.push(static_cast<float>(static_cast<double>(sys.net_recv_bps + sys.net_send_bps) / (1024.0 * 1024.0)));
+    }
     return true;
 }
 
@@ -821,13 +823,13 @@ bool NtEngine::sample_fast_tick(SystemSnapshot& out) noexcept {
     return true;
 }
 
-bool NtEngine::sample_hybrid(SystemSnapshot& out) noexcept {
+bool NtEngine::sample_hybrid(SystemSnapshot& out, bool skip_net) noexcept {
     // Unified synchronized tick: samples hardware CPU/RAM/Net and process deltas at the exact same instant
     // so hardware totals and per-process CPU% stay 100% locked together and match Windows Task Manager.
-    return sample(out);
+    return sample(out, skip_net);
 }
 
-bool NtEngine::sample(SystemSnapshot& out) noexcept {
+bool NtEngine::sample(SystemSnapshot& out, bool skip_net) noexcept {
     const uint64_t t0 = impl_->now_us();
     uint64_t allocs = 0;
 
@@ -854,7 +856,7 @@ bool NtEngine::sample(SystemSnapshot& out) noexcept {
 
     impl_->sample_cpu(sys);
     impl_->sample_memory(sys);
-    impl_->sample_network(sys);
+    if (!skip_net) impl_->sample_network(sys);
 
     // Sleep / hibernation / clock jump guard for per-PID rolling anchors
     if (impl_->pid_anchor_count_ > 0) {
@@ -1046,7 +1048,9 @@ bool NtEngine::sample(SystemSnapshot& out) noexcept {
     out.kernel_history.push(sys.kernel_cpu_percent);
     out.mem_history.push(sys.mem_load_percent);
     out.disk_mbps_history.push(static_cast<float>(static_cast<double>(sys.disk_read_bps + sys.disk_write_bps) / (1024.0 * 1024.0)));
-    out.net_mbps_history.push(static_cast<float>(static_cast<double>(sys.net_recv_bps + sys.net_send_bps) / (1024.0 * 1024.0)));
+    if (!skip_net) {
+        out.net_mbps_history.push(static_cast<float>(static_cast<double>(sys.net_recv_bps + sys.net_send_bps) / (1024.0 * 1024.0)));
+    }
     return true;
 }
 

@@ -176,7 +176,9 @@ struct HardwareSpecs {
     GpuInfo gpu;
     NpuInfo npu;
     std::unordered_map<uint32_t, float> gpu_pid_util;   // Per-PID live GPU utilization (%) from PDH
-    std::unordered_map<uint32_t, uint64_t> net_pid_bps; // Per-PID live network bytes/sec (TCPv4 + TCPv6 EStats)
+    std::unordered_map<uint32_t, uint64_t> net_pid_bps; // Per-PID live network bytes/sec (ETW TCP+UDP/QUIC or TCP EStats)
+    bool pid_net_etw_active = false;
+    bool pid_net_requires_admin = false;
 
     RingBuffer<float, kHistoryCapacity> disk_active_history;    // 0..100% disk active time
     RingBuffer<float, kHistoryCapacity> disk_read_bps_history;  // bytes/sec for exact auto-scaling
@@ -276,6 +278,17 @@ void prime_tcp_net_baseline();
                                                    double win_sec,
                                                    uint64_t max_phys_net_bps,
                                                    bool& sample_valid) noexcept;
+
+// Parses raw kernel TcpIp/UdpIp ETW event payloads (IPv4 & IPv6 send/recv), skipping loopback & invalid frames.
+[[nodiscard]] bool parse_etw_net_event(const GUID& provider_guid,
+                                       uint8_t opcode,
+                                       const uint8_t* user_data,
+                                       uint16_t user_data_len,
+                                       uint32_t& out_pid,
+                                       uint32_t& out_bytes) noexcept;
+
+// Cleanly shuts down background kernel telemetry sessions (e.g. private ETW network logger) on process exit.
+void shutdown_hardware_monitors() noexcept;
 
 // Synchronously updates dynamic hardware metrics (IOCTL disk perf, CPU MHz, PDH GPU engines + VRAM, NPU, per-PID GPU/TCP net).
 void update_hardware_dynamic(HardwareSpecs& specs,

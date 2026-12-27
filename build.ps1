@@ -62,6 +62,7 @@ $coreSources = @(
     "src/core/process_ops.cpp",
     "src/core/process_model.cpp",
     "src/core/system_info.cpp",
+    "src/core/auto_updater.cpp",
     "src/theme/i18n.cpp"
 )
 

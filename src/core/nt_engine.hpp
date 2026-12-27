@@ -18,16 +18,16 @@ public:
     NtEngine& operator=(const NtEngine&) = delete;
 
     // Samples full deep system + per-process telemetry (Class 5 + per-core + RAM + cached NICs).
-    bool sample(SystemSnapshot& out) noexcept;
+    bool sample(SystemSnapshot& out, bool skip_net = false) noexcept;
 
     // Tier-1 fast tick (Class 252 + per-core CPU + RAM + cached NICs) retaining cached per-PID counters.
     bool sample_fast_tick(SystemSnapshot& out) noexcept;
 
     // Steady-state hybrid tick: deep Class 5 every 3rd tick, ultra-light Class 252 in between.
-    bool sample_hybrid(SystemSnapshot& out) noexcept;
+    bool sample_hybrid(SystemSnapshot& out, bool skip_net = false) noexcept;
 
     // Minimal system-only tick when window is minimized or only Performance hardware stats are needed.
-    bool sample_system_only(SystemSnapshot& out) noexcept;
+    bool sample_system_only(SystemSnapshot& out, bool skip_net = false) noexcept;
 
     // Resets rolling telemetry baselines (e.g. after sleep/hibernation or long suspend gaps).
     void reset_baselines() noexcept;

@@ -193,10 +193,18 @@ private:
         RECT tooltip_px{};
     };
 
+    struct CachedChartGeo {
+        void* area_geo = nullptr;
+        void* line_geo = nullptr;
+        void* sec_geo = nullptr;
+        float step_x = 0.0f;
+    };
+
     bool ensure_device_resources();
     bool ensure_gpu_target();
+    void clear_cached_chart_geos() noexcept;
     void render_chart_cmd_cpu(const SmoothChartCmd& cmd, float frac);
-    void render_chart_cmd_gpu(const SmoothChartCmd& cmd, float frac);
+    void render_chart_cmd_gpu(size_t cmd_idx, const SmoothChartCmd& cmd, float frac);
     bool present_gpu_frame(float frac, bool upload_base_gdi);
     void create_fonts();
     void destroy_fonts();
@@ -281,9 +289,11 @@ private:
     float d2d_grad_t_ = 0.0f;
     float d2d_grad_b_ = 0.0f;
     float last_spark_frac_ = -1.0f;
+    float last_presented_frac_ = -1.0f;
     uint32_t gpu_w_px_ = 0;
     uint32_t gpu_h_px_ = 0;
     std::vector<SmoothChartCmd> smooth_charts_;
+    std::vector<CachedChartGeo> d2d_chart_geos_;
 };
 
 } // namespace ht::ui
