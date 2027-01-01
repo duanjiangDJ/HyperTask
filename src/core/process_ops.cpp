@@ -694,7 +694,8 @@ ProcessActionResult show_file_properties(HWND owner, uint32_t pid) {
 ProcessActionResult search_process_online(const char* proc_name) {
     if (!proc_name || !proc_name[0]) return {false, 0, ht::i18n::tr_active_utf8(ht::i18n::S::MsgInvalidProcName)};
     std::wstring url = L"https://www.bing.com/search?q=windows+process+" + utf8_to_wide(proc_name);
-    lazy_shell_execute(nullptr, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    if (reinterpret_cast<INT_PTR>(lazy_shell_execute(nullptr, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL)) <= 32)
+        return {false, 0, ht::i18n::tr_active_utf8(ht::i18n::S::BrowserFailed)};
     char msg[256];
     ht::win::fmt_a(msg, sizeof(msg), ht::i18n::tr_active_utf8(ht::i18n::S::MsgSearchOnlineOkFmt), proc_name);
     return {true, 0, msg};
@@ -899,73 +900,120 @@ bool is_current_process_elevated() noexcept {
     return ok && (elev.TokenIsElevated != 0);
 }
 
-bool is_taskmgr_replaced() noexcept {
+namespace {
+TaskManagerOwner read_owner(HKEY key, const std::wstring& command) noexcept {
+    wchar_t value[MAX_PATH * 4 + 16]{};
+    DWORD size = sizeof(value), type = 0;
+    const LONG rc = RegQueryValueExW(key, L"Debugger", nullptr, &type, reinterpret_cast<LPBYTE>(value), &size);
+    if (rc == ERROR_FILE_NOT_FOUND) return TaskManagerOwner::Windows;
+    if (rc == ERROR_SUCCESS && type == REG_SZ && size == (command.size() + 1) * sizeof(wchar_t) &&
+        value[command.size()] == 0 && _wcsicmp(value, command.c_str()) == 0)
+        return TaskManagerOwner::HyperTask;
+    return TaskManagerOwner::Conflict;
+}
+
+std::wstring replacement_command() {
+    const auto self = get_self_exe_path_w();
+    return self.empty() ? std::wstring{} : L"\"" + self + L"\" --replaced";
+}
+} // namespace
+
+TaskManagerOwner taskmgr_owner() noexcept {
     HKEY key = nullptr;
-    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, kIfeoTaskMgrKey, 0, KEY_READ | KEY_WOW64_64KEY, &key) != ERROR_SUCCESS) {
-        return false;
-    }
-    wchar_t val[MAX_PATH * 4]{};
-    DWORD sz = sizeof(val);
-    DWORD type = 0;
-    const LONG rc = RegQueryValueExW(key, L"Debugger", nullptr, &type, reinterpret_cast<LPBYTE>(val), &sz);
+    const LONG rc = RegOpenKeyExW(HKEY_LOCAL_MACHINE, kIfeoTaskMgrKey, 0, KEY_QUERY_VALUE | KEY_WOW64_64KEY, &key);
+    if (rc == ERROR_FILE_NOT_FOUND) return TaskManagerOwner::Windows;
+    if (rc != ERROR_SUCCESS) return TaskManagerOwner::Conflict;
+    const auto command = replacement_command();
+    const auto owner = command.empty() ? TaskManagerOwner::Conflict : read_owner(key, command);
     RegCloseKey(key);
-    if (rc != ERROR_SUCCESS || (type != REG_SZ && type != REG_EXPAND_SZ) || val[0] == L'\0') {
-        return false;
+    return owner;
+}
+
+TaskManagerEntry taskmgr_entry(std::wstring_view origin) noexcept {
+    if (origin == L"/2") return TaskManagerEntry::Shortcut;
+    if (origin == L"/4") return TaskManagerEntry::Taskbar;
+    if (origin == L"/3") return TaskManagerEntry::SecurityScreen;
+    return TaskManagerEntry::Other;
+}
+
+uint32_t native_taskmgr_entries() noexcept {
+    return i18n::load_pref_u32(L"NativeTaskMgrEntries", 0) & (entry_bit(TaskManagerEntry::Count) - 1);
+}
+
+TaskManagerLaunch dispatch_taskmgr(std::wstring_view origin, bool elevated_request) {
+    using Result = TaskManagerLaunch;
+    if (!use_windows_taskmgr(native_taskmgr_entries(), origin) || !is_taskmgr_replaced())
+        return elevated_request ? Result::WindowsFailed : Result::HyperTask;
+
+    std::wstring suffix;
+    if (taskmgr_entry(origin) != TaskManagerEntry::Other) {
+        suffix = L" ";
+        suffix.append(origin);
     }
-    std::wstring cur = val;
-    std::wstring self = get_self_exe_path_w();
-    if (self.empty()) return false;
-    for (wchar_t& c : cur) if (c >= L'A' && c <= L'Z') c = static_cast<wchar_t>(c | 0x20);
-    for (wchar_t& c : self) if (c >= L'A' && c <= L'Z') c = static_cast<wchar_t>(c | 0x20);
-    return cur.find(self) != std::wstring::npos;
+    const auto account = query_account_elevation_kind();
+    if (elevated_request && account != AccountElevationKind::ElevatedAdmin) return Result::WindowsFailed;
+    if (account == AccountElevationKind::SplitTokenAdmin) {
+        const auto self = get_self_exe_path_w();
+        if (self.empty()) return Result::WindowsFailed;
+        const auto args = L"--native-taskmgr" + suffix;
+        SHELLEXECUTEINFOW sei{};
+        sei.cbSize = sizeof(sei);
+        sei.fMask = SEE_MASK_NOASYNC;
+        sei.lpVerb = L"runas";
+        sei.lpFile = self.c_str();
+        sei.lpParameters = args.c_str();
+        sei.nShow = SW_SHOWNORMAL;
+        if (!lazy_shell_execute_ex(&sei))
+            return GetLastError() == ERROR_CANCELLED ? Result::Cancelled : Result::WindowsFailed;
+        return Result::WindowsStarted;
+    }
+
+    wchar_t dir[MAX_PATH]{};
+    const UINT n = GetSystemDirectoryW(dir, MAX_PATH);
+    if (!n || n >= MAX_PATH) return Result::WindowsFailed;
+    std::wstring path = std::wstring(dir, n) + L"\\Taskmgr.exe";
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    // Windows would redirect a normal launch back to this handler.
+    auto args = L"\"" + path + L"\"" + suffix;
+    if (!CreateProcessW(path.c_str(), args.data(), nullptr, nullptr, FALSE, DEBUG_ONLY_THIS_PROCESS | CREATE_SUSPENDED,
+                        nullptr, dir, &si, &pi)) return Result::WindowsFailed;
+    const bool started = DebugActiveProcessStop(pi.dwProcessId) && ResumeThread(pi.hThread) != DWORD(-1);
+    if (!started) TerminateProcess(pi.hProcess, 1);
+    CloseHandle(pi.hThread);
+    DWORD exit_code = 0;
+    const bool ready = started && (WaitForSingleObject(pi.hProcess, 800) == WAIT_TIMEOUT ||
+                                  (GetExitCodeProcess(pi.hProcess, &exit_code) && exit_code == 0));
+    CloseHandle(pi.hProcess);
+    return ready ? Result::WindowsStarted : Result::WindowsFailed;
 }
 
 ProcessActionResult set_taskmgr_replaced_direct(bool enable) {
-    if (enable) {
-        const std::wstring self = get_self_exe_path_w();
-        if (self.empty()) return {false, ERROR_FILE_NOT_FOUND, ht::i18n::tr_active_utf8(ht::i18n::S::MsgSelfPathFail)};
-        const std::wstring cmd = L"\"" + self + L"\" --replaced";
-        HKEY key = nullptr;
-        const LONG rc = RegCreateKeyExW(
-            HKEY_LOCAL_MACHINE, kIfeoTaskMgrKey, 0, nullptr, 0,
-            KEY_SET_VALUE | KEY_WOW64_64KEY, nullptr, &key, nullptr);
-        if (rc != ERROR_SUCCESS) {
-            return {false, static_cast<uint32_t>(rc), ht::i18n::tr_active_utf8(ht::i18n::S::MsgIfeoWriteAdmin)};
-        }
-        const LONG s = RegSetValueExW(
-            key, L"Debugger", 0, REG_SZ,
-            reinterpret_cast<const BYTE*>(cmd.c_str()),
-            static_cast<DWORD>((cmd.size() + 1) * sizeof(wchar_t)));
+    using S = i18n::S;
+    const auto cmd = replacement_command();
+    if (cmd.empty()) return {false, ERROR_FILE_NOT_FOUND, i18n::tr_active_utf8(S::MsgSelfPathFail)};
+    HKEY key = nullptr;
+    constexpr REGSAM access = KEY_QUERY_VALUE | KEY_SET_VALUE | KEY_WOW64_64KEY;
+    LONG rc = enable ? RegCreateKeyExW(HKEY_LOCAL_MACHINE, kIfeoTaskMgrKey, 0, nullptr, 0, access, nullptr, &key, nullptr)
+                     : RegOpenKeyExW(HKEY_LOCAL_MACHINE, kIfeoTaskMgrKey, 0, access, &key);
+    if (!enable && rc == ERROR_FILE_NOT_FOUND) return {true, 0, i18n::tr_active_utf8(S::MsgIfeoRestoredOk)};
+    if (rc != ERROR_SUCCESS)
+        return {false, static_cast<DWORD>(rc), i18n::tr_active_utf8(enable ? S::MsgIfeoWriteAdmin : S::MsgIfeoRestoreAdmin)};
+    const auto owner = read_owner(key, cmd);
+    if (owner == TaskManagerOwner::Conflict) {
         RegCloseKey(key);
-        if (s != ERROR_SUCCESS) return {false, static_cast<uint32_t>(s), ht::i18n::tr_active_utf8(ht::i18n::S::MsgIfeoSetFail)};
-        return {true, 0, ht::i18n::tr_active_utf8(ht::i18n::S::MsgIfeoReplacedOk)};
-    } else {
-        // Verify ownership before removing Debugger so we never wipe a third-party replacement (e.g. Process Explorer)
-        if (!is_taskmgr_replaced()) {
-            return {true, 0, ht::i18n::tr_active_utf8(ht::i18n::S::MsgIfeoRestoredOk)};
-        }
-        HKEY key = nullptr;
-        const LONG rc = RegOpenKeyExW(
-            HKEY_LOCAL_MACHINE, kIfeoTaskMgrKey, 0,
-            KEY_SET_VALUE | KEY_QUERY_VALUE | KEY_WOW64_64KEY, &key);
-        if (rc == ERROR_FILE_NOT_FOUND) {
-            return {true, 0, ht::i18n::tr_active_utf8(ht::i18n::S::MsgIfeoRestoredOk)};
-        }
-        if (rc != ERROR_SUCCESS) {
-            return {false, static_cast<uint32_t>(rc), ht::i18n::tr_active_utf8(ht::i18n::S::MsgIfeoRestoreAdmin)};
-        }
-        const LONG del_rc = RegDeleteValueW(key, L"Debugger");
-        DWORD subkeys = 0, values = 0;
-        RegQueryInfoKeyW(key, nullptr, nullptr, nullptr, &subkeys, nullptr, nullptr, &values, nullptr, nullptr, nullptr, nullptr);
-        RegCloseKey(key);
-        if (del_rc != ERROR_SUCCESS && del_rc != ERROR_FILE_NOT_FOUND) {
-            return {false, static_cast<uint32_t>(del_rc), ht::i18n::tr_active_utf8(ht::i18n::S::MsgIfeoToggleFail)};
-        }
-        if (subkeys == 0 && values == 0) {
-            RegDeleteKeyExW(HKEY_LOCAL_MACHINE, kIfeoTaskMgrKey, KEY_WOW64_64KEY, 0);
-        }
-        return {true, 0, ht::i18n::tr_active_utf8(ht::i18n::S::MsgIfeoRestoredOk)};
+        return {false, ERROR_ALREADY_EXISTS, i18n::tr_active_utf8(S::RouteConflict)};
     }
+    if (enable && owner == TaskManagerOwner::Windows)
+        rc = RegSetValueExW(key, L"Debugger", 0, REG_SZ, reinterpret_cast<const BYTE*>(cmd.c_str()),
+                            static_cast<DWORD>((cmd.size() + 1) * sizeof(wchar_t)));
+    if (!enable && owner == TaskManagerOwner::HyperTask) rc = RegDeleteValueW(key, L"Debugger");
+    const auto expected = enable ? TaskManagerOwner::HyperTask : TaskManagerOwner::Windows;
+    if (rc == ERROR_SUCCESS && read_owner(key, cmd) != expected) rc = ERROR_INVALID_DATA;
+    RegCloseKey(key);
+    if (rc != ERROR_SUCCESS) return {false, static_cast<DWORD>(rc), i18n::tr_active_utf8(S::MsgIfeoToggleFail)};
+    return {true, 0, i18n::tr_active_utf8(enable ? S::MsgIfeoReplacedOk : S::MsgIfeoRestoredOk)};
 }
 
 ProcessActionResult set_taskmgr_replaced(bool enable, HWND owner) {
@@ -993,7 +1041,7 @@ ProcessActionResult set_taskmgr_replaced(bool enable, HWND owner) {
         GetExitCodeProcess(sei.hProcess, &exit_code);
         CloseHandle(sei.hProcess);
     }
-    if (exit_code == 0 && is_taskmgr_replaced() == enable) {
+    if (exit_code == 0 && taskmgr_owner() == (enable ? TaskManagerOwner::HyperTask : TaskManagerOwner::Windows)) {
         return {true, 0, ht::i18n::tr_active_utf8(enable ? ht::i18n::S::MsgIfeoReplacedAdminOk : ht::i18n::S::MsgIfeoRestoredOk)};
     }
     return {false, exit_code, ht::i18n::tr_active_utf8(ht::i18n::S::MsgIfeoToggleFail)};

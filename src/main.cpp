@@ -91,14 +91,20 @@ int main() {
             auto res = ht::core::set_silent_admin_task_direct(false);
             return res.ok ? 0 : 1;
         }
-        if (iequals_w(a, L"--replaced")) {
-            // Skip the forwarded original "C:\Windows\System32\taskmgr.exe" path passed by Windows IFEO
-            if (i + 1 < args.size()) {
-                std::wstring low = args[i + 1];
-                for (wchar_t& c : low) if (c >= L'A' && c <= L'Z') c = static_cast<wchar_t>(c | 0x20);
-                if (low.find(L"taskmgr") != std::wstring::npos) ++i;
+        const bool elevated_request = iequals_w(a, L"--native-taskmgr");
+        if (elevated_request || iequals_w(a, L"--replaced")) {
+            const size_t pos = i + (elevated_request ? 1 : 2);
+            const auto origin = pos + 1 == args.size() ? std::wstring_view(args[pos]) : std::wstring_view{};
+            const auto result = ht::core::dispatch_taskmgr(origin, elevated_request);
+            if (result == ht::core::TaskManagerLaunch::WindowsStarted ||
+                result == ht::core::TaskManagerLaunch::Cancelled) return 0;
+            if (result == ht::core::TaskManagerLaunch::WindowsFailed) {
+                const auto pref = ht::i18n::load_pref_u32(L"Language", 0);
+                const auto lang = ht::i18n::resolve_lang(pref < static_cast<uint32_t>(ht::i18n::LangChoice::Count)
+                    ? static_cast<ht::i18n::LangChoice>(pref) : ht::i18n::LangChoice::Auto);
+                MessageBoxW(nullptr, ht::i18n::tr(lang, ht::i18n::S::RouteFailed), L"HyperTask", MB_ICONWARNING);
             }
-            continue;
+            break;
         }
         if (iequals_w(a, L"--elevated-relaunch") || iequals_w(a, L"--force-new")) {
             force_new = true;
@@ -113,9 +119,6 @@ int main() {
             show_cmd = SW_SHOWMINNOACTIVE;
             continue;
         }
-        // NOTE: Do NOT map Windows Taskmgr.exe internal launch-origin flags (/1 = Ctrl+Alt+Del,
-        // /2 = Ctrl+Shift+Esc, /4 = Taskbar right-click, /5../7 = Win+X/Start) to NavPage tabs,
-        // otherwise IFEO --replaced overrides the user's saved StartPage preference!
         if (a.size() == 7 && _wcsnicmp(a.c_str(), L"--tab=", 6) == 0 && a[6] >= L'0' && a[6] <= L'7') {
             initial_tab = static_cast<int>(a[6] - L'0');
             continue;
@@ -158,7 +161,7 @@ int main() {
         app.configure_startup_bench(start_qpc.QuadPart, bench_out);
     }
     if (!app.create(GetModuleHandleW(nullptr), show_cmd, initial_tab)) {
-        MessageBoxW(nullptr, L"Failed to initialize HyperTask window.", L"HyperTask", MB_ICONERROR);
+        MessageBoxW(nullptr, ht::i18n::tr_active(ht::i18n::S::WindowFailed), L"HyperTask", MB_ICONERROR);
         return 1;
     }
     return app.run_message_loop();

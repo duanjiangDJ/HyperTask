@@ -45,10 +45,11 @@ $optFlags = if ($Release) {
           "-Wl,--gc-sections", "-Wl,--icf=all", "-Wl,--strip-all",
           "-Xlinker", "--stack", "-Xlinker", "524288,16384")
     } else {
-        @("-Oz", "-DNDEBUG") + $archFlags + @(
+        $linkFlags = if ($isX86) { @("-fno-semantic-interposition") } else { @("-flto", "-flto-partition=none") }
+        @("-Oz", "-DNDEBUG") + $archFlags + $linkFlags + @(
           "-fno-exceptions", "-fno-rtti", "-fno-threadsafe-statics",
           "-fno-unwind-tables", "-fno-asynchronous-unwind-tables", "-fno-ident",
-          "-fomit-frame-pointer", "-fno-semantic-interposition",
+          "-fomit-frame-pointer",
           "-ffunction-sections", "-fdata-sections", "-fmerge-all-constants", "-s",
           "-Wl,--gc-sections", "-Wl,--strip-all", "-Wl,--build-id=none",
           "-Xlinker", "--stack", "-Xlinker", "524288,16384")

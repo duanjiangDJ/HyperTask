@@ -19,6 +19,7 @@
 #include "../theme/i18n.hpp"
 #include "../theme/theme.hpp"
 #include "renderer.hpp"
+#include "settings.hpp"
 
 #include <windows.h>
 
@@ -371,16 +372,17 @@ private:
     bool is_admin_ = false;
     core::AccountElevationKind account_elev_kind_ = core::AccountElevationKind::StandardUser;
     bool os_supports_etw_ = true;
-    bool taskmgr_replaced_ = false;
+    core::TaskManagerOwner taskmgr_owner_ = core::TaskManagerOwner::Windows;
     bool silent_admin_enabled_ = false;
     core::TaskQueryState silent_admin_task_state_ = core::TaskQueryState::Unknown;
     bool svc_installed_ = false;
     bool telemetry_svc_enabled_ = false;
     core::TelemetryEtwState svc_etw_state_ = core::TelemetryEtwState::Idle;
     bool net_admin_banner_dismissed_ = false;
-    bool scroll_settings_to_bottom_ = false;
-    float last_settings_total_h_ = 1600.0f;
-    float last_settings_sec6_y_ = 1180.0f;
+    SettingsScroll settings_scroll_{};
+    bool routes_expanded_ = false;
+    uint32_t native_entries_ = 0;
+    std::atomic<uint32_t> rail_metric_{0};
     bool admin_highlight_active_ = false;
     int64_t admin_highlight_start_qpc_ = 0;
     bool icon_probe_timer_running_ = false;
@@ -471,7 +473,7 @@ private:
     bool search_focused_ = false;
     bool ime_associated_ = false;
     uint32_t last_rail_proc_cnt_ = 0xFFFFFFFFu;
-    int last_rail_cpu_int_ = -1;
+    int last_rail_percent_ = -1;
     int last_tray_cpu_int_ = -1;
     int last_tray_mem_int_ = -1;
     int last_tray_gpu_int_ = -1;

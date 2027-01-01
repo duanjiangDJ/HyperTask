@@ -105,6 +105,10 @@ enum HitKind : int {
     HitOpenAdminSettings = 66,
     HitSetPermAdminMode = 67,
     HitToggleShowAdminBanner = 68,
+    HitSettingsSection,
+    HitRoutesExpand,
+    HitRoute,
+    HitMetric,
 };
 
 enum ContextMenuId : UINT {
@@ -279,21 +283,25 @@ void format_cache_kb(uint64_t bytes, char* buf, size_t n) noexcept {
     }
 }
 
-void copy_text_to_clipboard(HWND hwnd, const std::string& text) {
-    if (!OpenClipboard(hwnd)) return;
-    EmptyClipboard();
-    HGLOBAL hmem = GlobalAlloc(GMEM_MOVEABLE, text.size() + 1);
+bool copy_text_to_clipboard(HWND hwnd, const std::string& text) {
+    const int count = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.c_str(), -1, nullptr, 0);
+    if (count <= 0 || !OpenClipboard(hwnd)) return false;
+    bool ok = false;
+    HGLOBAL hmem = GlobalAlloc(GMEM_MOVEABLE, size_t(count) * sizeof(wchar_t));
     if (hmem) {
         void* dst = GlobalLock(hmem);
         if (dst) {
-            memcpy(dst, text.c_str(), text.size() + 1);
+            const int copied = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.c_str(), -1,
+                                                   static_cast<wchar_t*>(dst), count);
             GlobalUnlock(hmem);
-            SetClipboardData(CF_TEXT, hmem);
+            ok = copied == count && EmptyClipboard() && SetClipboardData(CF_UNICODETEXT, hmem);
+            if (!ok) GlobalFree(hmem);
         } else {
             GlobalFree(hmem);
         }
     }
     CloseClipboard();
+    return ok;
 }
 
 static void sync_gpu_info_dynamic(core::GpuInfo& dst, const core::GpuInfo& src) {
@@ -469,11 +477,13 @@ AppWindow::AppWindow() {
     expand_groups_by_default_ = (i18n::load_pref_u32(L"ExpandGroupsDefault", 0u) != 0u);
     auto_update_enabled_ = (i18n::load_pref_u32(L"AutoUpdate", 1u) != 0u);
     net_admin_banner_dismissed_ = (i18n::load_pref_u32(L"HideNetAdminBanner", 0u) != 0u);
+    rail_metric_ = i18n::load_pref_u32(L"RailMetric", 0);
+    native_entries_ = core::native_taskmgr_entries();
     load_hotkeys();
     is_admin_ = core::is_current_process_elevated();
     account_elev_kind_ = core::query_account_elevation_kind();
     os_supports_etw_ = ht::win::is_win8_or_later();
-    taskmgr_replaced_ = core::is_taskmgr_replaced();
+    taskmgr_owner_ = core::taskmgr_owner();
     silent_admin_enabled_ = core::is_silent_admin_task_enabled();
     svc_installed_ = core::is_telemetry_service_installed();
     telemetry_svc_enabled_ = svc_installed_ && core::is_telemetry_service_running();
@@ -1100,6 +1110,8 @@ LRESULT AppWindow::handle_message(UINT msg, WPARAM wp, LPARAM lp) {
                 return 0;
             }
             if (wp == kAnimTimerId) {
+                if (settings_scroll_.target >= 0)
+                    scroll_offset_ = settings_scroll_.advance(max_scroll_y_, GetTickCount64(), animations_enabled_);
                 if (rail_anim_active_) {
                     LARGE_INTEGER now{};
                     QueryPerformanceCounter(&now);
@@ -1146,7 +1158,7 @@ LRESULT AppWindow::handle_message(UINT msg, WPARAM wp, LPARAM lp) {
                 !st.target_version.empty() && !update_ready_toasted_) {
                 update_ready_toasted_ = true;
                 char tbuf[192];
-                ht::win::fmt_a(tbuf, sizeof(tbuf), i18n::tr_utf8(lang_, i18n::S::ToastUpdateReadyFmt), st.target_version.c_str());
+                ht::win::fmt_a(tbuf, sizeof(tbuf), i18n::tr_utf8(lang_, st.state == core::UpdateState::ReadyNeedsAdmin ? i18n::S::UpdateStatusReadyAdminFmt : i18n::S::UpdateStatusReadyFmt), st.target_version.c_str());
                 show_toast(tbuf);
             } else if (page_ == NavPage::Settings) {
                 InvalidateRect(hwnd_, nullptr, FALSE);
@@ -1611,7 +1623,8 @@ void AppWindow::run_sampler_loop() {
             ok = engine_.sample_hybrid(local_snap, reuse_nic_mon);
         }
 
-        const bool poll_pdh_now = pdh_activated || on_perf || collect_pid_gpu;
+        const bool poll_pdh_now = pdh_activated || on_perf || collect_pid_gpu ||
+                                  (!minimized && rail_metric_.load(std::memory_order_relaxed) >= uint32_t(RailMetric::Npu));
         if (poll_pdh_now) pdh_activated = true;
 
         if (ok) {
@@ -1801,6 +1814,7 @@ void AppWindow::on_snapshot_ready() {
         if (!hw_static_synced_ && hw_static_ready_.load(std::memory_order_acquire)) {
             hw_specs_ = back_hw_specs_;
             hw_static_synced_ = true;
+            if (page_ == NavPage::Settings) InvalidateRect(hwnd_, nullptr, FALSE);
         } else {
             sync_hw_dynamic_fields(hw_specs_, back_hw_specs_);
         }
@@ -1866,10 +1880,10 @@ void AppWindow::on_snapshot_ready() {
         const bool is_static_tab = (summary_mode_ == SummaryMode::None) &&
                                    (page_ == NavPage::Settings || page_ == NavPage::Startup || page_ == NavPage::Services);
         if (is_static_tab) {
-            const int cur_cpu_i = static_cast<int>(std::lround(snapshot_.sys.total_cpu_percent));
-            if (!rail_collapsed_ && (snapshot_.sys.process_count != last_rail_proc_cnt_ || cur_cpu_i != last_rail_cpu_int_)) {
+            const int current_percent = static_cast<int>(std::lround(rail_percent(rail_metric_.load(), snapshot_.sys, hw_specs_)));
+            if (!rail_collapsed_ && (snapshot_.sys.process_count != last_rail_proc_cnt_ || current_percent != last_rail_percent_)) {
                 last_rail_proc_cnt_ = snapshot_.sys.process_count;
-                last_rail_cpu_int_ = cur_cpu_i;
+                last_rail_percent_ = current_percent;
                 const float s = renderer_.dpi_scale();
                 RECT rail_rc{0, 0, static_cast<LONG>(std::ceil(current_rail_width() * s)) + 2,
                              static_cast<LONG>(std::ceil(renderer_.height() * s))};
@@ -1889,7 +1903,7 @@ float AppWindow::nav_item_y(NavPage p, float h) const noexcept {
 
 void AppWindow::update_anim_timer() {
     if (!hwnd_) return;
-    const bool need = anim_active_ || rail_anim_active_ || admin_highlight_active_;
+    const bool need = anim_active_ || rail_anim_active_ || admin_highlight_active_ || settings_scroll_.target >= 0;
     if (need && !anim_timer_running_) {
         SetTimer(hwnd_, kAnimTimerId, 16, nullptr);
         anim_timer_running_ = true;
@@ -2007,6 +2021,8 @@ void AppWindow::switch_page(NavPage p, bool allow_animate) {
         finish_page_transition();
     }
 
+    settings_scroll_.target = -1;
+    update_anim_timer();
     page_ = p;
     active_page_atomic_.store(static_cast<uint8_t>(p), std::memory_order_relaxed);
     if (p != NavPage::Settings && admin_highlight_active_) {
@@ -2699,6 +2715,10 @@ void AppWindow::on_left_up() {
 }
 
 void AppWindow::on_left_down(float x, float y, bool double_click) {
+    if (settings_scroll_.target >= 0) {
+        settings_scroll_.target = -1;
+        update_anim_timer();
+    }
     bool clicked_search = false;
     for (auto it = hits_.rbegin(); it != hits_.rend(); ++it) {
         if (!point_in_rect(x, y, it->rect)) continue;
@@ -3035,10 +3055,53 @@ void AppWindow::on_left_down(float x, float y, bool double_click) {
                 InvalidateRect(hwnd_, nullptr, FALSE);
                 return;
 
+            case HitSettingsSection:
+                capturing_hotkey_idx_ = -1;
+                settings_scroll_.jump(it->param, scroll_offset_, GetTickCount64());
+                if (!animations_enabled_) scroll_offset_ = settings_scroll_.advance(max_scroll_y_, GetTickCount64(), false);
+                update_anim_timer();
+                InvalidateRect(hwnd_, nullptr, FALSE);
+                return;
+            case HitRoutesExpand:
+                routes_expanded_ = !routes_expanded_;
+                InvalidateRect(hwnd_, nullptr, FALSE);
+                return;
+            case HitRoute: {
+                const uint32_t bit = core::entry_bit(static_cast<core::TaskManagerEntry>(it->param / 2));
+                const auto current = core::native_taskmgr_entries();
+                const auto next = (it->param & 1) ? current | bit : current & ~bit;
+                i18n::save_pref_u32(L"NativeTaskMgrEntries", next);
+                native_entries_ = core::native_taskmgr_entries();
+                if (native_entries_ != next) show_toast(i18n::tr_utf8(lang_, i18n::S::SaveFailed), true);
+                InvalidateRect(hwnd_, nullptr, FALSE);
+                return;
+            }
+            case HitMetric: {
+                const auto next = static_cast<uint32_t>(it->param);
+                i18n::save_pref_u32(L"RailMetric", next);
+                rail_metric_ = i18n::load_pref_u32(L"RailMetric", 0);
+                if (rail_metric_ != next) show_toast(i18n::tr_utf8(lang_, i18n::S::SaveFailed), true);
+                trigger_immediate_sample();
+                InvalidateRect(hwnd_, nullptr, FALSE);
+                return;
+            }
             case HitToggleReplaceTaskMgr: {
-                const bool target = !taskmgr_replaced_;
+                const auto owner = core::taskmgr_owner();
+                if (owner != taskmgr_owner_) {
+                    taskmgr_owner_ = owner;
+                    InvalidateRect(hwnd_, nullptr, FALSE);
+                    return;
+                }
+                if (owner == core::TaskManagerOwner::Conflict) {
+                    show_toast(i18n::tr_utf8(lang_, i18n::S::RouteConflict), true);
+                    return;
+                }
+                const bool target = owner == core::TaskManagerOwner::Windows;
+                if (target &&
+                    MessageBoxW(hwnd_, L(i18n::S::RouteConfirm), L(i18n::S::SetReplaceTitle),
+                                MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES) return;
                 auto res = core::set_taskmgr_replaced(target, hwnd_);
-                taskmgr_replaced_ = core::is_taskmgr_replaced();
+                taskmgr_owner_ = core::taskmgr_owner();
                 show_toast(res.message, !res.ok);
                 InvalidateRect(hwnd_, nullptr, FALSE);
                 return;
@@ -3103,7 +3166,7 @@ void AppWindow::on_left_down(float x, float y, bool double_click) {
 
             case HitOpenAdminSettings: {
                 switch_page(NavPage::Settings, false);
-                scroll_settings_to_bottom_ = true;
+                settings_scroll_.jump(SettingsScroll::Admin, 0, GetTickCount64());
                 LARGE_INTEGER now{};
                 QueryPerformanceCounter(&now);
                 admin_highlight_start_qpc_ = now.QuadPart;
@@ -3469,8 +3532,8 @@ void AppWindow::on_command(UINT cmd_id) {
                       hw_specs_.ram_hw.mem_type.c_str(), hw_specs_.ram_hw.speed_mts,
                       hw_specs_.gpu.available ? hw_specs_.gpu.name.c_str() : "N/A", hw_specs_.gpu.util_overall,
                       hw_specs_.npu.available ? hw_specs_.npu.name.c_str() : "N/A", hw_specs_.npu.util_percent);
-        copy_text_to_clipboard(hwnd_, buf);
-        show_toast(i18n::tr_utf8(lang_, i18n::S::ToastPerfCopied));
+        const bool ok = copy_text_to_clipboard(hwnd_, buf);
+        show_toast(i18n::tr_utf8(lang_, ok ? i18n::S::ToastPerfCopied : i18n::S::CopyFailed), !ok);
         return;
     }
 
@@ -3567,7 +3630,10 @@ void AppWindow::on_command(UINT cmd_id) {
         case CmdSearchOnline: res = core::search_process_online(cur_name); break;
         case CmdProperties: res = core::show_file_properties(hwnd_, selected_pid_); break;
         case CmdCopyPid:
-            copy_text_to_clipboard(hwnd_, std::to_string(selected_pid_));
+            if (!copy_text_to_clipboard(hwnd_, std::to_string(selected_pid_))) {
+                show_toast(i18n::tr_utf8(lang_, i18n::S::CopyFailed), true);
+                return;
+            }
             {
                 char tbuf[128];
                 ht::win::fmt_a(tbuf, sizeof(tbuf), i18n::tr_utf8(lang_, i18n::S::ToastCopiedPidFmt), selected_pid_);
@@ -3612,6 +3678,10 @@ void AppWindow::on_mouse_wheel(int delta, bool shift_down) {
         return;
     }
 
+    if (settings_scroll_.target >= 0) {
+        settings_scroll_.target = -1;
+        update_anim_timer();
+    }
     if (max_scroll_y_ <= 0.0f) return;
     scroll_offset_ -= (static_cast<float>(delta) / 120.0f) * (kRowHeight * 3.0f);
     scroll_offset_ = std::clamp(scroll_offset_, 0.0f, max_scroll_y_);
@@ -3641,7 +3711,7 @@ void AppWindow::on_key_down(WPARAM vk) {
         return;
     }
 
-    if (ctrl && vk == 'F' && summary_mode_ == SummaryMode::None) {
+    if (ctrl && vk == 'F' && summary_mode_ == SummaryMode::None && search_rect_.width() > 0) {
         set_search_focused(true);
         InvalidateRect(hwnd_, nullptr, FALSE);
         return;
@@ -4007,7 +4077,7 @@ void AppWindow::draw_titlebar(const theme::SemanticTheme& t, float w) {
     const float max_search_right = cap_pin_rect_.left - 18.0f;
     const float min_search_left = std::max(current_rail_width() + 12.0f, left_end_x + 12.0f);
     const float avail_w = max_search_right - min_search_left;
-    if (avail_w >= 160.0f) {
+    if (avail_w >= 200.0f && page_ != NavPage::Settings && page_ != NavPage::Performance) {
         const float search_w = std::clamp(w * 0.36f, 200.0f, std::min(440.0f, avail_w));
         const float search_x = std::clamp((w - search_w) * 0.5f, min_search_left, max_search_right - search_w);
         search_rect_ = make_rect(search_x, 6.0f, search_x + search_w, kTitleBarHeight - 7.0f);
@@ -4116,7 +4186,11 @@ void AppWindow::draw_nav_rail(const theme::SemanticTheme& t, float w, float h) {
             char cbuf[16]{};
             if (w >= 140.0f) {
                 if (item.page == NavPage::Processes) ht::win::fmt_a(cbuf, sizeof(cbuf), "%u", snapshot_.sys.process_count);
-                else if (item.page == NavPage::Performance) ht::win::fmt_a(cbuf, sizeof(cbuf), "%.0f%%", snapshot_.sys.total_cpu_percent);
+                else if (item.page == NavPage::Performance) {
+                    const auto pct = std::lround(rail_percent(rail_metric_.load(), snapshot_.sys, hw_specs_));
+                    if (pct >= 0) ht::win::fmt_a(cbuf, sizeof(cbuf), "%ld%%", std::min(100L, pct));
+                    else ht::win::fmt_a(cbuf, sizeof(cbuf), "—");
+                }
                 else if (item.page == NavPage::Services && !services_.empty()) ht::win::fmt_a(cbuf, sizeof(cbuf), "%u", static_cast<unsigned>(services_.size()));
                 else if (item.page == NavPage::Startup && !startup_apps_.empty()) ht::win::fmt_a(cbuf, sizeof(cbuf), "%u", static_cast<unsigned>(startup_apps_.size()));
             }
@@ -4801,7 +4875,7 @@ void AppWindow::draw_perf_left_cards(const theme::SemanticTheme& t, RectF left_p
         ht::win::fmt_a(m3, sizeof(m3), "%.0f%%  %s/%s", d.active_percent, rb, wb);
         const auto& dhist = hw_specs_.disks.empty() ? hw_specs_.disk_active_history : d.active_history;
         draw_res_card({PerfKind::Disk, static_cast<int>(di)}, tbuf,
-                      d.media_type.empty() ? "SSD" : d.media_type.c_str(),
+                      d.media_type.empty() ? i18n::tr_utf8(lang_, i18n::S::PerfDiskLocal) : d.media_type.c_str(),
                       m3, dhist, 100.0f, t.disk_color);
     }
 
@@ -5215,7 +5289,7 @@ void AppWindow::draw_perf_disk(const theme::SemanticTheme& t, RectF pane, bool c
         core::ProcessModel::format_bytes(v.total_bytes, tot, sizeof(tot));
         core::ProcessModel::format_bytes(v.free_bytes, fr, sizeof(fr));
         ht::win::fmt_a(line, sizeof(line), "%s %s (%s)  ·  %s / %s",
-                      v.root.c_str(), v.label.empty() ? "Local" : v.label.c_str(), v.fs_name.c_str(), u, tot);
+                      v.root.c_str(), v.label.empty() ? i18n::tr_utf8(lang_, i18n::S::VolumeNoLabel) : v.label.c_str(), v.fs_name.c_str(), u, tot);
         renderer_.draw_text_utf8(line, make_rect(split_x + 6.0f, vy, pane.right, vy + 17.0f), t.text_primary, FontStyle::MonoSmall);
         renderer_.draw_bar(make_rect(split_x + 6.0f, vy + 20.0f, pane.right, vy + 28.0f),
                            ratio, t.surface_subtle, ratio > 0.88f ? t.danger : t.disk_color, 4.0f);
@@ -5472,7 +5546,7 @@ void AppWindow::draw_perf_npu(const theme::SemanticTheme& t, RectF pane, bool co
     MultiByteToWideChar(CP_UTF8, 0, mem_ceil_utf8, -1, mem_ceil_w, 32);
 
     const float nmem_gb = static_cast<float>(static_cast<double>(n.shared_total_bytes) / (1024.0 * 1024.0 * 1024.0));
-    Renderer::ChartHoverSpec nm_hv{hover_x_, hover_y_, n_tick_sec, Renderer::ChartValueUnit::MemoryGb, nmem_gb, L"NPU Mem", nullptr};
+    Renderer::ChartHoverSpec nm_hv{hover_x_, hover_y_, n_tick_sec, Renderer::ChartValueUnit::MemoryGb, nmem_gb, L(i18n::S::NpuShared), nullptr};
     renderer_.draw_text(L(i18n::S::PerfNpuMemChart), make_rect(pane.left, mem_top, pane.left + 260.0f, mem_top + 16.0f), t.text_muted, FontStyle::Small);
     renderer_.draw_area_chart(make_rect(pane.left, mem_top, pane.right, bot_y - 10.0f),
                               n.mem_history, nullptr, 100.0f, t.npu_color, t.npu_color, t, true, mem_ceil_w, true, &nm_hv);
@@ -5486,7 +5560,7 @@ void AppWindow::draw_perf_npu(const theme::SemanticTheme& t, RectF pane, bool co
     core::ProcessModel::format_bytes(n.shared_used_bytes, b1, sizeof(b1));
     core::ProcessModel::format_bytes(n.shared_total_bytes, b2, sizeof(b2));
     ht::win::fmt_a(line, sizeof(line), "%s / %s", b1, b2);
-    renderer_.draw_text(L(i18n::S::PerfGpuShared), make_rect(pane.left, bot_y + 56.0f, split_x, bot_y + 72.0f), t.text_muted, FontStyle::Small);
+    renderer_.draw_text(L(i18n::S::NpuShared), make_rect(pane.left, bot_y + 56.0f, split_x, bot_y + 72.0f), t.text_muted, FontStyle::Small);
     renderer_.draw_text_utf8(line, make_rect(pane.left, bot_y + 72.0f, split_x, bot_y + 100.0f), t.accent, FontStyle::HeroMetric);
 
     renderer_.draw_line(split_x - 8.0f, bot_y, split_x - 8.0f, pane.bottom, t.border_subtle, 1.0f);
@@ -5503,7 +5577,6 @@ void AppWindow::draw_perf_npu(const theme::SemanticTheme& t, RectF pane, bool co
     spec(L"NPU:", n.name.c_str());
     spec(L(i18n::S::PerfGpuDriverVer), n.driver_version.empty() ? "—" : n.driver_version.c_str());
     spec(L(i18n::S::PerfGpuDriverDate), n.driver_date.empty() ? "—" : n.driver_date.c_str());
-    spec(L"Arch:", "Compute Accelerator (MCDM)");
 }
 
 // =================================================================================================
@@ -5804,7 +5877,8 @@ void AppWindow::draw_users_page(const theme::SemanticTheme& t, RectF area) {
             renderer_.draw_text_utf8(uname_buf, make_rect(cx[0] + 52.0f, ry, cx[1] - 6.0f, ry + 34.0f), t.text_primary, FontStyle::BodyMedium);
 
             renderer_.draw_pill(make_rect(cx[1] + 6.0f, ry + 7.0f, cx[2] - 6.0f, ry + 27.0f),
-                                u.status == "Active" ? L(i18n::S::StateActive) : L(i18n::S::StateDisconnected),
+                                L(u.status == "Active" ? i18n::S::StateActive : u.status == "Connected" ? i18n::S::StateConnected :
+                                  u.status == "Disconnected" ? i18n::S::StateDisconnected : i18n::S::StateUnknown),
                                 theme::with_alpha(t.ok, 0.18f), t.ok, FontStyle::SmallBold);
 
             char b[32];
@@ -6169,7 +6243,8 @@ void AppWindow::draw_services_page(const theme::SemanticTheme& t, RectF area) {
             renderer_.draw_text(L"—", make_rect(cx[2] + 4.0f, ry, cx[3] - 8.0f, ry + kRowHeight), t.text_muted, FontStyle::MonoSmall, TextAlign::Right);
         }
         renderer_.draw_pill(make_rect(cx[3] + 10.0f, ry + 6.0f, cx[4] - 10.0f, ry + kRowHeight - 6.0f),
-                            run ? L(i18n::S::StateRunning) : L(i18n::S::StateStopped),
+                            L(run ? i18n::S::StateRunning : s.state == core::ServiceState::Stopped ? i18n::S::StateStopped :
+                              s.state == core::ServiceState::Paused ? i18n::S::StatePaused : i18n::S::StatePending),
                             theme::with_alpha(run ? t.ok : t.text_muted, 0.16f), run ? t.ok : t.text_muted, FontStyle::SmallBold);
         renderer_.draw_text(L(s.is_shared_process ? i18n::S::SvcTypeShared : i18n::S::SvcTypeOwn), make_rect(cx[4] + 10.0f, ry, cx[5] - 8.0f, ry + kRowHeight), t.text_muted, FontStyle::Small);
     }
@@ -6180,6 +6255,8 @@ void AppWindow::draw_services_page(const theme::SemanticTheme& t, RectF area) {
 }
 
 void AppWindow::refresh_admin_settings_state() {
+    taskmgr_owner_ = core::taskmgr_owner();
+    native_entries_ = core::native_taskmgr_entries();
     svc_installed_ = core::is_telemetry_service_installed();
     telemetry_svc_enabled_ = svc_installed_ && core::is_telemetry_service_running();
     svc_etw_state_ = core::query_telemetry_service_etw_state();
@@ -6194,23 +6271,30 @@ void AppWindow::refresh_admin_settings_state() {
 void AppWindow::draw_settings_page(const theme::SemanticTheme& t, RectF area) {
     renderer_.draw_text(L(i18n::S::NavSettings), make_rect(area.left, area.top, area.right, area.top + 30.0f), t.text_primary, FontStyle::Title);
 
-    list_viewport_ = make_rect(area.left, area.top + 36.0f, area.right - kScrollbarThickness - 2.0f, area.bottom);
+    using S = i18n::S;
+    using Section = SettingsScroll;
+    constexpr S labels[] = {S::SetSecGeneral, S::SetSecAppearance, S::SetSecPerformance,
+                            S::SetSecShortcuts, S::SetSecTools, S::SetSecAdmin};
+    static_assert(std::size(labels) == Section::Count);
+    float nav_w = 0;
+    for (auto label : labels) nav_w = std::max(nav_w, renderer_.measure_text_width(L(label), FontStyle::SmallBold));
+    nav_w += 28.0f;
+    const bool compact = area.width() < nav_w + 538.0f;
+    if (compact) nav_w = 38.0f;
+    list_viewport_ = make_rect(area.left + nav_w + 12.0f, area.top + 36.0f, area.right - kScrollbarThickness - 2.0f, area.bottom);
     const float vh = std::max(1.0f, list_viewport_.height());
     const float max_w = std::min(820.0f, list_viewport_.width());
     const float x0 = list_viewport_.left;
-
-    // Pre-scroll on frame 1 to Section 6 heading (never clips the title on 480 DIP minimum-height windows)
-    if (scroll_settings_to_bottom_) {
-        const float max_s = std::max(0.0f, last_settings_total_h_ - vh);
-        scroll_offset_ = std::min(max_s, std::max(0.0f, last_settings_sec6_y_ - 8.0f));
-    }
-
+    const size_t first_hit = hits_.size();
+    auto& tops = settings_scroll_.top;
     renderer_.push_clip(list_viewport_);
     float y = list_viewport_.top - scroll_offset_;
     const float start_y = y;
 
-    auto draw_section_hdr = [&](const wchar_t* sec_title, bool first_sec = false) {
-        if (!first_sec) y += 10.0f;
+    auto draw_section_hdr = [&](Section::Section section) {
+        if (section != Section::General) y += 10.0f;
+        tops[section] = y - start_y;
+        const wchar_t* sec_title = L(labels[section]);
         const RectF r = make_rect(x0 + 2.0f, y, x0 + max_w, y + 24.0f);
         if (r.bottom >= list_viewport_.top && r.top <= list_viewport_.bottom) {
             renderer_.draw_text(sec_title, r, t.text_primary, FontStyle::Heading);
@@ -6246,7 +6330,7 @@ void AppWindow::draw_settings_page(const theme::SemanticTheme& t, RectF area) {
         y += 64.0f;
     };
 
-    struct ChipItem { const wchar_t* lbl; int param; bool active; };
+    struct ChipItem { const wchar_t* lbl; int param; bool active; int action = 0; };
     auto draw_chip_card = [&](const wchar_t* title, const wchar_t* desc, const ChipItem* items, size_t count, int hit_kind) {
         // Pre-measure multi-line flow layout so chips NEVER clip in any language or narrow window!
         const float inner_w = std::max(120.0f, max_w - 32.0f);
@@ -6261,22 +6345,23 @@ void AppWindow::draw_settings_page(const theme::SemanticTheme& t, RectF area) {
             }
             cur_x += widths[i] + 8.0f;
         }
-        const float card_h = 56.0f + static_cast<float>(rows) * 32.0f;
+        const float card_h = (title ? 56.0f : 28.0f) + static_cast<float>(rows) * 32.0f;
         const RectF r = make_rect(x0, y, x0 + max_w, y + card_h);
         if (r.bottom >= list_viewport_.top && r.top <= list_viewport_.bottom) {
             renderer_.draw_card(r, t, 8.0f);
-            renderer_.draw_text(title, make_rect(r.left + 16.0f, r.top + 9.0f, r.right - 16.0f, r.top + 28.0f), t.text_primary, FontStyle::BodyMedium);
-            renderer_.draw_text(desc, make_rect(r.left + 16.0f, r.top + 29.0f, r.right - 16.0f, r.top + 46.0f), t.text_muted, FontStyle::Small);
+            if (title) renderer_.draw_text(title, make_rect(r.left + 16.0f, r.top + 9.0f, r.right - 16.0f, r.top + 28.0f), t.text_primary, FontStyle::BodyMedium);
+            if (desc) renderer_.draw_text(desc, make_rect(r.left + 16.0f, r.top + 29.0f, r.right - 16.0f, r.top + 46.0f), t.text_muted, FontStyle::Small);
 
             float bx = r.left + 16.0f;
-            float by = r.top + 52.0f;
+            float by = r.top + (title ? 52.0f : 16.0f);
             for (size_t i = 0; i < count; ++i) {
                 if (bx > r.left + 16.5f && bx + widths[i] > r.right - 16.0f) {
                     bx = r.left + 16.0f;
                     by += 32.0f;
                 }
                 const RectF br = make_rect(bx, by, bx + widths[i], by + 26.0f);
-                draw_action_button(t, br, theme::lucide::IconId::Count, items[i].lbl, t.accent, hit_kind, true, items[i].param, items[i].active);
+                draw_action_button(t, br, theme::lucide::IconId::Count, items[i].lbl, t.accent,
+                                   items[i].action ? items[i].action : hit_kind, true, items[i].param, items[i].active);
                 bx += widths[i] + 8.0f;
             }
         }
@@ -6284,8 +6369,46 @@ void AppWindow::draw_settings_page(const theme::SemanticTheme& t, RectF area) {
     };
 
     // ── Section 1: 常规 (General) ──
-    draw_section_hdr(L(i18n::S::SetSecGeneral), true);
-    draw_toggle_row(L(i18n::S::SetReplaceTitle), L(i18n::S::SetReplaceDesc), taskmgr_replaced_, HitToggleReplaceTaskMgr);
+    draw_section_hdr(Section::General);
+    const bool replaced = taskmgr_owner_ == core::TaskManagerOwner::HyperTask;
+    draw_toggle_row(L(S::SetReplaceTitle), L(taskmgr_owner_ == core::TaskManagerOwner::Conflict ?
+                    S::RouteConflict : S::SetReplaceDesc), replaced, HitToggleReplaceTaskMgr);
+    {
+        const auto r = make_rect(x0, y, x0 + max_w, y + 56);
+        if (r.bottom >= list_viewport_.top && r.top <= list_viewport_.bottom) {
+            renderer_.draw_card(r, t, 8.0f);
+            renderer_.draw_text(L(S::RoutesTitle), make_rect(x0 + 16, y + 7, r.right - 42, y + 28),
+                                t.text_primary, FontStyle::BodyMedium);
+            renderer_.draw_text(L(replaced ? S::RoutesOn : S::RoutesOff),
+                                make_rect(x0 + 16, y + 28, r.right - 38, y + 49), t.text_muted, FontStyle::Small);
+            renderer_.draw_chevron(make_rect(r.right - 32, y + 20, r.right - 16, y + 36), routes_expanded_,
+                                   point_in_rect(hover_x_, hover_y_, r) ? t.accent : t.text_secondary);
+            add_hit(r, HitRoutesExpand);
+        }
+        y += 62;
+        if (routes_expanded_) {
+            const wchar_t* entries[] = {L"Ctrl+Shift+Esc", L(S::RouteTaskbar), L(S::RouteSecurity), L(S::RouteOther)};
+            static_assert(std::size(entries) == size_t(core::TaskManagerEntry::Count));
+            for (int i = 0; i < int(std::size(entries)); ++i) {
+                const bool native = (native_entries_ & core::entry_bit(static_cast<core::TaskManagerEntry>(i))) != 0;
+                const bool stack = max_w < renderer_.measure_text_width(entries[i], FontStyle::Body) + 236;
+                const float h = stack ? 72 : 44;
+                auto row = make_rect(x0 + 10, y, x0 + max_w, y + h);
+                if (row.bottom >= list_viewport_.top && row.top <= list_viewport_.bottom) {
+                    renderer_.draw_card(row, t, 6);
+                    const float bx = stack ? row.left + 14 : row.right - 198;
+                    const float by = row.bottom - 36;
+                    renderer_.draw_text(entries[i], make_rect(row.left + 14, y, stack ? row.right - 8 : bx - 6,
+                                        stack ? by : row.bottom), t.text_primary, FontStyle::Body);
+                    draw_action_button(t, make_rect(bx, by, bx + 92, by + 28), theme::lucide::IconId::Count,
+                                       L"HyperTask", t.accent, HitRoute, true, i * 2, !native);
+                    draw_action_button(t, make_rect(bx + 98, by, bx + 184, by + 28), theme::lucide::IconId::Count,
+                                       L"Windows", t.accent, HitRoute, true, i * 2 + 1, native);
+                }
+                y += h + 4;
+            }
+        }
+    }
     {
         const ChipItem lang_items[] = {
             {L(i18n::S::SetLangAuto), static_cast<int>(i18n::LangChoice::Auto), lang_choice_ == i18n::LangChoice::Auto},
@@ -6355,7 +6478,7 @@ void AppWindow::draw_settings_page(const theme::SemanticTheme& t, RectF area) {
     }
 
     // ── Section 2: 外观与窗口 (Appearance & Window) ──
-    draw_section_hdr(L(i18n::S::SetSecAppearance));
+    draw_section_hdr(Section::Appearance);
     {
         const ChipItem theme_items[] = {
             {theme::get_theme(theme::ThemeId::FluentDarkMica).display_name, static_cast<int>(theme::ThemeId::FluentDarkMica), theme_id_ == theme::ThemeId::FluentDarkMica},
@@ -6389,7 +6512,30 @@ void AppWindow::draw_settings_page(const theme::SemanticTheme& t, RectF area) {
     draw_toggle_row(L(i18n::S::SetMinTrayTitle), L(i18n::S::SetMinTrayDesc), minimize_to_tray_, HitToggleMinToTray);
 
     // ── Section 3: 性能与监控 (Performance & Monitoring) ──
-    draw_section_hdr(L(i18n::S::SetSecPerformance));
+    draw_section_hdr(Section::Performance);
+    {
+        const uint32_t selected = rail_metric_.load();
+        std::vector<ChipItem> metrics;
+        std::vector<std::wstring> names;
+        names.reserve(hw_specs_.gpus.size() + hw_specs_.disks.size());
+        auto metric = [&](const wchar_t* label, uint32_t id) {
+            metrics.push_back({label, static_cast<int>(id), selected == id});
+        };
+        auto device = [&](const wchar_t* title, RailMetric kind, unsigned index) {
+            wchar_t label[64];
+            ht::win::fmt_w(label, 64, L"%ls %u", title, index);
+            names.emplace_back(label);
+            metric(names.back().c_str(), uint32_t(kind) + index);
+        };
+        metric(L"CPU", uint32_t(RailMetric::Cpu));
+        metric(L(S::PerfMemory), uint32_t(RailMetric::Memory));
+        for (const auto& gpu : hw_specs_.gpus) device(L"GPU", RailMetric::Gpu, gpu.gpu_index);
+        for (const auto& disk : hw_specs_.disks) device(L(S::PerfDisk), RailMetric::Disk, disk.disk_index);
+        if (hw_specs_.npu.available) metric(L"NPU", uint32_t(RailMetric::Npu));
+        const bool missing = std::none_of(metrics.begin(), metrics.end(), [](const auto& item) { return item.active; });
+        draw_chip_card(L(S::RailMetric), L(missing ? S::MetricMissing : S::RailMetricDesc),
+                       metrics.data(), metrics.size(), HitMetric);
+    }
     {
         const bool is_p = paused_.load();
         const uint32_t cur_ms = refresh_ms_.load();
@@ -6405,6 +6551,7 @@ void AppWindow::draw_settings_page(const theme::SemanticTheme& t, RectF area) {
     // ── Section 4: 键盘快捷键 (Customizable Keyboard Shortcuts) ──
     {
         y += 10.0f;
+        tops[Section::Shortcuts] = y - start_y;
         const wchar_t* rst_hk = L(i18n::S::HkResetDefaults);
         const float rst_w = measure_button_w(theme::lucide::IconId::Count, rst_hk, 72.0f);
         const RectF sec_r = make_rect(x0 + 2.0f, y, x0 + max_w, y + 26.0f);
@@ -6442,32 +6589,20 @@ void AppWindow::draw_settings_page(const theme::SemanticTheme& t, RectF area) {
     }
 
     // ── Section 5: 系统工具 (System Tools) ──
-    draw_section_hdr(L(i18n::S::SetSecTools));
+    draw_section_hdr(Section::Tools);
     {
-        const wchar_t* b1 = L(i18n::S::BtnOpenResMon);
-        const wchar_t* b2 = L(i18n::S::BtnOpenServices);
-        const wchar_t* b3 = L(i18n::S::BtnTrimMem);
-        const float w1 = measure_button_w(theme::lucide::IconId::Count, b1, 96.0f);
-        const float w2 = measure_button_w(theme::lucide::IconId::Count, b2, 88.0f);
-        const float w3 = measure_button_w(theme::lucide::IconId::Count, b3, 96.0f);
-        const RectF r = make_rect(x0, y, x0 + max_w, y + 86.0f);
-        if (r.bottom >= list_viewport_.top && r.top <= list_viewport_.bottom) {
-            renderer_.draw_card(r, t, 8.0f);
-            float bx = r.left + 16.0f;
-            draw_action_button(t, make_rect(bx, r.top + 29.0f, bx + w1, r.bottom - 29.0f), theme::lucide::IconId::Count, b1, t.accent, HitOpenResMon);
-            bx += w1 + 8.0f;
-            draw_action_button(t, make_rect(bx, r.top + 29.0f, bx + w2, r.bottom - 29.0f), theme::lucide::IconId::Count, b2, t.accent, HitOpenServicesMmc);
-            bx += w2 + 8.0f;
-            draw_action_button(t, make_rect(bx, r.top + 29.0f, bx + w3, r.bottom - 29.0f), theme::lucide::IconId::Count, b3, t.accent, HitTrimMemory);
-        }
-        y += 92.0f;
+        const ChipItem tools[] = {
+            {L(S::BtnOpenResMon), 0, false, HitOpenResMon},
+            {L(S::BtnOpenServices), 0, false, HitOpenServicesMmc},
+            {L(S::BtnTrimMem), 0, false, HitTrimMemory},
+        };
+        draw_chip_card(nullptr, nullptr, tools, std::size(tools), 0);
     }
 
     // ── Section 6: 管理员权限 (Administrator Privileges: Temporary vs Mutually Exclusive Permanent) ──
-    float sec6_rel_y = (y - start_y) + 10.0f;
     {
         y += 10.0f;
-        sec6_rel_y = y - start_y;
+        tops[Section::Admin] = y - start_y;
         constexpr float kHdrH = 28.0f;
         constexpr float kTempCardH = 72.0f;
         constexpr float kPermHdrH = 54.0f;
@@ -6640,20 +6775,37 @@ void AppWindow::draw_settings_page(const theme::SemanticTheme& t, RectF area) {
     }
 
     renderer_.pop_clip();
-    const float total_h = y - start_y;
-    last_settings_total_h_ = total_h;
-    last_settings_sec6_y_ = sec6_rel_y;
-    if (scroll_settings_to_bottom_) {
-        scroll_settings_to_bottom_ = false;
-        const float max_s = std::max(0.0f, total_h - vh);
-        const float target_scroll = std::min(max_s, std::max(0.0f, sec6_rel_y - 8.0f));
-        if (std::fabs(scroll_offset_ - target_scroll) > 1.0f) {
-            scroll_offset_ = target_scroll;
-            InvalidateRect(hwnd_, nullptr, FALSE);
-        }
+    for (size_t i = first_hit; i < hits_.size(); ++i) {
+        auto& r = hits_[i].rect;
+        r.left = std::max(r.left, list_viewport_.left);
+        r.right = std::min(r.right, list_viewport_.right);
+        r.top = std::max(r.top, list_viewport_.top);
+        r.bottom = std::min(r.bottom, list_viewport_.bottom);
     }
+    const int active = settings_scroll_.active(scroll_offset_);
+    using Icon = theme::lucide::IconId;
+    constexpr Icon icons[] = {Icon::Settings, Icon::Palette, Icon::Activity, Icon::List, Icon::Cog, Icon::Shield};
+    for (int i = 0; i < Section::Count; ++i) {
+        const float ty = list_viewport_.top + i * 38.0f;
+        const auto r = make_rect(area.left, ty, area.left + nav_w, ty + 34.0f);
+        const bool hover = point_in_rect(hover_x_, hover_y_, r);
+        if (active == i || hover) renderer_.fill_rounded_rect(r, 6, active == i ? t.surface_selected : t.surface_hover);
+        if (active == i) renderer_.fill_rounded_rect(make_rect(r.left, ty + 8, r.left + 3, ty + 26), 1.5f, t.accent);
+        const auto color = active == i ? t.accent : t.text_secondary;
+        if (compact && hover) {
+            const float indent = renderer_.measure_text_width(L(S::NavSettings), FontStyle::Title) + 16;
+            renderer_.draw_text(L(labels[i]), make_rect(area.left + indent, area.top, area.right, area.top + 30),
+                                t.text_secondary, FontStyle::Body);
+        }
+        if (compact) renderer_.draw_icon(icons[i], make_rect(r.left + 11, ty + 9, r.left + 27, ty + 25), color);
+        else renderer_.draw_text(L(labels[i]), make_rect(r.left + 14, ty, r.right, r.bottom), color, FontStyle::SmallBold);
+        add_hit(r, HitSettingsSection, i);
+    }
+    const float total_h = std::max(y - start_y, tops[Section::Admin] + vh - 4);
+    const float before = scroll_offset_;
     draw_vertical_scrollbar(t, make_rect(area.right - kScrollbarThickness, list_viewport_.top, area.right - 1.0f, list_viewport_.bottom),
                             total_h, vh);
+    if (before != scroll_offset_) InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
 } // namespace ht::ui

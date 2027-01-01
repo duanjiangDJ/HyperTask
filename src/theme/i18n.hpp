@@ -509,6 +509,27 @@ enum class S : uint16_t {
     SetAdminShowBannerTitle,
     SetAdminShowBannerDesc,
     SetAdminStdAcctNote,
+    RoutesTitle,
+    RoutesOff,
+    RoutesOn,
+    RouteTaskbar,
+    RouteSecurity,
+    RouteOther,
+    RouteConflict,
+    RouteFailed,
+    RouteConfirm,
+    RailMetric,
+    RailMetricDesc,
+    MetricMissing,
+    SaveFailed,
+    NpuShared,
+    VolumeNoLabel,
+    WindowFailed,
+    CopyFailed,
+    BrowserFailed,
+    StateConnected,
+    StatePending,
+
 
     Count
 };
