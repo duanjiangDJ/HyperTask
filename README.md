@@ -25,12 +25,14 @@ HyperTask is a standalone replacement for the Windows Task Manager. It keeps the
 
 ## Download
 
-Download the executable for your architecture from the [Releases](https://github.com/duanjiangDJ/HyperTask/releases/latest) page and run it directly:
+Download the executable for your architecture from the [Releases](https://github.com/duanjiangDJ/HyperTask/releases/latest) page. These examples use v1.6.0.
 
-- `HyperTask-win-x64.exe`: 64-bit Windows (Windows 7 SP1 to Windows 11)
-- `HyperTask-win-x86.exe`: 32-bit Windows
-- `HyperTask-win-arm64.exe`: Windows on ARM64
+- `HyperTask-v1.6.0-win-x64.exe`: 64-bit Windows (Windows 7 SP1 to Windows 11)
+- `HyperTask-v1.6.0-win-x86.exe`: 32-bit Windows
+- `HyperTask-v1.6.0-win-arm64.exe`: Windows on ARM64
 - `SHA256SUMS.txt`: checksums for verifying downloads
+
+**Before you run HyperTask.** The v1.6.0 executables are unsigned. We are preparing to apply for code signing through SignPath Foundation. Automatic updates are on by default and may contact GitHub on first launch. See the [Code signing policy](CODE_SIGNING.md) and [Privacy policy](PRIVACY.md).
 
 ## Features
 
@@ -40,7 +42,7 @@ Download the executable for your architecture from the [Releases](https://github
 - Hardware monitoring for multi-socket CPUs, memory (SMBIOS speed, slots, and composition), multiple physical disks, multiple network adapters, multiple GPUs (selectable engine graphs and VRAM), and NPUs.
 - Smooth refresh-rate-synced graphs with hover coordinates, overview summary mode, and single-graph summary mode.
 - One-click replacement for Windows `taskmgr.exe`, title-bar Always on Top pin button, minimize to system tray, custom start page, and custom hotkeys.
-- Built-in background auto-update with SHA-256 verification (applied on next launch).
+- Built-in background auto-update with SHA-256 verification (protected folders may require administrator approval).
 - 5 themes (Fluent Dark/Light, Catppuccin Mocha/Macchiato/Latte) and 4 languages (English, Simplified Chinese, Traditional Chinese, Japanese).
 
 ## Notes on Administrator privileges
@@ -55,13 +57,17 @@ Under **Startup and monitoring**, choose how HyperTask runs on future launches.
 
 ## Replacing Windows Task Manager
 
-Move `HyperTask.exe` to a permanent directory (such as `C:\Tools\HyperTask\HyperTask.exe`) before turning on **Set as default Task Manager** in Settings. Once enabled, `Ctrl+Shift+Esc`, `Ctrl+Alt+Del`, and the taskbar right-click menu will open HyperTask.
+Keep the executable in a fixed location that only trusted administrators can modify. **Set as default Task Manager** changes how Windows starts `taskmgr.exe` for all users on this PC. Version 1.6.0 overwrites any existing replacement. Leave this option off if you use another replacement or your organization manages this setting.
 
-To switch back, turn the option off in Settings or run `HyperTask.exe --uninstall-replace` as Administrator. If `HyperTask.exe` was moved or deleted while replacement was active, run this in an elevated terminal to restore the built-in Task Manager:
+Once enabled, press `Ctrl+Shift+Esc` or select **Task Manager** from the taskbar context menu to open HyperTask. With `Ctrl+Alt+Del`, select **Task Manager** on the Windows security screen.
 
-```powershell
-reg delete "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\taskmgr.exe" /v Debugger /f
-```
+## Removing HyperTask
+
+1. Before moving or deleting the executable, use the same copy to turn off **Set as default Task Manager** under **Settings → General**. If you moved it, restore it to its original path first. Check that `Ctrl+Shift+Esc` opens Windows Task Manager.
+2. If you enabled the monitoring service or administrator startup task, select **Standard startup** under **Settings → Administrator privileges → Startup and monitoring** and approve the change. HyperTask attempts to remove the service, scheduled task, and any copy it created for them. A copy in use may remain in `%ProgramFiles%\HyperTask`.
+3. After confirming those changes, exit HyperTask, including any tray instance, and delete the downloaded executable. The [privacy policy](PRIVACY.md) lists optional preferences and cache locations.
+
+If you cannot restore the executable, ask an administrator to inspect the `Debugger` value under `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\taskmgr.exe`. Remove only that value and only if it exactly matches the quoted original HyperTask path followed by `--replaced`. Leave the key and any other program's configuration intact.
 
 ## Resource usage
 
