@@ -1110,35 +1110,7 @@ LRESULT AppWindow::handle_message(UINT msg, WPARAM wp, LPARAM lp) {
                 return 0;
             }
             if (wp == kAnimTimerId) {
-                if (settings_scroll_.target >= 0)
-                    scroll_offset_ = settings_scroll_.advance(max_scroll_y_, GetTickCount64(), animations_enabled_);
-                if (rail_anim_active_) {
-                    LARGE_INTEGER now{};
-                    QueryPerformanceCounter(&now);
-                    const float t_lin = std::clamp(
-                        static_cast<float>((static_cast<double>(now.QuadPart - rail_anim_start_qpc_) / anim_qpc_freq_ms_) / kRailAnimDurationMs),
-                        0.0f, 1.0f);
-                    const float e = Renderer::eval_cubic_bezier(0.32f, 0.72f, 0.0f, 1.0f, t_lin);
-                    rail_anim_cur_w_ = rail_anim_from_w_ + (rail_anim_to_w_ - rail_anim_from_w_) * e;
-                    if (t_lin >= 0.999f || std::fabs(rail_anim_cur_w_ - rail_anim_to_w_) < 0.35f) {
-                        rail_anim_cur_w_ = rail_anim_to_w_;
-                        rail_anim_active_ = false;
-                    }
-                }
-                if (anim_active_ && (anim_need_to_capture_ || !renderer_.has_transition_buffers())) {
-                    LARGE_INTEGER now{};
-                    QueryPerformanceCounter(&now);
-                    if (static_cast<double>(now.QuadPart - anim_start_qpc_) / anim_qpc_freq_ms_ >= anim_duration_ms_) {
-                        finish_page_transition();
-                    }
-                }
-                if (admin_highlight_active_) {
-                    LARGE_INTEGER now{};
-                    QueryPerformanceCounter(&now);
-                    if (static_cast<double>(now.QuadPart - admin_highlight_start_qpc_) / anim_qpc_freq_ms_ >= 1700.0) {
-                        admin_highlight_active_ = false;
-                    }
-                }
+                advance_ui_animations();
                 update_anim_timer();
                 InvalidateRect(hwnd_, nullptr, FALSE);
             }
@@ -1701,10 +1673,10 @@ void AppWindow::vsync_thread_main() {
             }
             continue;
         }
-        // Never race ahead of the UI thread: wait until previous smooth frame & any pending full WM_PAINT finish!
+        // Never race ahead of the UI thread: wait until previous frame finishes!
         if (smooth_frame_pending_.load(std::memory_order_acquire) ||
-            full_paint_pending_.load(std::memory_order_acquire)) {
-            Sleep(4);
+            (!has_active_ui_anim() && full_paint_pending_.load(std::memory_order_acquire))) {
+            Sleep(3);
             continue;
         }
         // Hardware VBlank lock (60/120/144/165/240 Hz) with 0% wait CPU; graceful fallback if DWM unavailable
@@ -1712,8 +1684,10 @@ void AppWindow::vsync_thread_main() {
             Sleep(16);
         }
         if (!vsync_running_.load(std::memory_order_relaxed) ||
-            !vsync_active_.load(std::memory_order_acquire) ||
-            full_paint_pending_.load(std::memory_order_acquire)) {
+            !vsync_active_.load(std::memory_order_acquire)) {
+            continue;
+        }
+        if (!has_active_ui_anim() && full_paint_pending_.load(std::memory_order_acquire)) {
             continue;
         }
         if (hwnd_ && !smooth_frame_pending_.exchange(true, std::memory_order_acq_rel)) {
@@ -1744,12 +1718,14 @@ void AppWindow::stop_vsync_thread() {
 }
 
 void AppWindow::update_smooth_graph_pacer() {
+    const bool ui_anim = has_active_ui_anim();
     const bool on_perf_view = (page_ == NavPage::Performance || summary_mode_ != SummaryMode::None);
-    const bool active = smooth_graphs_enabled_ && on_perf_view &&
-                        !window_minimized_.load(std::memory_order_relaxed) &&
-                        !paused_.load(std::memory_order_relaxed) &&
-                        !anim_active_ && !rail_anim_active_;
-    renderer_.set_gpu_graphs_wanted(active);
+    const bool gpu_charts = smooth_graphs_enabled_ && on_perf_view &&
+                            !window_minimized_.load(std::memory_order_relaxed) &&
+                            !paused_.load(std::memory_order_relaxed) &&
+                            !anim_active_ && !rail_anim_active_;
+    const bool active = !window_minimized_.load(std::memory_order_relaxed) && (gpu_charts || ui_anim);
+    renderer_.set_gpu_graphs_wanted(gpu_charts);
     if (active) {
         ensure_vsync_thread();
         vsync_active_.store(true, std::memory_order_release);
@@ -1774,6 +1750,14 @@ float AppWindow::current_smooth_frac() const noexcept {
 
 void AppWindow::on_smooth_frame() {
     if (!hwnd_ || !vsync_active_.load(std::memory_order_acquire)) {
+        smooth_frame_pending_.store(false, std::memory_order_release);
+        return;
+    }
+    if (has_active_ui_anim()) {
+        advance_ui_animations();
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        UpdateWindow(hwnd_);
+        update_anim_timer();
         smooth_frame_pending_.store(false, std::memory_order_release);
         return;
     }
@@ -1901,13 +1885,213 @@ float AppWindow::nav_item_y(NavPage p, float h) const noexcept {
     return kTitleBarHeight + 42.0f + static_cast<float>(static_cast<int>(p)) * 40.0f;
 }
 
+double AppWindow::qpc_now_ms() const noexcept {
+    LARGE_INTEGER now{};
+    QueryPerformanceCounter(&now);
+    return static_cast<double>(now.QuadPart) / std::max(0.001, anim_qpc_freq_ms_);
+}
+
+bool AppWindow::has_active_ui_anim() const noexcept {
+    if (anim_active_ || rail_anim_active_ || settings_scroll_.target >= 0 ||
+        routes_anim_active_ || list_expand_.active || admin_highlight_active_ ||
+        settings_pill_target_sec_ >= 0 || theme_anim_active_) {
+        return true;
+    }
+    for (const auto& s : seg_anims_) {
+        if (s.active) return true;
+    }
+    return false;
+}
+
+void AppWindow::set_theme_id(theme::ThemeId next) {
+    if (next == theme_id_) return;
+    if (animations_enabled_ && hwnd_) {
+        theme_anim_from_ = current_render_theme();
+        theme_anim_cur_ = theme_anim_from_;
+        theme_anim_start_ms_ = qpc_now_ms();
+        theme_anim_active_ = true;
+    } else {
+        theme_anim_active_ = false;
+    }
+    theme_id_ = next;
+    i18n::save_pref_u32(L"Theme", static_cast<uint32_t>(theme_id_));
+    theme::apply_window_backdrop(hwnd_, theme::get_theme(theme_id_));
+    update_anim_timer();
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+theme::SemanticTheme AppWindow::current_render_theme() const noexcept {
+    if (theme_anim_active_) return theme_anim_cur_;
+    return theme::get_theme(theme_id_);
+}
+
+void AppWindow::start_list_expand_anim(uint8_t kind, uint32_t id, const std::string& key, bool expand) {
+    if (!animations_enabled_) {
+        finish_list_expand_anim();
+        if (kind == 0) {
+            toggle_group_expanded(key);
+        } else if (kind == 1) {
+            group_collapsed_[id] = !expand;
+            rebuild_grouped_rows();
+        } else if (kind == 2) {
+            if (expand) expanded_user_sids_.insert(id);
+            else expanded_user_sids_.erase(id);
+        }
+        return;
+    }
+    float cur_p = expand ? 0.0f : 1.0f;
+    const bool same = list_expand_.active && list_expand_.kind == kind && list_expand_.id == id && list_expand_.key == key;
+    if (same) {
+        cur_p = list_expand_.p;
+    } else {
+        // Commit any previous collapsing item immediately before starting a new one
+        finish_list_expand_anim();
+        if (expand) {
+            if (kind == 0) {
+                toggle_group_expanded(key);
+            } else if (kind == 1) {
+                group_collapsed_[id] = false;
+                rebuild_grouped_rows();
+            } else if (kind == 2) {
+                expanded_user_sids_.insert(id);
+            }
+        }
+    }
+    list_expand_.active = true;
+    list_expand_.expanding = expand;
+    list_expand_.kind = kind;
+    list_expand_.id = id;
+    list_expand_.key = key;
+    list_expand_.from_p = cur_p;
+    list_expand_.p = cur_p;
+    list_expand_.start_ms = qpc_now_ms();
+    update_anim_timer();
+}
+
+void AppWindow::finish_list_expand_anim() {
+    if (!list_expand_.active) return;
+    const bool was_collapsing = !list_expand_.expanding;
+    const uint8_t kind = list_expand_.kind;
+    const uint32_t id = list_expand_.id;
+    const std::string key = std::move(list_expand_.key);
+    list_expand_.active = false;
+    list_expand_.key.clear();
+    list_expand_.p = list_expand_.expanding ? 1.0f : 0.0f;
+    if (was_collapsing) {
+        if (kind == 0 && !key.empty()) {
+            if (is_group_expanded(key)) toggle_group_expanded(key);
+        } else if (kind == 1 && id < 3) {
+            group_collapsed_[id] = true;
+            rebuild_grouped_rows();
+        } else if (kind == 2) {
+            expanded_user_sids_.erase(id);
+        }
+    }
+}
+
+void AppWindow::advance_ui_animations() {
+    const double now_ms = qpc_now_ms();
+    if (settings_scroll_.target >= 0) {
+        scroll_offset_ = settings_scroll_.advance(max_scroll_y_, now_ms, animations_enabled_);
+    }
+    if (settings_pill_target_sec_ >= 0) {
+        const float target_y = static_cast<float>(settings_pill_target_sec_) * 38.0f;
+        const float x = std::clamp(static_cast<float>((now_ms - settings_pill_start_ms_) / 200.0), 0.0f, 1.0f);
+        const float inv = 1.0f - x;
+        const float e = 1.0f - inv * inv * inv * inv;
+        settings_pill_y_ = settings_pill_from_y_ + (target_y - settings_pill_from_y_) * e;
+        if (x >= 0.999f || std::fabs(settings_pill_y_ - target_y) < 0.35f) {
+            settings_pill_y_ = target_y;
+            settings_pill_target_sec_ = -1;
+        }
+    }
+    if (routes_anim_active_) {
+        const float target_p = routes_expanded_ ? 1.0f : 0.0f;
+        const float x = std::clamp(static_cast<float>((now_ms - routes_expand_start_ms_) / 200.0), 0.0f, 1.0f);
+        const float inv = 1.0f - x;
+        const float e = 1.0f - inv * inv * inv * inv;
+        routes_expand_p_ = routes_expand_from_p_ + (target_p - routes_expand_from_p_) * e;
+        if (x >= 0.999f || std::fabs(routes_expand_p_ - target_p) < 0.004f) {
+            routes_expand_p_ = target_p;
+            routes_anim_active_ = false;
+        }
+    }
+    if (theme_anim_active_) {
+        const float x = std::clamp(static_cast<float>((now_ms - theme_anim_start_ms_) / 260.0), 0.0f, 1.0f);
+        const float inv = 1.0f - x;
+        const float e = 1.0f - inv * inv * inv * inv;
+        const auto& dst_t = theme::get_theme(theme_id_);
+        theme_anim_cur_ = theme::lerp_theme(theme_anim_from_, dst_t, e);
+        if (x >= 0.999f) {
+            theme_anim_cur_ = dst_t;
+            theme_anim_active_ = false;
+        }
+    }
+    for (auto& s : seg_anims_) {
+        if (!s.active) continue;
+        const float x = std::clamp(static_cast<float>((now_ms - s.start_ms) / 220.0), 0.0f, 1.0f);
+        const float inv = 1.0f - x;
+        const float e = 1.0f - inv * inv * inv * inv;
+        s.cur_x = s.from_x + (s.to_x - s.from_x) * e;
+        s.cur_y = s.from_y + (s.to_y - s.from_y) * e;
+        s.cur_w = s.from_w + (s.to_w - s.from_w) * e;
+        if (x >= 0.999f || (std::fabs(s.cur_x - s.to_x) < 0.35f && std::fabs(s.cur_y - s.to_y) < 0.35f && std::fabs(s.cur_w - s.to_w) < 0.35f)) {
+            s.cur_x = s.to_x;
+            s.cur_y = s.to_y;
+            s.cur_w = s.to_w;
+            s.active = false;
+        }
+    }
+    if (list_expand_.active) {
+        const float target_p = list_expand_.expanding ? 1.0f : 0.0f;
+        const double dur = list_expand_.expanding ? 190.0 : 155.0;
+        const float x = std::clamp(static_cast<float>((now_ms - list_expand_.start_ms) / dur), 0.0f, 1.0f);
+        const float inv = 1.0f - x;
+        const float e = 1.0f - inv * inv * inv * inv;
+        list_expand_.p = list_expand_.from_p + (target_p - list_expand_.from_p) * e;
+        if (x >= 0.999f || std::fabs(list_expand_.p - target_p) < 0.004f) {
+            finish_list_expand_anim();
+        }
+    }
+    if (rail_anim_active_) {
+        LARGE_INTEGER now{};
+        QueryPerformanceCounter(&now);
+        const float t_lin = std::clamp(
+            static_cast<float>((static_cast<double>(now.QuadPart - rail_anim_start_qpc_) / anim_qpc_freq_ms_) / kRailAnimDurationMs),
+            0.0f, 1.0f);
+        const float e = Renderer::eval_cubic_bezier(0.32f, 0.72f, 0.0f, 1.0f, t_lin);
+        rail_anim_cur_w_ = rail_anim_from_w_ + (rail_anim_to_w_ - rail_anim_from_w_) * e;
+        if (t_lin >= 0.999f || std::fabs(rail_anim_cur_w_ - rail_anim_to_w_) < 0.35f) {
+            rail_anim_cur_w_ = rail_anim_to_w_;
+            rail_anim_active_ = false;
+        }
+    }
+    if (anim_active_ && (anim_need_to_capture_ || !renderer_.has_transition_buffers())) {
+        LARGE_INTEGER now{};
+        QueryPerformanceCounter(&now);
+        if (static_cast<double>(now.QuadPart - anim_start_qpc_) / anim_qpc_freq_ms_ >= anim_duration_ms_) {
+            finish_page_transition();
+        }
+    }
+    if (admin_highlight_active_) {
+        LARGE_INTEGER now{};
+        QueryPerformanceCounter(&now);
+        if (static_cast<double>(now.QuadPart - admin_highlight_start_qpc_) / anim_qpc_freq_ms_ >= 1700.0) {
+            admin_highlight_active_ = false;
+        }
+    }
+}
+
 void AppWindow::update_anim_timer() {
     if (!hwnd_) return;
-    const bool need = anim_active_ || rail_anim_active_ || admin_highlight_active_ || settings_scroll_.target >= 0;
-    if (need && !anim_timer_running_) {
+    const bool need = has_active_ui_anim();
+    update_smooth_graph_pacer();
+    // Use hardware VBlank pacer when active; keep 16ms WM_TIMER only as fallback when VBlank thread is idle
+    const bool use_timer_fallback = need && !vsync_active_.load(std::memory_order_acquire);
+    if (use_timer_fallback && !anim_timer_running_) {
         SetTimer(hwnd_, kAnimTimerId, 16, nullptr);
         anim_timer_running_ = true;
-    } else if (!need && anim_timer_running_) {
+    } else if (!use_timer_fallback && anim_timer_running_) {
         KillTimer(hwnd_, kAnimTimerId);
         anim_timer_running_ = false;
     }
@@ -2021,7 +2205,12 @@ void AppWindow::switch_page(NavPage p, bool allow_animate) {
         finish_page_transition();
     }
 
+    finish_list_expand_anim();
     settings_scroll_.target = -1;
+    settings_pill_target_sec_ = -1;
+    routes_anim_active_ = false;
+    routes_expand_p_ = routes_expanded_ ? 1.0f : 0.0f;
+    for (auto& s : seg_anims_) s.active = false;
     update_anim_timer();
     page_ = p;
     active_page_atomic_.store(static_cast<uint8_t>(p), std::memory_order_relaxed);
@@ -2892,8 +3081,8 @@ void AppWindow::on_left_down(float x, float y, bool double_click) {
 
             case HitCategoryHeader:
                 if (it->param >= 0 && it->param < 3) {
-                    group_collapsed_[it->param] = !group_collapsed_[it->param];
-                    rebuild_grouped_rows();
+                    const uint32_t gidx = static_cast<uint32_t>(it->param);
+                    start_list_expand_anim(1, gidx, {}, group_collapsed_[gidx]);
                     InvalidateRect(hwnd_, nullptr, FALSE);
                 }
                 return;
@@ -2902,7 +3091,7 @@ void AppWindow::on_left_down(float x, float y, bool double_click) {
                 if (it->param >= 0 && static_cast<size_t>(it->param) < grouped_rows_.size()) {
                     const std::string key = grouped_rows_[static_cast<size_t>(it->param)].group_key;
                     if (!key.empty()) {
-                        toggle_group_expanded(key);
+                        start_list_expand_anim(0, 0, key, !is_group_expanded(key));
                         InvalidateRect(hwnd_, nullptr, FALSE);
                     }
                 }
@@ -2914,7 +3103,7 @@ void AppWindow::on_left_down(float x, float y, bool double_click) {
                     it->param >= 0 && static_cast<size_t>(it->param) < grouped_rows_.size()) {
                     const auto& row = grouped_rows_[static_cast<size_t>(it->param)];
                     if (row.kind == ProcRowKind::GroupParent && !row.group_key.empty()) {
-                        toggle_group_expanded(row.group_key);
+                        start_list_expand_anim(0, 0, row.group_key, !is_group_expanded(row.group_key));
                     }
                 }
                 set_search_focused(false);
@@ -2991,8 +3180,8 @@ void AppWindow::on_left_down(float x, float y, bool double_click) {
 
             case HitUserChevron: {
                 const uint32_t sid = static_cast<uint32_t>(it->param);
-                if (expanded_user_sids_.find(sid) != expanded_user_sids_.end()) expanded_user_sids_.erase(sid);
-                else expanded_user_sids_.insert(sid);
+                const bool is_exp = (expanded_user_sids_.find(sid) != expanded_user_sids_.end());
+                start_list_expand_anim(2, sid, {}, !is_exp);
                 InvalidateRect(hwnd_, nullptr, FALSE);
                 return;
             }
@@ -3001,8 +3190,8 @@ void AppWindow::on_left_down(float x, float y, bool double_click) {
                 selected_user_sid_ = it->param;
                 if (double_click) {
                     const uint32_t sid = static_cast<uint32_t>(it->param);
-                    if (expanded_user_sids_.find(sid) != expanded_user_sids_.end()) expanded_user_sids_.erase(sid);
-                    else expanded_user_sids_.insert(sid);
+                    const bool is_exp = (expanded_user_sids_.find(sid) != expanded_user_sids_.end());
+                    start_list_expand_anim(2, sid, {}, !is_exp);
                 }
                 InvalidateRect(hwnd_, nullptr, FALSE);
                 return;
@@ -3055,15 +3244,30 @@ void AppWindow::on_left_down(float x, float y, bool double_click) {
                 InvalidateRect(hwnd_, nullptr, FALSE);
                 return;
 
-            case HitSettingsSection:
+            case HitSettingsSection: {
                 capturing_hotkey_idx_ = -1;
-                settings_scroll_.jump(it->param, scroll_offset_, GetTickCount64());
-                if (!animations_enabled_) scroll_offset_ = settings_scroll_.advance(max_scroll_y_, GetTickCount64(), false);
+                const double now_ms = qpc_now_ms();
+                settings_scroll_.jump(it->param, scroll_offset_, now_ms);
+                if (!animations_enabled_) {
+                    scroll_offset_ = settings_scroll_.advance(max_scroll_y_, now_ms, false);
+                    settings_pill_y_ = static_cast<float>(it->param) * 38.0f;
+                    settings_pill_target_sec_ = -1;
+                }
                 update_anim_timer();
                 InvalidateRect(hwnd_, nullptr, FALSE);
                 return;
+            }
             case HitRoutesExpand:
                 routes_expanded_ = !routes_expanded_;
+                if (animations_enabled_) {
+                    routes_expand_from_p_ = routes_expand_p_;
+                    routes_expand_start_ms_ = qpc_now_ms();
+                    routes_anim_active_ = true;
+                } else {
+                    routes_expand_p_ = routes_expanded_ ? 1.0f : 0.0f;
+                    routes_anim_active_ = false;
+                }
+                update_anim_timer();
                 InvalidateRect(hwnd_, nullptr, FALSE);
                 return;
             case HitRoute: {
@@ -3166,7 +3370,7 @@ void AppWindow::on_left_down(float x, float y, bool double_click) {
 
             case HitOpenAdminSettings: {
                 switch_page(NavPage::Settings, false);
-                settings_scroll_.jump(SettingsScroll::Admin, 0, GetTickCount64());
+                settings_scroll_.jump(SettingsScroll::Admin, 0, qpc_now_ms());
                 LARGE_INTEGER now{};
                 QueryPerformanceCounter(&now);
                 admin_highlight_start_qpc_ = now.QuadPart;
@@ -3243,10 +3447,7 @@ void AppWindow::on_left_down(float x, float y, bool double_click) {
             }
 
             case HitSetThemeId:
-                theme_id_ = static_cast<theme::ThemeId>(it->param);
-                i18n::save_pref_u32(L"Theme", static_cast<uint32_t>(theme_id_));
-                theme::apply_window_backdrop(hwnd_, theme::get_theme(theme_id_));
-                InvalidateRect(hwnd_, nullptr, FALSE);
+                set_theme_id(static_cast<theme::ThemeId>(it->param));
                 return;
 
             case HitSetStartPage:
@@ -3786,10 +3987,7 @@ void AppWindow::on_key_down(WPARAM vk) {
             return;
         }
         if (mods == 0 && vk == 'T') {
-            theme_id_ = theme::next_theme(theme_id_);
-            i18n::save_pref_u32(L"Theme", static_cast<uint32_t>(theme_id_));
-            theme::apply_window_backdrop(hwnd_, theme::get_theme(theme_id_));
-            InvalidateRect(hwnd_, nullptr, FALSE);
+            set_theme_id(theme::next_theme(theme_id_));
             return;
         }
     }
@@ -3848,7 +4046,7 @@ void AppWindow::draw_horizontal_scrollbar(const theme::SemanticTheme& t, RectF t
 
 void AppWindow::on_paint(HDC hdc, bool full_present) {
     full_paint_pending_.store(false, std::memory_order_release);
-    const auto& t = theme::get_theme(theme_id_);
+    const auto t = current_render_theme();
 
     // Fast animation frame path (frames 2..N) for NavPage & PerfHardware smooth crossfade+slide:
     // ZERO full-window clear, ZERO text/table redraw, single-pass runtime-AVX2 blend!
@@ -3958,6 +4156,14 @@ void AppWindow::on_paint(HDC hdc, bool full_present) {
                 render_active_page();
                 renderer_.capture_transition_to(region);
                 anim_need_to_capture_ = false;
+                // Re-anchor animation clock AFTER first-frame layout/capture so frame 1 never skips ahead!
+                LARGE_INTEGER now_t{};
+                QueryPerformanceCounter(&now_t);
+                anim_start_qpc_ = now_t.QuadPart;
+                eased_content = 0.0f;
+                if (anim_kind_ == TransitionKind::NavPage) {
+                    anim_pill_cur_y_ = anim_pill_from_y_;
+                }
             }
             if (anim_kind_ == TransitionKind::NavPage) {
                 renderer_.fill_rounded_rect(
@@ -4509,14 +4715,50 @@ void AppWindow::draw_processes_page(const theme::SemanticTheme& t, RectF area) {
     const theme::Color zebra_bg = theme::blend_over(theme::with_alpha(t.surface_subtle, 0.30f), t.surface_card);
 
     renderer_.push_clip(list_viewport_);
+    size_t exp_start = total_rows;
+    size_t exp_cnt = 0;
+    float exp_shift = 0.0f;
+    float exp_clip_top = 0.0f;
+    float exp_clip_bot = 0.0f;
+    if (list_expand_.active && (list_expand_.kind == 0 || list_expand_.kind == 1)) {
+        for (size_t i = 0; i < total_rows; ++i) {
+            const auto& g = grouped_rows_[i];
+            const bool match = (list_expand_.kind == 0)
+                                   ? (g.kind == ProcRowKind::GroupParent && g.group_key == list_expand_.key)
+                                   : (g.kind == ProcRowKind::CategoryHeader && static_cast<uint32_t>(g.category) == list_expand_.id);
+            if (match) {
+                exp_start = i;
+                for (size_t j = i + 1; j < total_rows; ++j) {
+                    const auto& c = grouped_rows_[j];
+                    if (list_expand_.kind == 0 ? (c.depth == 0) : (c.kind == ProcRowKind::CategoryHeader)) break;
+                    ++exp_cnt;
+                }
+                const float full_h = static_cast<float>(exp_cnt) * kRowHeight;
+                const float vis_h = full_h * list_expand_.p;
+                exp_shift = full_h - vis_h;
+                exp_clip_top = list_viewport_.top + static_cast<float>(i + 1) * kRowHeight - scroll_offset_;
+                exp_clip_bot = exp_clip_top + vis_h;
+                break;
+            }
+        }
+    }
+
     const size_t first_idx = static_cast<size_t>(std::max(0.0f, scroll_offset_ / kRowHeight));
-    const size_t end_idx = std::min(total_rows, first_idx + static_cast<size_t>(view_h / kRowHeight) + 2);
+    const size_t end_idx = std::min(total_rows, first_idx + static_cast<size_t>((view_h + exp_shift) / kRowHeight) + 2);
     // Zero disk/MUI I/O on frame 1 so TTFP stays <35ms & UI thread never stalls >10ms; icons fill in smoothly at 4/frame (16ms ticks)!
     int icon_probe_budget = first_paint_completed_ ? 4 : 0;
     bool icon_more_pending = false;
 
     for (size_t i = first_idx; i < end_idx; ++i) {
-        const float ry = list_viewport_.top + static_cast<float>(i) * kRowHeight - scroll_offset_;
+        const bool is_exp_child = (exp_cnt > 0 && i > exp_start && i <= exp_start + exp_cnt);
+        const float y_shift = (exp_cnt > 0 && i > exp_start + exp_cnt) ? exp_shift : 0.0f;
+        const float ry = list_viewport_.top + static_cast<float>(i) * kRowHeight - scroll_offset_ - y_shift;
+        if (is_exp_child && ry >= exp_clip_bot) continue;
+        if (ry + kRowHeight < list_viewport_.top || ry > list_viewport_.bottom) continue;
+        if (is_exp_child) {
+            renderer_.push_clip(make_rect(list_viewport_.left, std::max(list_viewport_.top, exp_clip_top),
+                                          list_viewport_.right, std::min(list_viewport_.bottom, exp_clip_bot)));
+        }
         const RectF row_r = make_rect(list_viewport_.left, ry, list_viewport_.right, ry + kRowHeight);
         const auto& gr = grouped_rows_[i];
 
@@ -4525,13 +4767,15 @@ void AppWindow::draw_processes_page(const theme::SemanticTheme& t, RectF area) {
             renderer_.fill_rect(row_r, t.surface_elevated);
             renderer_.draw_line(row_r.left, row_r.bottom, row_r.right, row_r.bottom, t.border_subtle, 1.0f);
             const RectF cat_chev = make_rect(row_r.left + 8.0f, ry + 4.0f, row_r.left + 30.0f, ry + kRowHeight - 4.0f);
-            renderer_.draw_chevron(cat_chev, !group_collapsed_[gidx], t.accent, 2.0f);
+            const float cat_p = (i == exp_start && list_expand_.kind == 1) ? list_expand_.p : (!group_collapsed_[gidx] ? 1.0f : 0.0f);
+            renderer_.draw_chevron_p(cat_chev, cat_p, t.accent, 2.0f);
             const wchar_t* gname = (gidx == 0) ? L(i18n::S::CatApps) : (gidx == 1 ? L(i18n::S::CatBackground) : L(i18n::S::CatWindows));
             wchar_t hdr_txt[64];
             ht::win::fmt_w(hdr_txt, 64, L"%ls (%u)", gname, gr.group_count);
             renderer_.draw_text(hdr_txt, make_rect(row_r.left + 32.0f, ry, row_r.right - 12.0f, ry + kRowHeight),
                                 t.accent, FontStyle::BodyMedium);
             add_hit(row_r, HitCategoryHeader, gidx);
+            if (is_exp_child) renderer_.pop_clip();
             continue;
         }
 
@@ -4598,7 +4842,8 @@ void AppWindow::draw_processes_page(const theme::SemanticTheme& t, RectF area) {
             if (chev_hov) {
                 renderer_.fill_rounded_rect(chev, 5.0f, theme::blend_over(t.surface_hover, row_bg));
             }
-            renderer_.draw_chevron(chev, is_expanded, chev_hov ? t.accent : t.text_primary, 2.0f);
+            renderer_.draw_chevron_p(chev, (i == exp_start && list_expand_.kind == 0) ? list_expand_.p : (is_expanded ? 1.0f : 0.0f),
+                                     chev_hov ? t.accent : t.text_primary, 2.0f);
             add_hit(chev, HitProcGroupChevron, static_cast<int>(i), p.pid);
             nx += 24.0f;
         } else if (depth == 0) {
@@ -4726,12 +4971,13 @@ void AppWindow::draw_processes_page(const theme::SemanticTheme& t, RectF area) {
             renderer_.draw_text_utf8(cell, make_rect(col_left[8] + 4.0f, ry, col_right[8] - 8.0f, ry + kRowHeight),
                                      t.text_secondary, FontStyle::MonoSmall, TextAlign::Right);
         }
+        if (is_exp_child) renderer_.pop_clip();
     }
     renderer_.pop_clip();
     if (icon_more_pending) schedule_icon_probe_followup();
 
     draw_vertical_scrollbar(t, make_rect(card.right - kScrollbarThickness, list_viewport_.top, card.right - 1.0f, list_viewport_.bottom),
-                            static_cast<float>(total_rows) * kRowHeight, view_h);
+                            std::max(0.0f, static_cast<float>(total_rows) * kRowHeight - exp_shift), view_h);
     if (need_hscroll) {
         draw_horizontal_scrollbar(t, make_rect(card.left + 1.0f, card.bottom - kScrollbarThickness, card.right - kScrollbarThickness, card.bottom - 1.0f),
                                   total_cols_w, view_w);
@@ -5857,6 +6103,8 @@ void AppWindow::draw_users_page(const theme::SemanticTheme& t, RectF area) {
         u_gpu = std::min(100.0f, u_gpu);
 
         const bool expanded = (expanded_user_sids_.find(u.session_id) != expanded_user_sids_.end());
+        const bool user_anim = (list_expand_.active && list_expand_.kind == 2 && list_expand_.id == u.session_id);
+        const float user_p = user_anim ? list_expand_.p : (expanded ? 1.0f : 0.0f);
         const float ry = list_viewport_.top + content_y - scroll_offset_;
         if (ry + 34.0f >= list_viewport_.top && ry <= list_viewport_.bottom) {
             const RectF rr = make_rect(list_viewport_.left, ry, list_viewport_.right, ry + 34.0f);
@@ -5867,7 +6115,7 @@ void AppWindow::draw_users_page(const theme::SemanticTheme& t, RectF area) {
             const RectF chev = make_rect(cx[0] + 6.0f, ry + 5.0f, cx[0] + 28.0f, ry + 29.0f);
             const bool chev_hov = point_in_rect(hover_x_, hover_y_, chev);
             if (chev_hov) renderer_.fill_rounded_rect(chev, 5.0f, theme::blend_over(t.surface_hover, row_bg));
-            renderer_.draw_chevron(chev, expanded, chev_hov ? t.accent : t.text_primary, 2.0f);
+            renderer_.draw_chevron_p(chev, user_p, chev_hov ? t.accent : t.text_primary, 2.0f);
             add_hit(rr, HitUserRow, static_cast<int>(u.session_id));
             add_hit(chev, HitUserChevron, static_cast<int>(u.session_id));
 
@@ -5895,7 +6143,15 @@ void AppWindow::draw_users_page(const theme::SemanticTheme& t, RectF area) {
         }
         content_y += 34.0f;
 
-        if (expanded) {
+        if (expanded && user_p > 0.004f) {
+            const float u_full_h = static_cast<float>(owned.size()) * kRowHeight;
+            const float u_vis_h = u_full_h * user_p;
+            const float u_clip_top = list_viewport_.top + content_y - scroll_offset_;
+            const float u_clip_bot = u_clip_top + u_vis_h;
+            if (user_anim) {
+                renderer_.push_clip(make_rect(list_viewport_.left, std::max(list_viewport_.top, u_clip_top),
+                                              list_viewport_.right, std::min(list_viewport_.bottom, u_clip_bot)));
+            }
             // Sort user's owned processes by the active Users table sort column!
             const int ucol = users_sort_col_;
             const bool udesc = users_sort_desc_;
@@ -5921,8 +6177,10 @@ void AppWindow::draw_users_page(const theme::SemanticTheme& t, RectF area) {
             });
 
             char b[32];
+            const float start_cy = content_y;
             for (size_t k = 0; k < owned.size(); ++k) {
                 const float py = list_viewport_.top + content_y - scroll_offset_;
+                if (user_anim && py >= u_clip_bot) { content_y += kRowHeight; continue; }
                 if (py + kRowHeight >= list_viewport_.top && py <= list_viewport_.bottom) {
                     const auto* p = owned[k];
                     const RectF pr = make_rect(list_viewport_.left, py, list_viewport_.right, py + kRowHeight);
@@ -5986,6 +6244,10 @@ void AppWindow::draw_users_page(const theme::SemanticTheme& t, RectF area) {
                                              p->gpu_percent >= 0.1f ? t.gpu_color : t.text_muted, FontStyle::MonoSmall, TextAlign::Right);
                 }
                 content_y += kRowHeight;
+            }
+            if (user_anim) {
+                renderer_.pop_clip();
+                content_y = start_cy + u_vis_h;
             }
         }
     }
@@ -6278,10 +6540,10 @@ void AppWindow::draw_settings_page(const theme::SemanticTheme& t, RectF area) {
     static_assert(std::size(labels) == Section::Count);
     float nav_w = 0;
     for (auto label : labels) nav_w = std::max(nav_w, renderer_.measure_text_width(L(label), FontStyle::SmallBold));
-    nav_w += 28.0f;
-    const bool compact = area.width() < nav_w + 538.0f;
-    if (compact) nav_w = 38.0f;
-    list_viewport_ = make_rect(area.left + nav_w + 12.0f, area.top + 36.0f, area.right - kScrollbarThickness - 2.0f, area.bottom);
+    nav_w = std::clamp(nav_w + 58.0f, 156.0f, 208.0f);
+    const bool compact = area.width() < nav_w + 460.0f;
+    if (compact) nav_w = 40.0f;
+    list_viewport_ = make_rect(area.left + nav_w + 16.0f, area.top + 36.0f, area.right - kScrollbarThickness - 2.0f, area.bottom);
     const float vh = std::max(1.0f, list_viewport_.height());
     const float max_w = std::min(820.0f, list_viewport_.width());
     const float x0 = list_viewport_.left;
@@ -6331,6 +6593,129 @@ void AppWindow::draw_settings_page(const theme::SemanticTheme& t, RectF area) {
     };
 
     struct ChipItem { const wchar_t* lbl; int param; bool active; int action = 0; };
+    auto draw_segmented_track = [&](SegId seg_id, RectF track, const ChipItem* items, size_t count,
+                                    const float* seg_lx, const float* seg_ly, const float* seg_w, float row_h, int hit_kind) {
+        const theme::Color track_bg = theme::blend_over(theme::with_alpha(t.surface_subtle, t.is_dark ? 0.85f : 0.72f), t.surface_card);
+        renderer_.fill_rounded_rect(track, 7.0f, track_bg);
+        renderer_.stroke_rounded_rect(track, 7.0f, t.border_subtle, 1.0f);
+
+        int active_idx = -1;
+        for (size_t i = 0; i < count; ++i) {
+            if (items[i].active) { active_idx = static_cast<int>(i); break; }
+        }
+
+        auto& anim = seg_anims_[seg_id];
+        if (active_idx >= 0) {
+            const float tx = seg_lx[active_idx];
+            const float ty = seg_ly[active_idx];
+            const float tw = seg_w[active_idx];
+            if (!anim.initialized || !animations_enabled_) {
+                anim.initialized = true;
+                anim.active = false;
+                anim.last_idx = active_idx;
+                anim.cur_x = anim.to_x = tx;
+                anim.cur_y = anim.to_y = ty;
+                anim.cur_w = anim.to_w = tw;
+            } else if (anim.last_idx != active_idx) {
+                anim.from_x = anim.cur_x;
+                anim.from_y = anim.cur_y;
+                anim.from_w = anim.cur_w;
+                anim.to_x = tx;
+                anim.to_y = ty;
+                anim.to_w = tw;
+                anim.last_idx = active_idx;
+                anim.start_ms = qpc_now_ms();
+                anim.active = true;
+                update_anim_timer();
+            } else if (!anim.active) {
+                anim.cur_x = anim.to_x = tx;
+                anim.cur_y = anim.to_y = ty;
+                anim.cur_w = anim.to_w = tw;
+            } else {
+                anim.to_x = tx;
+                anim.to_y = ty;
+                anim.to_w = tw;
+            }
+        } else {
+            anim.active = false;
+            anim.last_idx = -1;
+        }
+
+        // Hover backdrop behind inactive segments
+        for (size_t i = 0; i < count; ++i) {
+            const RectF sr = make_rect(track.left + seg_lx[i], track.top + seg_ly[i],
+                                       track.left + seg_lx[i] + seg_w[i], track.top + seg_ly[i] + row_h);
+            const int hk = items[i].action ? items[i].action : hit_kind;
+            const bool hov = !items[i].active && point_in_rect(hover_x_, hover_y_, sr);
+            const bool prs = !items[i].active && is_pressed(hk, items[i].param);
+            if (prs || hov) {
+                renderer_.fill_rounded_rect(sr, 5.0f, theme::blend_over(
+                    theme::with_alpha(prs ? t.surface_selected : t.surface_hover, 0.85f), track_bg));
+            }
+            add_hit(sr, hk, items[i].param);
+        }
+
+        // Smoothly gliding active thumb pill
+        if (active_idx >= 0) {
+            const RectF thumb = make_rect(track.left + anim.cur_x, track.top + anim.cur_y,
+                                          track.left + anim.cur_x + anim.cur_w, track.top + anim.cur_y + row_h);
+            const theme::Color thumb_bg = theme::blend_over(
+                theme::with_alpha(t.accent, t.is_dark ? 0.22f : 0.16f), t.surface_elevated);
+            const theme::Color thumb_bd = theme::blend_over(theme::with_alpha(t.accent, 0.62f), t.border_subtle);
+            renderer_.fill_rounded_rect(thumb, 5.0f, thumb_bg);
+            renderer_.stroke_rounded_rect(thumb, 5.0f, thumb_bd, 1.15f);
+        }
+
+        // Crisp labels on top of track & gliding thumb
+        for (size_t i = 0; i < count; ++i) {
+            const RectF sr = make_rect(track.left + seg_lx[i], track.top + seg_ly[i],
+                                       track.left + seg_lx[i] + seg_w[i], track.top + seg_ly[i] + row_h);
+            const bool hov = point_in_rect(hover_x_, hover_y_, sr);
+            const theme::Color fg = items[i].active ? t.accent : (hov ? t.text_primary : t.text_secondary);
+            renderer_.draw_text(items[i].lbl, sr, fg, items[i].active ? FontStyle::SmallBold : FontStyle::Small, TextAlign::Center);
+        }
+    };
+
+    auto draw_segmented_card = [&](SegId seg_id, const wchar_t* title, const wchar_t* desc,
+                                   const ChipItem* items, size_t count, int hit_kind) {
+        constexpr float kPad = 3.0f;
+        constexpr float kGap = 3.0f;
+        constexpr float kSegH = 26.0f;
+        const float max_track_w = std::max(120.0f, max_w - 32.0f);
+        const float max_inner_w = std::max(80.0f, max_track_w - kPad * 2.0f);
+
+        std::vector<float> seg_w(count), seg_lx(count), seg_ly(count);
+        float cx = 0.0f;
+        float cy = 0.0f;
+        int rows = 1;
+        float used_w = 0.0f;
+        for (size_t i = 0; i < count; ++i) {
+            seg_w[i] = std::min(max_inner_w, std::max(60.0f, std::ceil(renderer_.measure_text_width(items[i].lbl, FontStyle::SmallBold)) + 24.0f));
+            if (cx > 0.0f && cx + seg_w[i] > max_inner_w) {
+                ++rows;
+                cx = 0.0f;
+                cy += kSegH + kGap;
+            }
+            seg_lx[i] = kPad + cx;
+            seg_ly[i] = kPad + cy;
+            cx += seg_w[i] + kGap;
+            used_w = std::max(used_w, cx - kGap);
+        }
+        const float track_w = std::min(max_track_w, used_w + kPad * 2.0f);
+        const float track_h = kPad * 2.0f + static_cast<float>(rows) * kSegH + static_cast<float>(rows - 1) * kGap;
+        const float card_h = (title ? 52.0f : 14.0f) + track_h + 12.0f;
+        const RectF r = make_rect(x0, y, x0 + max_w, y + card_h);
+        if (r.bottom >= list_viewport_.top && r.top <= list_viewport_.bottom) {
+            renderer_.draw_card(r, t, 8.0f);
+            if (title) renderer_.draw_text(title, make_rect(r.left + 16.0f, r.top + 9.0f, r.right - 16.0f, r.top + 28.0f), t.text_primary, FontStyle::BodyMedium);
+            if (desc) renderer_.draw_text(desc, make_rect(r.left + 16.0f, r.top + 29.0f, r.right - 16.0f, r.top + 46.0f), t.text_muted, FontStyle::Small);
+            const RectF track = make_rect(r.left + 16.0f, r.top + (title ? 51.0f : 13.0f),
+                                          r.left + 16.0f + track_w, r.top + (title ? 51.0f : 13.0f) + track_h);
+            draw_segmented_track(seg_id, track, items, count, seg_lx.data(), seg_ly.data(), seg_w.data(), kSegH, hit_kind);
+        }
+        y += card_h + 6.0f;
+    };
+
     auto draw_chip_card = [&](const wchar_t* title, const wchar_t* desc, const ChipItem* items, size_t count, int hit_kind) {
         // Pre-measure multi-line flow layout so chips NEVER clip in any language or narrow window!
         const float inner_w = std::max(120.0f, max_w - 32.0f);
@@ -6381,31 +6766,61 @@ void AppWindow::draw_settings_page(const theme::SemanticTheme& t, RectF area) {
                                 t.text_primary, FontStyle::BodyMedium);
             renderer_.draw_text(L(replaced ? S::RoutesOn : S::RoutesOff),
                                 make_rect(x0 + 16, y + 28, r.right - 38, y + 49), t.text_muted, FontStyle::Small);
-            renderer_.draw_chevron(make_rect(r.right - 32, y + 20, r.right - 16, y + 36), routes_expanded_,
-                                   point_in_rect(hover_x_, hover_y_, r) ? t.accent : t.text_secondary);
+            renderer_.draw_chevron_p(make_rect(r.right - 32, y + 20, r.right - 16, y + 36), routes_expand_p_,
+                                     point_in_rect(hover_x_, hover_y_, r) ? t.accent : t.text_secondary);
             add_hit(r, HitRoutesExpand);
         }
         y += 62;
-        if (routes_expanded_) {
+        if (routes_expand_p_ > 0.004f) {
             const wchar_t* entries[] = {L"Ctrl+Shift+Esc", L(S::RouteTaskbar), L(S::RouteSecurity), L(S::RouteOther)};
             static_assert(std::size(entries) == size_t(core::TaskManagerEntry::Count));
+            const wchar_t* native_lbl = L(S::RouteNative);
+            const float seg0_w = std::max(88.0f, std::ceil(renderer_.measure_text_width(L"HyperTask", FontStyle::SmallBold)) + 22.0f);
+            const float seg1_w = std::max(88.0f, std::ceil(renderer_.measure_text_width(native_lbl, FontStyle::SmallBold)) + 22.0f);
+            const float seg_each_w = std::max(seg0_w, seg1_w);
+            const float track_w = seg_each_w * 2.0f + 9.0f;
+            float full_h = 0.0f;
+            float row_hs[std::size(entries)]{};
+            for (int i = 0; i < int(std::size(entries)); ++i) {
+                const bool stack = max_w < renderer_.measure_text_width(entries[i], FontStyle::Body) + track_w + 52.0f;
+                row_hs[i] = stack ? 74.0f : 46.0f;
+                full_h += row_hs[i] + 4.0f;
+            }
+            const float vis_h = full_h * routes_expand_p_;
+            const float clip_top = y;
+            const float clip_bot = y + vis_h;
+            const float sub_y0 = y;
+            if (routes_anim_active_) {
+                renderer_.push_clip(make_rect(x0, std::max(list_viewport_.top, clip_top),
+                                              x0 + max_w + 2.0f, std::min(list_viewport_.bottom, clip_bot)));
+            }
             for (int i = 0; i < int(std::size(entries)); ++i) {
                 const bool native = (native_entries_ & core::entry_bit(static_cast<core::TaskManagerEntry>(i))) != 0;
-                const bool stack = max_w < renderer_.measure_text_width(entries[i], FontStyle::Body) + 236;
-                const float h = stack ? 72 : 44;
+                const bool stack = (row_hs[i] > 50.0f);
+                const float h = row_hs[i];
                 auto row = make_rect(x0 + 10, y, x0 + max_w, y + h);
-                if (row.bottom >= list_viewport_.top && row.top <= list_viewport_.bottom) {
+                if (row.bottom >= list_viewport_.top && row.top <= list_viewport_.bottom && (!routes_anim_active_ || row.top < clip_bot)) {
                     renderer_.draw_card(row, t, 6);
-                    const float bx = stack ? row.left + 14 : row.right - 198;
-                    const float by = row.bottom - 36;
-                    renderer_.draw_text(entries[i], make_rect(row.left + 14, y, stack ? row.right - 8 : bx - 6,
-                                        stack ? by : row.bottom), t.text_primary, FontStyle::Body);
-                    draw_action_button(t, make_rect(bx, by, bx + 92, by + 28), theme::lucide::IconId::Count,
-                                       L"HyperTask", t.accent, HitRoute, true, i * 2, !native);
-                    draw_action_button(t, make_rect(bx + 98, by, bx + 184, by + 28), theme::lucide::IconId::Count,
-                                       L"Windows", t.accent, HitRoute, true, i * 2 + 1, native);
+                    const float tx = stack ? row.left + 14.0f : (row.right - 12.0f - track_w);
+                    const float ty = row.bottom - 39.0f;
+                    renderer_.draw_text(entries[i], make_rect(row.left + 14.0f, y, stack ? row.right - 8.0f : tx - 8.0f,
+                                        stack ? ty : row.bottom), t.text_primary, FontStyle::Body);
+                    const ChipItem r_items[2] = {
+                        {L"HyperTask", i * 2, !native},
+                        {native_lbl, i * 2 + 1, native},
+                    };
+                    const float lx[2] = {3.0f, 3.0f + seg_each_w + 3.0f};
+                    const float ly[2] = {3.0f, 3.0f};
+                    const float sw[2] = {seg_each_w, seg_each_w};
+                    draw_segmented_track(static_cast<SegId>(SegRoute0 + i),
+                                         make_rect(tx, ty, tx + track_w, ty + 32.0f),
+                                         r_items, 2, lx, ly, sw, 26.0f, HitRoute);
                 }
                 y += h + 4;
+            }
+            if (routes_anim_active_) {
+                renderer_.pop_clip();
+                y = sub_y0 + vis_h;
             }
         }
     }
@@ -6417,7 +6832,7 @@ void AppWindow::draw_settings_page(const theme::SemanticTheme& t, RectF area) {
             {L"English", static_cast<int>(i18n::LangChoice::EnUS), lang_choice_ == i18n::LangChoice::EnUS},
             {L"日本語", static_cast<int>(i18n::LangChoice::JaJP), lang_choice_ == i18n::LangChoice::JaJP},
         };
-        draw_chip_card(L(i18n::S::SetLangTitle), L(i18n::S::SetLangDesc), lang_items, std::size(lang_items), HitSetLang);
+        draw_segmented_card(SegLang, L(i18n::S::SetLangTitle), L(i18n::S::SetLangDesc), lang_items, std::size(lang_items), HitSetLang);
     }
     draw_toggle_row(L(i18n::S::SetExpandGroupsTitle), L(i18n::S::SetExpandGroupsDesc), expand_groups_by_default_, HitToggleExpandGroups);
     draw_toggle_row(L(i18n::S::SetAutoUpdateTitle), L(i18n::S::SetAutoUpdateDesc), auto_update_enabled_, HitToggleAutoUpdate);
@@ -6487,7 +6902,7 @@ void AppWindow::draw_settings_page(const theme::SemanticTheme& t, RectF area) {
             {theme::get_theme(theme::ThemeId::CatppuccinMacchiato).display_name, static_cast<int>(theme::ThemeId::CatppuccinMacchiato), theme_id_ == theme::ThemeId::CatppuccinMacchiato},
             {theme::get_theme(theme::ThemeId::CatppuccinLatte).display_name, static_cast<int>(theme::ThemeId::CatppuccinLatte), theme_id_ == theme::ThemeId::CatppuccinLatte},
         };
-        draw_chip_card(L(i18n::S::SetThemeTitle), L(i18n::S::SetThemeDesc), theme_items, std::size(theme_items), HitSetThemeId);
+        draw_segmented_card(SegTheme, L(i18n::S::SetThemeTitle), L(i18n::S::SetThemeDesc), theme_items, std::size(theme_items), HitSetThemeId);
     }
     {
         const ChipItem start_items[] = {
@@ -6499,7 +6914,7 @@ void AppWindow::draw_settings_page(const theme::SemanticTheme& t, RectF area) {
             {L(i18n::S::NavDetails), static_cast<int>(NavPage::Details), default_start_page_ == NavPage::Details},
             {L(i18n::S::NavServices), static_cast<int>(NavPage::Services), default_start_page_ == NavPage::Services},
         };
-        draw_chip_card(L(i18n::S::SetStartPageTitle), L(i18n::S::SetStartPageDesc), start_items, std::size(start_items), HitSetStartPage);
+        draw_segmented_card(SegStartPage, L(i18n::S::SetStartPageTitle), L(i18n::S::SetStartPageDesc), start_items, std::size(start_items), HitSetStartPage);
     }
     draw_toggle_row(L(i18n::S::SetAnimTitle), L(i18n::S::SetAnimDesc), animations_enabled_, HitToggleAnimations);
     {
@@ -6533,8 +6948,8 @@ void AppWindow::draw_settings_page(const theme::SemanticTheme& t, RectF area) {
         for (const auto& disk : hw_specs_.disks) device(L(S::PerfDisk), RailMetric::Disk, disk.disk_index);
         if (hw_specs_.npu.available) metric(L"NPU", uint32_t(RailMetric::Npu));
         const bool missing = std::none_of(metrics.begin(), metrics.end(), [](const auto& item) { return item.active; });
-        draw_chip_card(L(S::RailMetric), L(missing ? S::MetricMissing : S::RailMetricDesc),
-                       metrics.data(), metrics.size(), HitMetric);
+        draw_segmented_card(SegRailMetric, L(S::RailMetric), L(missing ? S::MetricMissing : S::RailMetricDesc),
+                            metrics.data(), metrics.size(), HitMetric);
     }
     {
         const bool is_p = paused_.load();
@@ -6545,7 +6960,7 @@ void AppWindow::draw_settings_page(const theme::SemanticTheme& t, RectF area) {
             {L(i18n::S::SpeedLow), 2000, !is_p && cur_ms == 2000},
             {L(i18n::S::SpeedPaused), 0, is_p},
         };
-        draw_chip_card(L(i18n::S::SetSpeedTitle), L(i18n::S::SetSpeedDesc), spd_items, std::size(spd_items), HitSetSpeedMs);
+        draw_segmented_card(SegSpeed, L(i18n::S::SetSpeedTitle), L(i18n::S::SetSpeedDesc), spd_items, std::size(spd_items), HitSetSpeedMs);
     }
 
     // ── Section 4: 键盘快捷键 (Customizable Keyboard Shortcuts) ──
@@ -6571,18 +6986,24 @@ void AppWindow::draw_settings_page(const theme::SemanticTheme& t, RectF area) {
         const RectF cr = make_rect(x0, y, x0 + max_w, y + card_h);
         if (cr.bottom >= list_viewport_.top && cr.top <= list_viewport_.bottom) {
             renderer_.draw_card(cr, t, 8.0f);
+            std::wstring key_txts[static_cast<size_t>(HotkeyAction::Count)];
+            float uni_kw = 128.0f;
+            for (size_t i = 0; i < static_cast<size_t>(HotkeyAction::Count); ++i) {
+                const bool cap = (capturing_hotkey_idx_ == static_cast<int>(i));
+                key_txts[i] = cap ? std::wstring(L(i18n::S::HkPressKey)) : format_hotkey(hotkeys_[i]);
+                uni_kw = std::max(uni_kw, std::ceil(renderer_.measure_text_width(key_txts[i], FontStyle::SmallBold)) + 36.0f);
+            }
+            uni_kw = std::min(uni_kw, std::max(112.0f, cr.width() * 0.42f));
             for (size_t i = 0; i < static_cast<size_t>(HotkeyAction::Count); ++i) {
                 const float ry = cr.top + 4.0f + static_cast<float>(i) * row_h;
                 if (i > 0) {
                     renderer_.draw_line(cr.left + 16.0f, ry, cr.right - 16.0f, ry, t.border_subtle, 1.0f);
                 }
                 const bool cap = (capturing_hotkey_idx_ == static_cast<int>(i));
-                const std::wstring key_txt = cap ? std::wstring(L(i18n::S::HkPressKey)) : format_hotkey(hotkeys_[i]);
-                const float kw = std::max(64.0f, std::ceil(renderer_.measure_text_width(key_txt, FontStyle::SmallBold)) + 24.0f);
-                renderer_.draw_text(L(kHkLabels[i]), make_rect(cr.left + 16.0f, ry, cr.right - kw - 28.0f, ry + row_h),
+                renderer_.draw_text(L(kHkLabels[i]), make_rect(cr.left + 16.0f, ry, cr.right - uni_kw - 28.0f, ry + row_h),
                                     t.text_primary, FontStyle::Body);
-                const RectF kbtn = make_rect(cr.right - 16.0f - kw, ry + 6.0f, cr.right - 16.0f, ry + row_h - 6.0f);
-                draw_action_button(t, kbtn, theme::lucide::IconId::Count, key_txt.c_str(), t.accent, HitHotkeyBind, true, static_cast<int>(i), cap);
+                const RectF kbtn = make_rect(cr.right - 16.0f - uni_kw, ry + 6.0f, cr.right - 16.0f, ry + row_h - 6.0f);
+                draw_action_button(t, kbtn, theme::lucide::IconId::Count, key_txts[i].c_str(), t.accent, HitHotkeyBind, true, static_cast<int>(i), cap);
             }
         }
         y += card_h + 6.0f;
@@ -6783,6 +7204,16 @@ void AppWindow::draw_settings_page(const theme::SemanticTheme& t, RectF area) {
         r.bottom = std::min(r.bottom, list_viewport_.bottom);
     }
     const int active = settings_scroll_.active(scroll_offset_);
+    const float target_pill_y = static_cast<float>(active) * 38.0f;
+    if (settings_pill_y_ < 0.0f || !animations_enabled_) {
+        settings_pill_y_ = target_pill_y;
+        settings_pill_target_sec_ = -1;
+    } else if (std::fabs(settings_pill_y_ - target_pill_y) > 0.5f && settings_pill_target_sec_ != active) {
+        settings_pill_from_y_ = settings_pill_y_;
+        settings_pill_target_sec_ = active;
+        settings_pill_start_ms_ = qpc_now_ms();
+        update_anim_timer();
+    }
     using Icon = theme::lucide::IconId;
     constexpr Icon icons[] = {Icon::Settings, Icon::Palette, Icon::Activity, Icon::List, Icon::Cog, Icon::Shield};
     for (int i = 0; i < Section::Count; ++i) {
@@ -6790,17 +7221,21 @@ void AppWindow::draw_settings_page(const theme::SemanticTheme& t, RectF area) {
         const auto r = make_rect(area.left, ty, area.left + nav_w, ty + 34.0f);
         const bool hover = point_in_rect(hover_x_, hover_y_, r);
         if (active == i || hover) renderer_.fill_rounded_rect(r, 6, active == i ? t.surface_selected : t.surface_hover);
-        if (active == i) renderer_.fill_rounded_rect(make_rect(r.left, ty + 8, r.left + 3, ty + 26), 1.5f, t.accent);
         const auto color = active == i ? t.accent : t.text_secondary;
         if (compact && hover) {
             const float indent = renderer_.measure_text_width(L(S::NavSettings), FontStyle::Title) + 16;
             renderer_.draw_text(L(labels[i]), make_rect(area.left + indent, area.top, area.right, area.top + 30),
                                 t.text_secondary, FontStyle::Body);
         }
-        if (compact) renderer_.draw_icon(icons[i], make_rect(r.left + 11, ty + 9, r.left + 27, ty + 25), color);
-        else renderer_.draw_text(L(labels[i]), make_rect(r.left + 14, ty, r.right, r.bottom), color, FontStyle::SmallBold);
+        renderer_.draw_icon(icons[i], make_rect(r.left + 12, ty + 9, r.left + 28, ty + 25), color, 1.65f);
+        if (!compact) {
+            renderer_.draw_text(L(labels[i]), make_rect(r.left + 36, ty, r.right - 8, r.bottom), color,
+                                active == i ? FontStyle::BodyMedium : FontStyle::SmallBold);
+        }
         add_hit(r, HitSettingsSection, i);
     }
+    const float pill_y = list_viewport_.top + settings_pill_y_;
+    renderer_.fill_rounded_rect(make_rect(area.left + 1.0f, pill_y + 8.0f, area.left + 4.0f, pill_y + 26.0f), 1.5f, t.accent);
     const float total_h = std::max(y - start_y, tops[Section::Admin] + vh - 4);
     const float before = scroll_offset_;
     draw_vertical_scrollbar(t, make_rect(area.right - kScrollbarThickness, list_viewport_.top, area.right - 1.0f, list_viewport_.bottom),

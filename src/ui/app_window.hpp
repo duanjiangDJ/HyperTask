@@ -186,6 +186,13 @@ private:
     void finish_page_transition();
     void toggle_rail_collapsed();
     void update_anim_timer();
+    [[nodiscard]] double qpc_now_ms() const noexcept;
+    [[nodiscard]] bool has_active_ui_anim() const noexcept;
+    void advance_ui_animations();
+    void start_list_expand_anim(uint8_t kind, uint32_t id, const std::string& key, bool expand);
+    void finish_list_expand_anim();
+    void set_theme_id(theme::ThemeId next);
+    [[nodiscard]] theme::SemanticTheme current_render_theme() const noexcept;
     [[nodiscard]] float nav_item_y(NavPage p, float h) const noexcept;
     [[nodiscard]] RectF perf_right_pane_rect(float w, float h) const noexcept;
     [[nodiscard]] bool is_pressed(int kind, int param = -1) const noexcept;
@@ -367,6 +374,25 @@ private:
 
     // Preferences & view state
     theme::ThemeId theme_id_ = theme::ThemeId::FluentDarkMica;
+    bool theme_anim_active_ = false;
+    double theme_anim_start_ms_ = 0.0;
+    theme::SemanticTheme theme_anim_from_{};
+    theme::SemanticTheme theme_anim_cur_{};
+    enum SegId : uint8_t {
+        SegRoute0 = 0, SegRoute1, SegRoute2, SegRoute3,
+        SegLang, SegTheme, SegStartPage, SegRailMetric, SegSpeed,
+        SegCount
+    };
+    struct SegAnim {
+        bool initialized = false;
+        bool active = false;
+        int last_idx = -1;
+        float from_x = 0.0f, from_y = 0.0f, from_w = 0.0f;
+        float cur_x = 0.0f, cur_y = 0.0f, cur_w = 0.0f;
+        float to_x = 0.0f, to_y = 0.0f, to_w = 0.0f;
+        double start_ms = 0.0;
+    };
+    std::array<SegAnim, SegCount> seg_anims_{};
     i18n::LangChoice lang_choice_ = i18n::LangChoice::Auto;
     i18n::Lang lang_ = i18n::Lang::ZhCN;
     bool is_admin_ = false;
@@ -380,7 +406,25 @@ private:
     core::TelemetryEtwState svc_etw_state_ = core::TelemetryEtwState::Idle;
     bool net_admin_banner_dismissed_ = false;
     SettingsScroll settings_scroll_{};
+    float settings_pill_y_ = -1.0f;
+    float settings_pill_from_y_ = 0.0f;
+    double settings_pill_start_ms_ = 0.0;
+    int settings_pill_target_sec_ = -1;
     bool routes_expanded_ = false;
+    float routes_expand_p_ = 0.0f;
+    float routes_expand_from_p_ = 0.0f;
+    double routes_expand_start_ms_ = 0.0;
+    bool routes_anim_active_ = false;
+    struct ListExpandAnim {
+        bool active = false;
+        bool expanding = true;
+        uint8_t kind = 0; // 0=procGroup, 1=procCat, 2=user
+        uint32_t id = 0;
+        std::string key;
+        float from_p = 0.0f;
+        float p = 1.0f;
+        double start_ms = 0.0;
+    } list_expand_{};
     uint32_t native_entries_ = 0;
     std::atomic<uint32_t> rail_metric_{0};
     bool admin_highlight_active_ = false;

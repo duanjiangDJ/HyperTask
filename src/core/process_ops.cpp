@@ -1,4 +1,5 @@
 #include "process_ops.hpp"
+#include "telemetry_service.hpp"
 #include "win_compat.hpp"
 #include "../theme/i18n.hpp"
 
@@ -901,6 +902,166 @@ bool is_current_process_elevated() noexcept {
 }
 
 namespace {
+constexpr wchar_t kSilentAdminTaskReg[] =
+    L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Schedule\\TaskCache\\Tree\\HyperTaskAdmin";
+constexpr wchar_t kNativeTaskMgrTaskName[] = L"HyperTaskNativeTaskMgr";
+constexpr wchar_t kNativeTaskMgrTaskReg[] =
+    L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Schedule\\TaskCache\\Tree\\HyperTaskNativeTaskMgr";
+
+bool run_hidden_exe(const std::wstring& cmd_line, DWORD& out_exit_code) noexcept {
+    out_exit_code = 1;
+    std::vector<wchar_t> mut(cmd_line.begin(), cmd_line.end());
+    mut.push_back(L'\0');
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(nullptr, mut.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+        return false;
+    }
+    WaitForSingleObject(pi.hProcess, 8000);
+    GetExitCodeProcess(pi.hProcess, &out_exit_code);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return true;
+}
+
+bool scheduled_task_exists_reg(const wchar_t* reg_path) noexcept {
+    HKEY key = nullptr;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, reg_path, 0, KEY_READ | KEY_WOW64_64KEY, &key) != ERROR_SUCCESS) {
+        return false;
+    }
+    RegCloseKey(key);
+    return true;
+}
+
+std::string xml_escape_utf8(const std::string& s) {
+    std::string out;
+    out.reserve(s.size() + 16);
+    for (char c : s) {
+        switch (c) {
+            case '&':  out += "&amp;"; break;
+            case '<':  out += "&lt;"; break;
+            case '>':  out += "&gt;"; break;
+            case '"':  out += "&quot;"; break;
+            case '\'': out += "&apos;"; break;
+            default:   out.push_back(c); break;
+        }
+    }
+    return out;
+}
+
+std::string current_user_sid_utf8() {
+    HANDLE tok = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &tok)) return {};
+    DWORD need = 0;
+    GetTokenInformation(tok, TokenUser, nullptr, 0, &need);
+    std::string sid_str;
+    if (need > 0) {
+        std::vector<BYTE> buf(need);
+        if (GetTokenInformation(tok, TokenUser, buf.data(), need, &need)) {
+            auto* tu = reinterpret_cast<TOKEN_USER*>(buf.data());
+            LPSTR s = nullptr;
+            if (ConvertSidToStringSidA(tu->User.Sid, &s) && s) {
+                sid_str = s;
+                LocalFree(s);
+            }
+        }
+    }
+    CloseHandle(tok);
+    return sid_str;
+}
+
+bool create_elevated_ondemand_task(const wchar_t* task_name, const std::wstring& exe_path, const char* args_u8, DWORD& out_err) {
+    out_err = 0;
+    const std::string sid = current_user_sid_utf8();
+    const std::string exe_u8 = xml_escape_utf8(wide_to_utf8(exe_path.c_str(), static_cast<int>(exe_path.size())));
+    std::string xml_u8 = "<?xml version=\"1.0\" encoding=\"UTF-16\"?>"
+                         "<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">"
+                         "<Principals><Principal id=\"Author\">";
+    if (!sid.empty()) {
+        xml_u8 += "<UserId>" + sid + "</UserId>";
+    }
+    xml_u8 += "<LogonType>InteractiveToken</LogonType><RunLevel>HighestAvailable</RunLevel>"
+              "</Principal></Principals><Settings>"
+              "<MultipleInstancesPolicy>Parallel</MultipleInstancesPolicy>"
+              "<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>"
+              "<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>"
+              "<AllowStartOnDemand>true</AllowStartOnDemand>"
+              "<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>"
+              "</Settings><Actions Context=\"Author\"><Exec>"
+              "<Command>" + exe_u8 + "</Command>"
+              "<Arguments>" + std::string(args_u8 ? args_u8 : "") + "</Arguments>"
+              "</Exec></Actions></Task>";
+
+    const int wlen = MultiByteToWideChar(CP_UTF8, 0, xml_u8.data(), static_cast<int>(xml_u8.size()), nullptr, 0);
+    if (wlen <= 0) { out_err = GetLastError(); return false; }
+    std::wstring xml_w(static_cast<size_t>(wlen), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, xml_u8.data(), static_cast<int>(xml_u8.size()), xml_w.data(), wlen);
+
+    wchar_t tmp_dir[MAX_PATH]{};
+    wchar_t tmp_xml[MAX_PATH]{};
+    if (GetTempPathW(MAX_PATH, tmp_dir) == 0 || GetTempFileNameW(tmp_dir, L"htx", 0, tmp_xml) == 0) {
+        out_err = GetLastError();
+        return false;
+    }
+    HANDLE hf = CreateFileW(tmp_xml, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY, nullptr);
+    if (hf == INVALID_HANDLE_VALUE) {
+        out_err = GetLastError();
+        DeleteFileW(tmp_xml);
+        return false;
+    }
+    const uint16_t bom = 0xFEFFu;
+    DWORD wr = 0;
+    WriteFile(hf, &bom, sizeof(bom), &wr, nullptr);
+    WriteFile(hf, xml_w.data(), static_cast<DWORD>(xml_w.size() * sizeof(wchar_t)), &wr, nullptr);
+    CloseHandle(hf);
+
+    DWORD exit_code = 1;
+    const std::wstring cmd = std::wstring(L"schtasks.exe /Create /TN \"") + task_name + L"\" /XML \"" + std::wstring(tmp_xml) + L"\" /F";
+    const bool ok = run_hidden_exe(cmd, exit_code) && exit_code == 0;
+    DeleteFileW(tmp_xml);
+    if (!ok) out_err = exit_code;
+    return ok;
+}
+
+bool delete_scheduled_task(const wchar_t* task_name, const wchar_t* reg_path, DWORD& out_err) noexcept {
+    out_err = 0;
+    if (!scheduled_task_exists_reg(reg_path)) return true;
+    DWORD exit_code = 1;
+    const std::wstring cmd = std::wstring(L"schtasks.exe /Delete /TN \"") + task_name + L"\" /F";
+    if (!run_hidden_exe(cmd, exit_code) || exit_code != 0) {
+        if (scheduled_task_exists_reg(reg_path)) {
+            out_err = exit_code;
+            return false;
+        }
+    }
+    return true;
+}
+
+void ensure_native_taskmgr_task_installed() noexcept {
+    if (!is_current_process_elevated()) return;
+    std::wstring protected_exe;
+    if (!stage_protected_permanent_exe(protected_exe)) return;
+    DWORD err = 0;
+    (void)create_elevated_ondemand_task(kNativeTaskMgrTaskName, protected_exe, "--native-taskmgr", err);
+}
+
+bool try_launch_native_taskmgr_via_task() noexcept {
+    DWORD exit_code = 1;
+    if (!run_hidden_exe(L"schtasks.exe /Run /TN \"HyperTaskNativeTaskMgr\"", exit_code) || exit_code != 0) {
+        return false;
+    }
+    for (int i = 0; i < 40; ++i) {
+        if (FindWindowW(L"TaskManagerWindow", nullptr) != nullptr) {
+            return true;
+        }
+        Sleep(30);
+    }
+    return false;
+}
+
 TaskManagerOwner read_owner(HKEY key, const std::wstring& command) noexcept {
     wchar_t value[MAX_PATH * 4 + 16]{};
     DWORD size = sizeof(value), type = 0;
@@ -917,6 +1078,14 @@ std::wstring replacement_command() {
     return self.empty() ? std::wstring{} : L"\"" + self + L"\" --replaced";
 }
 } // namespace
+
+bool is_native_taskmgr_task_installed() noexcept {
+    if (is_current_process_elevated()) {
+        return scheduled_task_exists_reg(kNativeTaskMgrTaskReg);
+    }
+    DWORD exit_code = 1;
+    return run_hidden_exe(L"schtasks.exe /Query /TN \"HyperTaskNativeTaskMgr\"", exit_code) && exit_code == 0;
+}
 
 TaskManagerOwner taskmgr_owner() noexcept {
     HKEY key = nullptr;
@@ -942,17 +1111,29 @@ uint32_t native_taskmgr_entries() noexcept {
 
 TaskManagerLaunch dispatch_taskmgr(std::wstring_view origin, bool elevated_request) {
     using Result = TaskManagerLaunch;
-    if (!use_windows_taskmgr(native_taskmgr_entries(), origin) || !is_taskmgr_replaced())
-        return elevated_request ? Result::WindowsFailed : Result::HyperTask;
+    const uint32_t entries = native_taskmgr_entries();
+    const auto account = query_account_elevation_kind();
+    if (elevated_request) {
+        if (account != AccountElevationKind::ElevatedAdmin || entries == 0) return Result::WindowsFailed;
+        if (!origin.empty() && !use_windows_taskmgr(entries, origin)) return Result::WindowsFailed;
+        // Self-heal UAC-free native TaskMgr helper task for users upgrading from older IFEO setups
+        if (!is_native_taskmgr_task_installed()) {
+            ensure_native_taskmgr_task_installed();
+        }
+    } else {
+        if (!use_windows_taskmgr(entries, origin) || !is_taskmgr_replaced()) return Result::HyperTask;
+    }
 
     std::wstring suffix;
-    if (taskmgr_entry(origin) != TaskManagerEntry::Other) {
+    if (!origin.empty() && taskmgr_entry(origin) != TaskManagerEntry::Other) {
         suffix = L" ";
         suffix.append(origin);
     }
-    const auto account = query_account_elevation_kind();
-    if (elevated_request && account != AccountElevationKind::ElevatedAdmin) return Result::WindowsFailed;
-    if (account == AccountElevationKind::SplitTokenAdmin) {
+    if (!elevated_request && account == AccountElevationKind::SplitTokenAdmin) {
+        // First try the protected on-demand scheduled task -> opens native Taskmgr.exe with ZERO UAC!
+        if (try_launch_native_taskmgr_via_task()) {
+            return Result::WindowsStarted;
+        }
         const auto self = get_self_exe_path_w();
         if (self.empty()) return Result::WindowsFailed;
         const auto args = L"--native-taskmgr" + suffix;
@@ -997,7 +1178,12 @@ ProcessActionResult set_taskmgr_replaced_direct(bool enable) {
     constexpr REGSAM access = KEY_QUERY_VALUE | KEY_SET_VALUE | KEY_WOW64_64KEY;
     LONG rc = enable ? RegCreateKeyExW(HKEY_LOCAL_MACHINE, kIfeoTaskMgrKey, 0, nullptr, 0, access, nullptr, &key, nullptr)
                      : RegOpenKeyExW(HKEY_LOCAL_MACHINE, kIfeoTaskMgrKey, 0, access, &key);
-    if (!enable && rc == ERROR_FILE_NOT_FOUND) return {true, 0, i18n::tr_active_utf8(S::MsgIfeoRestoredOk)};
+    if (!enable && rc == ERROR_FILE_NOT_FOUND) {
+        DWORD del_err = 0;
+        (void)delete_scheduled_task(kNativeTaskMgrTaskName, kNativeTaskMgrTaskReg, del_err);
+        cleanup_protected_permanent_exe_if_unused();
+        return {true, 0, i18n::tr_active_utf8(S::MsgIfeoRestoredOk)};
+    }
     if (rc != ERROR_SUCCESS)
         return {false, static_cast<DWORD>(rc), i18n::tr_active_utf8(enable ? S::MsgIfeoWriteAdmin : S::MsgIfeoRestoreAdmin)};
     const auto owner = read_owner(key, cmd);
@@ -1013,6 +1199,14 @@ ProcessActionResult set_taskmgr_replaced_direct(bool enable) {
     if (rc == ERROR_SUCCESS && read_owner(key, cmd) != expected) rc = ERROR_INVALID_DATA;
     RegCloseKey(key);
     if (rc != ERROR_SUCCESS) return {false, static_cast<DWORD>(rc), i18n::tr_active_utf8(S::MsgIfeoToggleFail)};
+    if (enable) {
+        // Set up protected UAC-free native Task Manager launcher task during the same UAC consent
+        ensure_native_taskmgr_task_installed();
+    } else {
+        DWORD del_err = 0;
+        (void)delete_scheduled_task(kNativeTaskMgrTaskName, kNativeTaskMgrTaskReg, del_err);
+        cleanup_protected_permanent_exe_if_unused();
+    }
     return {true, 0, i18n::tr_active_utf8(enable ? S::MsgIfeoReplacedOk : S::MsgIfeoRestoredOk)};
 }
 
@@ -1047,76 +1241,6 @@ ProcessActionResult set_taskmgr_replaced(bool enable, HWND owner) {
     return {false, exit_code, ht::i18n::tr_active_utf8(ht::i18n::S::MsgIfeoToggleFail)};
 }
 
-namespace {
-constexpr wchar_t kSilentAdminTaskReg[] =
-    L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Schedule\\TaskCache\\Tree\\HyperTaskAdmin";
-
-bool run_hidden_exe(const std::wstring& cmd_line, DWORD& out_exit_code) noexcept {
-    out_exit_code = 1;
-    std::vector<wchar_t> mut(cmd_line.begin(), cmd_line.end());
-    mut.push_back(L'\0');
-    STARTUPINFOW si{};
-    si.cb = sizeof(si);
-    si.dwFlags = STARTF_USESHOWWINDOW;
-    si.wShowWindow = SW_HIDE;
-    PROCESS_INFORMATION pi{};
-    if (!CreateProcessW(nullptr, mut.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
-        return false;
-    }
-    WaitForSingleObject(pi.hProcess, 8000);
-    GetExitCodeProcess(pi.hProcess, &out_exit_code);
-    CloseHandle(pi.hThread);
-    CloseHandle(pi.hProcess);
-    return true;
-}
-
-bool silent_admin_task_exists_reg() noexcept {
-    HKEY key = nullptr;
-    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, kSilentAdminTaskReg, 0, KEY_READ | KEY_WOW64_64KEY, &key) != ERROR_SUCCESS) {
-        return false;
-    }
-    RegCloseKey(key);
-    return true;
-}
-
-std::string xml_escape_utf8(const std::string& s) {
-    std::string out;
-    out.reserve(s.size() + 16);
-    for (char c : s) {
-        switch (c) {
-            case '&':  out += "&amp;"; break;
-            case '<':  out += "&lt;"; break;
-            case '>':  out += "&gt;"; break;
-            case '"':  out += "&quot;"; break;
-            case '\'': out += "&apos;"; break;
-            default:   out.push_back(c); break;
-        }
-    }
-    return out;
-}
-
-std::string current_user_sid_utf8() {
-    HANDLE tok = nullptr;
-    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &tok)) return {};
-    DWORD need = 0;
-    GetTokenInformation(tok, TokenUser, nullptr, 0, &need);
-    std::string sid_str;
-    if (need > 0) {
-        std::vector<BYTE> buf(need);
-        if (GetTokenInformation(tok, TokenUser, buf.data(), need, &need)) {
-            auto* tu = reinterpret_cast<TOKEN_USER*>(buf.data());
-            LPSTR s = nullptr;
-            if (ConvertSidToStringSidA(tu->User.Sid, &s) && s) {
-                sid_str = s;
-                LocalFree(s);
-            }
-        }
-    }
-    CloseHandle(tok);
-    return sid_str;
-}
-} // namespace
-
 AccountElevationKind query_account_elevation_kind() noexcept {
     HANDLE tok = nullptr;
     if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &tok)) {
@@ -1144,74 +1268,22 @@ TaskQueryState query_silent_admin_task_state() noexcept {
 
 bool is_silent_admin_task_enabled() noexcept {
     if (ht::i18n::load_pref_u32(L"SilentAdmin", 0u) == 0u) return false;
-    return is_current_process_elevated() ? silent_admin_task_exists_reg() : true;
+    return is_current_process_elevated() ? scheduled_task_exists_reg(kSilentAdminTaskReg) : true;
 }
 
 ProcessActionResult set_silent_admin_task_direct(bool enable, const wchar_t* target_exe) {
-    DWORD exit_code = 1;
+    DWORD err = 0;
     if (enable) {
         const std::wstring self = (target_exe && *target_exe) ? std::wstring(target_exe) : get_self_exe_path_w();
         if (self.empty()) return {false, ERROR_FILE_NOT_FOUND, ht::i18n::tr_active_utf8(ht::i18n::S::MsgSelfPathFail)};
-
-        // Compact XML built in narrow UTF-8 (tiny .rdata) then encoded as UTF-16LE with BOM for schtasks /XML
-        const std::string sid = current_user_sid_utf8();
-        const std::string self_u8 = xml_escape_utf8(wide_to_utf8(self.c_str(), static_cast<int>(self.size())));
-        std::string xml_u8 = "<?xml version=\"1.0\" encoding=\"UTF-16\"?>"
-                             "<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">"
-                             "<Principals><Principal id=\"Author\">";
-        if (!sid.empty()) {
-            xml_u8 += "<UserId>" + sid + "</UserId>";
-        }
-        xml_u8 += "<LogonType>InteractiveToken</LogonType><RunLevel>HighestAvailable</RunLevel>"
-                  "</Principal></Principals><Settings>"
-                  "<MultipleInstancesPolicy>Parallel</MultipleInstancesPolicy>"
-                  "<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>"
-                  "<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>"
-                  "<AllowStartOnDemand>true</AllowStartOnDemand>"
-                  "<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>"
-                  "</Settings><Actions Context=\"Author\"><Exec>"
-                  "<Command>" + self_u8 + "</Command>"
-                  "<Arguments>--elevated-relaunch</Arguments>"
-                  "</Exec></Actions></Task>";
-
-        const int wlen = MultiByteToWideChar(CP_UTF8, 0, xml_u8.data(), static_cast<int>(xml_u8.size()), nullptr, 0);
-        if (wlen <= 0) return {false, GetLastError(), ht::i18n::tr_active_utf8(ht::i18n::S::MsgPermModeFail)};
-        std::wstring xml_w(static_cast<size_t>(wlen), L'\0');
-        MultiByteToWideChar(CP_UTF8, 0, xml_u8.data(), static_cast<int>(xml_u8.size()), xml_w.data(), wlen);
-
-        wchar_t tmp_dir[MAX_PATH]{};
-        wchar_t tmp_xml[MAX_PATH]{};
-        if (GetTempPathW(MAX_PATH, tmp_dir) == 0 || GetTempFileNameW(tmp_dir, L"htx", 0, tmp_xml) == 0) {
-            return {false, GetLastError(), ht::i18n::tr_active_utf8(ht::i18n::S::MsgPermModeFail)};
-        }
-        HANDLE hf = CreateFileW(tmp_xml, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY, nullptr);
-        if (hf == INVALID_HANDLE_VALUE) {
-            DeleteFileW(tmp_xml);
-            return {false, GetLastError(), ht::i18n::tr_active_utf8(ht::i18n::S::MsgPermModeFail)};
-        }
-        const uint16_t bom = 0xFEFFu;
-        DWORD wr = 0;
-        WriteFile(hf, &bom, sizeof(bom), &wr, nullptr);
-        WriteFile(hf, xml_w.data(), static_cast<DWORD>(xml_w.size() * sizeof(wchar_t)), &wr, nullptr);
-        CloseHandle(hf);
-
-        const std::wstring cmd = L"schtasks.exe /Create /TN \"HyperTaskAdmin\" /XML \"" + std::wstring(tmp_xml) + L"\" /F";
-        const bool ok = run_hidden_exe(cmd, exit_code) && exit_code == 0;
-        DeleteFileW(tmp_xml);
-        if (!ok) {
-            return {false, exit_code, ht::i18n::tr_active_utf8(ht::i18n::S::MsgPermModeFail)};
+        if (!create_elevated_ondemand_task(L"HyperTaskAdmin", self, "--elevated-relaunch", err)) {
+            return {false, err, ht::i18n::tr_active_utf8(ht::i18n::S::MsgPermModeFail)};
         }
         ht::i18n::save_pref_u32(L"SilentAdmin", 1u);
         return {true, 0, ht::i18n::tr_active_utf8(ht::i18n::S::ToastSilentAdminOn)};
     } else {
-        if (!silent_admin_task_exists_reg()) {
-            ht::i18n::save_pref_u32(L"SilentAdmin", 0u);
-            return {true, 0, ht::i18n::tr_active_utf8(ht::i18n::S::ToastSilentAdminOff)};
-        }
-        if (!run_hidden_exe(L"schtasks.exe /Delete /TN \"HyperTaskAdmin\" /F", exit_code) || exit_code != 0) {
-            if (silent_admin_task_exists_reg()) {
-                return {false, exit_code, ht::i18n::tr_active_utf8(ht::i18n::S::MsgPermModeFail)};
-            }
+        if (!delete_scheduled_task(L"HyperTaskAdmin", kSilentAdminTaskReg, err)) {
+            return {false, err, ht::i18n::tr_active_utf8(ht::i18n::S::MsgPermModeFail)};
         }
         ht::i18n::save_pref_u32(L"SilentAdmin", 0u);
         return {true, 0, ht::i18n::tr_active_utf8(ht::i18n::S::ToastSilentAdminOff)};

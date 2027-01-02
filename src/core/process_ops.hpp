@@ -64,6 +64,7 @@ inline bool use_windows_taskmgr(uint32_t entries, std::wstring_view origin) noex
 }
 ProcessActionResult set_taskmgr_replaced_direct(bool enable);
 ProcessActionResult set_taskmgr_replaced(bool enable, HWND owner);
+bool is_native_taskmgr_task_installed() noexcept;
 TaskQueryState query_silent_admin_task_state() noexcept;
 bool is_silent_admin_task_enabled() noexcept;
 ProcessActionResult set_silent_admin_task_direct(bool enable, const wchar_t* target_exe = nullptr);

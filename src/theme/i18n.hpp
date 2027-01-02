@@ -529,6 +529,7 @@ enum class S : uint16_t {
     BrowserFailed,
     StateConnected,
     StatePending,
+    RouteNative,
 
 
     Count

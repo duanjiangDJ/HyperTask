@@ -693,9 +693,10 @@ static void test_settings() {
     scroll.jump(SettingsScroll::Shortcuts, 0, 100);
     CHECK(scroll.advance(1500, 100, true) == 0 && scroll.active(0) == SettingsScroll::Shortcuts,
           "Click selects the requested section without jumping on the first frame");
-    const float start = scroll.advance(1500, 180, true);
-    const float mid = scroll.advance(1500, 260, true);
-    CHECK(start > 0 && start * 2 < mid && mid < 996, "Section scroll eases in and stays within the target");
+    const float start = scroll.advance(1500, 140, true);
+    const float mid = scroll.advance(1500, 180, true);
+    CHECK(start > 0 && start > (mid - start) && mid < 996,
+          "Section scroll uses responsive ease-out and stays within the target");
     scroll.jump(SettingsScroll::Appearance, mid, 260);
     CHECK(scroll.advance(1500, 260, true) == mid && scroll.advance(1500, 700, true) == 396 &&
           scroll.active(750) == SettingsScroll::Performance, "Retarget from current position and resume tracking the viewport");

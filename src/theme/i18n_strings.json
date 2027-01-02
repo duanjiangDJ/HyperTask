@@ -2449,16 +2449,16 @@
       "起動方法ごとの設定"
     ],
     [
-      "设为默认后对当前账户生效。选择 Windows 可能需要管理员确认。",
-      "設為預設後對目前帳戶生效。選擇 Windows 可能需要系統管理員確認。",
-      "Applies to this account when set as default. Windows may ask for approval.",
-      "既定にするとこのアカウントに適用されます。Windows の起動に管理者の承認が必要な場合があります。"
+      "设为默认后对当前账户生效。选择系统原生可自动通过计划任务免 UAC 启动。",
+      "設為預設後對目前帳戶生效。選擇系統原生可自動透過工作排程免 UAC 啟動。",
+      "Applies to this account when set as default. System native opens without a UAC prompt via Task Scheduler.",
+      "既定にするとこのアカウントに適用されます。システム標準はタスク スケジューラ経由で UAC なしで起動します。"
     ],
     [
-      "仅对当前账户生效。未知来源按“其他入口”处理。启动 Windows 任务管理器可能需要管理员确认。",
-      "僅適用於目前帳戶。不明來源使用「其他入口」。啟動 Windows 工作管理員可能需要系統管理員確認。",
-      "For this account. Unknown sources use Other. Windows may ask for administrator approval.",
-      "このアカウントのみ。不明な起動元は「その他」に従います。Windows の起動に管理者の承認が必要な場合があります。"
+      "仅对当前账户生效。未知来源按“其他入口”处理。系统原生入口将免 UAC 直接启动 Windows 任务管理器。",
+      "僅適用於目前帳戶。不明來源使用「其他入口」。系統原生入口將免 UAC 直接啟動 Windows 工作管理員。",
+      "For this account. Unknown sources use Other. System native launches Windows Task Manager without a UAC prompt.",
+      "このアカウントのみ。不明な起動元は「その他」に従います。システム標準は UAC なしで Windows タスク マネージャーを起動します。"
     ],
     [
       "任务栏右键菜单",
@@ -2561,6 +2561,12 @@
       "正在變更",
       "Pending",
       "移行中"
+    ],
+    [
+      "系统原生",
+      "系統原生",
+      "System native",
+      "システム標準"
     ]
   ],
   "proc_names": [

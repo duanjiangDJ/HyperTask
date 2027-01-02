@@ -13,23 +13,27 @@ struct SettingsScroll {
     std::array<float, Count> top{};
     int target = -1;
     float from = 0;
-    ULONGLONG started = 0;
+    double started = 0;
 
-    void jump(int section, float offset, ULONGLONG now) {
+    void jump(int section, float offset, double now) {
         target = section;
         from = offset;
         started = now;
     }
 
-    float advance(float limit, ULONGLONG now, bool animate) {
+    float advance(float limit, double now, bool animate) {
         const float end = std::clamp(top[target] - 4.0f, 0.0f, limit);
-        const float duration = std::clamp(190.0f + std::fabs(end - from) * 0.14f, 200.0f, 420.0f);
+        const float duration = std::clamp(210.0f + std::fabs(end - from) * 0.12f, 210.0f, 320.0f);
         const float x = static_cast<float>(now - started) / duration;
-        if (!animate || x >= 1.0f || std::fabs(end - from) < 1.0f) {
+        if (!animate || x >= 1.0f || std::fabs(end - from) < 0.75f) {
             target = -1;
             return end;
         }
-        return from + (end - from) * x * x * (3.0f - 2.0f * x);
+        if (x <= 0.0f) return from;
+        // Strong quartic ease-out (matches cubic-bezier(0.23, 1, 0.32, 1) without root finding)
+        const float inv = 1.0f - x;
+        const float e = 1.0f - inv * inv * inv * inv;
+        return from + (end - from) * e;
     }
 
     int active(float offset) const {

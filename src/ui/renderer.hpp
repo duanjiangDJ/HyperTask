@@ -97,6 +97,7 @@ public:
     void draw_pill(RectF rect, std::wstring_view text, theme::Color bg, theme::Color fg, FontStyle font = FontStyle::SmallBold);
     void draw_bar(RectF rect, float ratio, theme::Color track, theme::Color fill, float radius = 3.0f);
     void draw_chevron(RectF rect, bool expanded, theme::Color color, float stroke = 1.9f);
+    void draw_chevron_p(RectF rect, float expand_p, theme::Color color, float stroke = 1.9f);
     void draw_toggle_switch(RectF rect, bool on, bool hovered, bool pressed, const theme::SemanticTheme& t);
 
     [[nodiscard]] float measure_text_width(std::wstring_view text, FontStyle style);

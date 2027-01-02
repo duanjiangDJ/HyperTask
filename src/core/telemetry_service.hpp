@@ -97,6 +97,10 @@ enum class PermanentAdminMode : uint8_t {
 ProcessActionResult set_permanent_admin_mode_direct(PermanentAdminMode mode);
 ProcessActionResult set_permanent_admin_mode(PermanentAdminMode mode, HWND owner);
 
+// Shared protected-directory staging (%ProgramFiles%\HyperTask\HyperTask.exe) for elevated services/tasks
+bool stage_protected_permanent_exe(std::wstring& out_path);
+void cleanup_protected_permanent_exe_if_unused() noexcept;
+
 // Internal hooks supplied by system_info.cpp so the service reuses the exact same ETW engine
 bool start_shared_etw_monitor() noexcept;
 bool is_shared_etw_monitor_alive() noexcept;

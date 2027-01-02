@@ -1309,10 +1309,15 @@ float Renderer::measure_text_width(std::wstring_view text, FontStyle style) {
 }
 
 void Renderer::draw_chevron(RectF rect, bool expanded, theme::Color color, float stroke) {
+    draw_chevron_p(rect, expanded ? 1.0f : 0.0f, color, stroke);
+}
+
+void Renderer::draw_chevron_p(RectF rect, float expand_p, theme::Color color, float stroke) {
     if (!mem_dc_ || color.a <= 0.004f) return;
     const float cx = (rect.left + rect.right) * 0.5f;
     const float cy = (rect.top + rect.bottom) * 0.5f;
     const float sz = std::clamp(std::min(rect.width(), rect.height()) * 0.28f, 3.8f, 5.4f);
+    const float p = std::clamp(expand_p, 0.0f, 1.0f);
 
     const theme::Color eff = (color.a >= 0.99f) ? color : theme::blend_over(color, current_card_bg_);
     const int pw = std::max(2, px(stroke));
@@ -1322,16 +1327,12 @@ void Renderer::draw_chevron(RectF rect, bool expanded, theme::Color color, float
     HPEN pen = ExtCreatePen(PS_GEOMETRIC | PS_SOLID | PS_ENDCAP_ROUND | PS_JOIN_ROUND, static_cast<DWORD>(pw), &lb, 0, nullptr);
     if (!pen) return;
     HGDIOBJ old = SelectObject(mem_dc_, pen);
-    POINT pts[3];
-    if (expanded) {
-        pts[0] = {px(cx - sz), px(cy - sz * 0.45f)};
-        pts[1] = {px(cx),      px(cy + sz * 0.65f)};
-        pts[2] = {px(cx + sz), px(cy - sz * 0.45f)};
-    } else {
-        pts[0] = {px(cx - sz * 0.45f), px(cy - sz)};
-        pts[1] = {px(cx + sz * 0.65f), px(cy)};
-        pts[2] = {px(cx - sz * 0.45f), px(cy + sz)};
-    }
+    auto lerp = [p](float a, float b) noexcept { return a + (b - a) * p; };
+    const POINT pts[3] = {
+        {px(cx + sz * lerp(-0.45f, -1.0f)), px(cy + sz * lerp(-1.0f, -0.45f))},
+        {px(cx + sz * lerp( 0.65f,  0.0f)), px(cy + sz * lerp( 0.0f,  0.65f))},
+        {px(cx + sz * lerp(-0.45f,  1.0f)), px(cy + sz * lerp( 1.0f, -0.45f))},
+    };
     Polyline(mem_dc_, pts, 3);
     SelectObject(mem_dc_, old);
     DeleteObject(pen);
