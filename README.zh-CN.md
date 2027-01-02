@@ -27,9 +27,9 @@ HyperTask 是一个独立可执行的 Windows 任务管理器替代工具。界�
 
 在 [Releases](https://github.com/duanjiangDJ/HyperTask/releases/latest) 页面下载对应架构的可执行文件。以下以 v1.6.0 为例。
 
-- `HyperTask-v1.6.0-win-x64.exe`：64 位 Windows（Windows 7 SP1 至 Windows 11）
-- `HyperTask-v1.6.0-win-x86.exe`：32 位 Windows
-- `HyperTask-v1.6.0-win-arm64.exe`：Windows on ARM64
+- `HyperTask-v1.6.0-win-x64.exe`：64 位 Windows（Windows 7 SP1 / 8 / 8.1 / 10 / 11）
+- `HyperTask-v1.6.0-win-x86.exe`：32 位 Windows（Windows 7 SP1 / 8 / 8.1 / 10 / 11）
+- `HyperTask-v1.6.0-win-arm64.exe`：Windows on ARM64（Windows 11）
 - `SHA256SUMS.txt`：文件 SHA-256 校验表
 
 ## 功能
@@ -94,7 +94,7 @@ x64 单文件体积 549 KB，仅静态链接 8 个 Windows 系统自带 DLL（`K
 
 ## 从源码构建
 
-环境要求：Windows 10/11（x64）、[MSYS2](https://www.msys2.org/) MinGW64（`pacman -S --needed mingw-w64-x86_64-gcc mingw-w64-x86_64-binutils`）和 Python 3.9+。
+编译环境要求：Windows 10/11（x64）、[MSYS2](https://www.msys2.org/) MinGW64（`pacman -S --needed mingw-w64-x86_64-gcc mingw-w64-x86_64-binutils`）和 Python 3.9+（这是 MSYS2 与 Python 工具链本身的要求；编译出的 x64 / x86 程序可直接运行于 Windows 7 SP1 / 8 / 8.1 / 10 / 11）。
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File build.ps1 -Release -Tests

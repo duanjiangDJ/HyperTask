@@ -27,9 +27,9 @@ HyperTask is a standalone replacement for the Windows Task Manager. It keeps the
 
 Download the executable for your architecture from the [Releases](https://github.com/duanjiangDJ/HyperTask/releases/latest) page. These examples use v1.6.0.
 
-- `HyperTask-v1.6.0-win-x64.exe`: 64-bit Windows (Windows 7 SP1 to Windows 11)
-- `HyperTask-v1.6.0-win-x86.exe`: 32-bit Windows
-- `HyperTask-v1.6.0-win-arm64.exe`: Windows on ARM64
+- `HyperTask-v1.6.0-win-x64.exe`: 64-bit Windows (Windows 7 SP1 / 8 / 8.1 / 10 / 11)
+- `HyperTask-v1.6.0-win-x86.exe`: 32-bit Windows (Windows 7 SP1 / 8 / 8.1 / 10 / 11)
+- `HyperTask-v1.6.0-win-arm64.exe`: Windows on ARM64 (Windows 11)
 - `SHA256SUMS.txt`: checksums for verifying downloads
 
 ## Features
@@ -94,7 +94,7 @@ The x64 executable is 549 KB and links only 8 built-in Windows DLLs (`KERNEL32`,
 
 ## Building from source
 
-Requires Windows 10/11 (x64), [MSYS2](https://www.msys2.org/) MinGW64 (`pacman -S --needed mingw-w64-x86_64-gcc mingw-w64-x86_64-binutils`), and Python 3.9+.
+Build host requirements: Windows 10/11 (x64), [MSYS2](https://www.msys2.org/) MinGW64 (`pacman -S --needed mingw-w64-x86_64-gcc mingw-w64-x86_64-binutils`), and Python 3.9+ (required by MSYS2 and Python; the built x64/x86 executables run on Windows 7 SP1 / 8 / 8.1 / 10 / 11).
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File build.ps1 -Release -Tests
