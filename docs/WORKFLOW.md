@@ -25,7 +25,7 @@
 3. 同步版本号、校验并推送（脚本会自动检测 Windows 系统 HTTPS 代理）：
    ```powershell
    powershell -ExecutionPolicy Bypass -File scripts/release.ps1 -Version X.Y.Z -Bump
-   git add assets/hypertask.rc assets/hypertask.manifest CHANGELOG.md
+   git add assets/hypertask.rc assets/hypertask.manifest src/core/app_version.hpp CHANGELOG.md
    git commit -m "chore(release): prepare vX.Y.Z"
    powershell -ExecutionPolicy Bypass -File scripts/release.ps1 -Version X.Y.Z -Push
    ```

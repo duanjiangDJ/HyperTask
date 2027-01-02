@@ -1726,12 +1726,16 @@ void AppWindow::stop_vsync_thread() {
 void AppWindow::update_smooth_graph_pacer() {
     const bool ui_anim = has_active_ui_anim();
     const bool on_perf_view = (page_ == NavPage::Performance || summary_mode_ != SummaryMode::None);
+    const bool min_now = window_minimized_.load(std::memory_order_relaxed);
     const bool gpu_charts = smooth_graphs_enabled_ && on_perf_view &&
-                            !window_minimized_.load(std::memory_order_relaxed) &&
+                            !min_now &&
                             !paused_.load(std::memory_order_relaxed) &&
                             !anim_active_ && !rail_anim_active_;
-    const bool active = !window_minimized_.load(std::memory_order_relaxed) && (gpu_charts || ui_anim);
-    renderer_.set_gpu_graphs_wanted(gpu_charts);
+    // Keep Direct2D target warm during brief transitions on/between Performance views to eliminate 40-100ms GPU recreate stalls;
+    // release GPU resources cleanly once fully away from Performance/Summary, minimized, or disabled.
+    const bool release_gpu = min_now || !smooth_graphs_enabled_ || (!on_perf_view && !anim_active_ && !rail_anim_active_);
+    const bool active = !min_now && (gpu_charts || ui_anim);
+    renderer_.set_gpu_graphs_wanted(gpu_charts, release_gpu);
     if (active) {
         ensure_vsync_thread();
         vsync_active_.store(true, std::memory_order_release);
@@ -1865,8 +1869,10 @@ void AppWindow::on_snapshot_ready() {
     }
     update_smooth_graph_pacer();
 
-    // Defer telemetry repaint during active animation so motion stays locked at 60 FPS with 0 stutter
-    if (!anim_active_ && !rail_anim_active_) {
+    // Defer telemetry repaint during active animation so motion stays locked at VBlank with 0 stutter
+    if (anim_active_ || rail_anim_active_) {
+        snapshot_deferred_during_anim_ = true;
+    } else {
         const bool is_static_tab = (summary_mode_ == SummaryMode::None) &&
                                    (page_ == NavPage::Settings || page_ == NavPage::Startup || page_ == NavPage::Services);
         if (is_static_tab) {
@@ -2157,6 +2163,8 @@ void AppWindow::start_page_transition(NavPage old_page, NavPage new_page) {
     const RectF content = make_rect(rw + 12.0f, kTitleBarHeight + 8.0f, w - 12.0f, h - 10.0f);
 
     const float start_pill_y = (anim_active_ && anim_kind_ == TransitionKind::NavPage) ? anim_pill_cur_y_ : nav_item_y(old_page, h);
+    // Sync outgoing smooth chart fraction before capturing so leaving Performance never snaps backward on Frame 0
+    renderer_.set_smooth_graph_state(smooth_graphs_enabled_, current_smooth_frac(), smooth_seq_);
     if (!renderer_.capture_transition_from(content)) {
         finish_page_transition();
         return;
@@ -2185,6 +2193,7 @@ void AppWindow::start_perf_transition(PerfSelection old_res, PerfSelection new_r
         return;
     }
     const RectF right_pane = perf_right_pane_rect(renderer_.width(), renderer_.height());
+    renderer_.set_smooth_graph_state(smooth_graphs_enabled_, current_smooth_frac(), smooth_seq_);
     if (!renderer_.capture_transition_from(right_pane)) {
         finish_page_transition();
         return;
@@ -2254,7 +2263,15 @@ void AppWindow::switch_page(NavPage p, bool allow_animate) {
     set_search_focused(false);
 
     if (p == NavPage::Performance) {
-        trigger_immediate_sample();
+        // Only wake sampler if history is cold or stale; avoid injecting a premature mid-interval sample that jolts smooth chart velocity!
+        const double target_ms = static_cast<double>(std::max<uint32_t>(50u, refresh_ms_.load(std::memory_order_relaxed)));
+        bool need_sample = (last_sample_qpc_ == 0);
+        if (!need_sample) {
+            LARGE_INTEGER now_q{};
+            QueryPerformanceCounter(&now_q);
+            need_sample = (static_cast<double>(now_q.QuadPart - last_sample_qpc_) / anim_qpc_freq_ms_) >= target_ms;
+        }
+        if (need_sample) trigger_immediate_sample();
     } else if (p == NavPage::AppHistory) {
         app_history_.update(snapshot_);
         filtered_history_idx_.clear();
@@ -2277,7 +2294,11 @@ void AppWindow::switch_page(NavPage p, bool allow_animate) {
     capturing_hotkey_idx_ = -1;
     update_smooth_graph_pacer();
     if (old_p == NavPage::Performance && p != NavPage::Performance) {
-        core::NtEngine::trim_self_working_set();
+        if (anim_active_) {
+            pending_perf_trim_ = true; // Defer trim until after page transition completes -> zero page-fault stutter!
+        } else {
+            core::NtEngine::trim_self_working_set();
+        }
     }
     InvalidateRect(hwnd_, nullptr, FALSE);
 }
@@ -3182,7 +3203,7 @@ void AppWindow::on_left_down(float x, float y, bool double_click) {
                 return;
 
             case HitCpuGraphToggle:
-                cpu_logical_grid_ = !cpu_logical_grid_;
+                cpu_logical_grid_ = (it->param != 0);
                 InvalidateRect(hwnd_, nullptr, FALSE);
                 return;
 
@@ -4166,6 +4187,15 @@ void AppWindow::on_paint(HDC hdc, bool full_present) {
                 renderer_.release_transition_buffers();
                 update_anim_timer();
                 update_smooth_graph_pacer();
+                if (pending_perf_trim_ && page_ != NavPage::Performance) {
+                    pending_perf_trim_ = false;
+                    core::NtEngine::trim_self_working_set();
+                }
+                if (page_ == NavPage::Performance || summary_mode_ != SummaryMode::None || snapshot_deferred_during_anim_) {
+                    snapshot_deferred_during_anim_ = false;
+                    full_paint_pending_.store(true, std::memory_order_release);
+                    InvalidateRect(hwnd_, nullptr, FALSE);
+                }
             }
             return;
         }
@@ -4602,19 +4632,22 @@ void AppWindow::draw_processes_page(const theme::SemanticTheme& t, RectF area) {
     const float pt_w = std::ceil(renderer_.measure_text_width(proc_title, FontStyle::Title));
     renderer_.draw_text(proc_title, make_rect(area.left, y, area.left + pt_w + 6.0f, y + 30.0f), t.text_primary, FontStyle::Title);
 
-    struct ModeDef { ProcessViewMode m; const wchar_t* lbl; };
-    const ModeDef modes[] = {
-        {ProcessViewMode::Grouped, L(i18n::S::ModeGrouped)},
-        {ProcessViewMode::Flat, L(i18n::S::ModeFlat)},
+    const SegItem proc_modes[2] = {
+        {L(i18n::S::ModeGrouped), static_cast<int>(ProcessViewMode::Grouped), proc_view_mode_ == ProcessViewMode::Grouped},
+        {L(i18n::S::ModeFlat), static_cast<int>(ProcessViewMode::Flat), proc_view_mode_ == ProcessViewMode::Flat},
     };
+    const float pm0_w = std::max(70.0f, std::ceil(renderer_.measure_text_width(proc_modes[0].lbl, FontStyle::SmallBold)) + 20.0f);
+    const float pm1_w = std::max(70.0f, std::ceil(renderer_.measure_text_width(proc_modes[1].lbl, FontStyle::SmallBold)) + 20.0f);
+    const float pm_track_w = pm0_w + pm1_w + 9.0f;
     float mx = area.left + pt_w + 14.0f;
-    for (const auto& md : modes) {
-        const float mw = measure_button_w(theme::lucide::IconId::Count, md.lbl, 58.0f);
-        const RectF mr = make_rect(mx, y + 2.0f, mx + mw, y + 29.0f);
-        const bool act = (proc_view_mode_ == md.m);
-        draw_action_button(t, mr, theme::lucide::IconId::Count, md.lbl, t.accent, HitProcViewMode, true, static_cast<int>(md.m), act);
-        mx += mw + 6.0f;
+    {
+        const float lx[2] = {3.0f, 3.0f + pm0_w + 3.0f};
+        const float ly[2] = {3.0f, 3.0f};
+        const float sw[2] = {pm0_w, pm1_w};
+        draw_segmented_track(t, SegProcView, make_rect(mx, y, mx + pm_track_w, y + 30.0f),
+                             proc_modes, 2, lx, ly, sw, 24.0f, HitProcViewMode);
     }
+    mx += pm_track_w + 8.0f;
 
     const bool has_sel = (selected_pid_ > 0);
     const bool sel_explorer = is_selected_explorer();
@@ -5314,12 +5347,23 @@ void AppWindow::draw_perf_cpu(const theme::SemanticTheme& t, RectF pane, bool co
         renderer_.draw_text_utf8(sub, make_rect(pane.left + 72.0f, pane.top + 2.0f, pane.right, pane.top + 24.0f),
                                  t.cpu_color, FontStyle::Heading, TextAlign::Right);
     } else {
-        const wchar_t* tog_lbl = cpu_logical_grid_ ? L(i18n::S::PerfToggleOverall) : L(i18n::S::PerfToggleLogical);
-        const float tog_w = measure_button_w(theme::lucide::IconId::Count, tog_lbl, 110.0f);
-        renderer_.draw_text_utf8(disp_brand, make_rect(pane.left + 86.0f, pane.top + 4.0f, pane.right - tog_w - 10.0f, pane.top + 26.0f),
-                                 t.text_secondary, FontStyle::Heading, TextAlign::Right);
-        const RectF tog = make_rect(pane.right - tog_w, pane.top + 1.0f, pane.right, pane.top + 27.0f);
-        draw_action_button(t, tog, theme::lucide::IconId::Count, tog_lbl, t.accent, HitCpuGraphToggle, true, 0, cpu_logical_grid_);
+        const SegItem cpu_modes[2] = {
+            {L(i18n::S::PerfToggleOverall), 0, !cpu_logical_grid_},
+            {L(i18n::S::PerfToggleLogical), 1, cpu_logical_grid_},
+        };
+        const float cm0_w = std::max(76.0f, std::ceil(renderer_.measure_text_width(cpu_modes[0].lbl, FontStyle::SmallBold)) + 18.0f);
+        const float cm1_w = std::max(76.0f, std::ceil(renderer_.measure_text_width(cpu_modes[1].lbl, FontStyle::SmallBold)) + 18.0f);
+        const float cm_track_w = cm0_w + cm1_w + 9.0f;
+        const float brand_right = pane.right - cm_track_w - 10.0f;
+        if (brand_right > pane.left + 96.0f) {
+            renderer_.draw_text_utf8(disp_brand, make_rect(pane.left + 86.0f, pane.top + 4.0f, brand_right, pane.top + 26.0f),
+                                     t.text_secondary, FontStyle::Heading, TextAlign::Right);
+        }
+        const float lx[2] = {3.0f, 3.0f + cm0_w + 3.0f};
+        const float ly[2] = {3.0f, 3.0f};
+        const float sw[2] = {cm0_w, cm1_w};
+        draw_segmented_track(t, SegCpuGraph, make_rect(pane.right - cm_track_w, pane.top, pane.right, pane.top + 28.0f),
+                             cpu_modes, 2, lx, ly, sw, 22.0f, HitCpuGraphToggle);
     }
 
     const float bot_y = compact_graph_only ? pane.bottom : std::max(pane.top + 180.0f, pane.bottom - 166.0f);
@@ -6607,6 +6651,96 @@ void AppWindow::refresh_admin_settings_state() {
                             (silent_admin_task_state_ == core::TaskQueryState::Unknown && core::is_silent_admin_task_enabled());
 }
 
+void AppWindow::draw_segmented_track(const theme::SemanticTheme& t, uint8_t seg_id, RectF track,
+                                     const SegItem* items, size_t count,
+                                     const float* seg_lx, const float* seg_ly, const float* seg_w,
+                                     float row_h, int hit_kind) {
+    const theme::Color track_bg = t.is_dark
+        ? theme::blend_over(theme::Color{0.0f, 0.0f, 0.0f, 0.34f}, t.surface_card)
+        : theme::blend_over(theme::Color{0.05f, 0.08f, 0.14f, 0.075f}, t.surface_card);
+    const theme::Color track_bd = t.is_dark
+        ? theme::blend_over(theme::Color{1.0f, 1.0f, 1.0f, 0.09f}, track_bg)
+        : theme::blend_over(theme::Color{0.0f, 0.0f, 0.0f, 0.10f}, track_bg);
+    renderer_.fill_rounded_rect(track, 7.0f, track_bg);
+    renderer_.stroke_rounded_rect(track, 7.0f, track_bd, 1.0f);
+
+    int active_idx = -1;
+    for (size_t i = 0; i < count; ++i) {
+        if (items[i].active) { active_idx = static_cast<int>(i); break; }
+    }
+
+    auto& anim = seg_anims_[seg_id];
+    if (active_idx >= 0) {
+        const float tx = seg_lx[active_idx];
+        const float ty = seg_ly[active_idx];
+        const float tw = seg_w[active_idx];
+        if (!anim.initialized || !animations_enabled_) {
+            anim.initialized = true;
+            anim.active = false;
+            anim.last_idx = active_idx;
+            anim.cur_x = anim.to_x = tx;
+            anim.cur_y = anim.to_y = ty;
+            anim.cur_w = anim.to_w = tw;
+        } else if (anim.last_idx != active_idx) {
+            anim.from_x = anim.cur_x;
+            anim.from_y = anim.cur_y;
+            anim.from_w = anim.cur_w;
+            anim.to_x = tx;
+            anim.to_y = ty;
+            anim.to_w = tw;
+            anim.last_idx = active_idx;
+            anim.start_ms = qpc_now_ms();
+            anim.active = true;
+            update_anim_timer();
+        } else if (!anim.active) {
+            anim.cur_x = anim.to_x = tx;
+            anim.cur_y = anim.to_y = ty;
+            anim.cur_w = anim.to_w = tw;
+        } else {
+            anim.to_x = tx;
+            anim.to_y = ty;
+            anim.to_w = tw;
+        }
+    } else {
+        anim.active = false;
+        anim.last_idx = -1;
+    }
+
+    for (size_t i = 0; i < count; ++i) {
+        const RectF sr = make_rect(track.left + seg_lx[i], track.top + seg_ly[i],
+                                   track.left + seg_lx[i] + seg_w[i], track.top + seg_ly[i] + row_h);
+        const int hk = items[i].action ? items[i].action : hit_kind;
+        const bool hov = !items[i].active && point_in_rect(hover_x_, hover_y_, sr);
+        const bool prs = !items[i].active && is_pressed(hk, items[i].param);
+        if (prs || hov) {
+            const theme::Color overlay = t.is_dark
+                ? theme::Color{1.0f, 1.0f, 1.0f, prs ? 0.11f : 0.065f}
+                : theme::Color{0.0f, 0.0f, 0.0f, prs ? 0.09f : 0.055f};
+            renderer_.fill_rounded_rect(sr, 5.0f, theme::blend_over(overlay, track_bg));
+        }
+        add_hit(sr, hk, items[i].param);
+    }
+
+    if (active_idx >= 0) {
+        const RectF thumb = make_rect(track.left + anim.cur_x, track.top + anim.cur_y,
+                                      track.left + anim.cur_x + anim.cur_w, track.top + anim.cur_y + row_h);
+        const theme::Color thumb_bg = t.is_dark
+            ? theme::blend_over(theme::with_alpha(t.accent, 0.24f), t.surface_elevated)
+            : theme::blend_over(theme::with_alpha(t.accent, 0.12f), t.surface_card);
+        const theme::Color thumb_bd = theme::blend_over(theme::with_alpha(t.accent, t.is_dark ? 0.65f : 0.55f), track_bg);
+        renderer_.fill_rounded_rect(thumb, 5.0f, thumb_bg);
+        renderer_.stroke_rounded_rect(thumb, 5.0f, thumb_bd, 1.15f);
+    }
+
+    for (size_t i = 0; i < count; ++i) {
+        const RectF sr = make_rect(track.left + seg_lx[i], track.top + seg_ly[i],
+                                   track.left + seg_lx[i] + seg_w[i], track.top + seg_ly[i] + row_h);
+        const bool hov = point_in_rect(hover_x_, hover_y_, sr);
+        const theme::Color fg = items[i].active ? t.accent : (hov ? t.text_primary : t.text_secondary);
+        renderer_.draw_text(items[i].lbl, sr, fg, items[i].active ? FontStyle::SmallBold : FontStyle::Small, TextAlign::Center);
+    }
+}
+
 // =================================================================================================
 // PAGE 8: SETTINGS (Redesigned 6-Section Fluent 2 + Toggle Switches + Custom Hotkeys + Adaptive!)
 // =================================================================================================
@@ -6672,99 +6806,7 @@ void AppWindow::draw_settings_page(const theme::SemanticTheme& t, RectF area) {
         y += 64.0f;
     };
 
-    struct ChipItem { const wchar_t* lbl; int param; bool active; int action = 0; };
-    auto draw_segmented_track = [&](SegId seg_id, RectF track, const ChipItem* items, size_t count,
-                                    const float* seg_lx, const float* seg_ly, const float* seg_w, float row_h, int hit_kind) {
-        // Distinct recessed channel contrast against surface_card across ALL 5 dark & light themes
-        const theme::Color track_bg = t.is_dark
-            ? theme::blend_over(theme::Color{0.0f, 0.0f, 0.0f, 0.34f}, t.surface_card)
-            : theme::blend_over(theme::Color{0.05f, 0.08f, 0.14f, 0.075f}, t.surface_card);
-        const theme::Color track_bd = t.is_dark
-            ? theme::blend_over(theme::Color{1.0f, 1.0f, 1.0f, 0.09f}, track_bg)
-            : theme::blend_over(theme::Color{0.0f, 0.0f, 0.0f, 0.10f}, track_bg);
-        renderer_.fill_rounded_rect(track, 7.0f, track_bg);
-        renderer_.stroke_rounded_rect(track, 7.0f, track_bd, 1.0f);
-
-        int active_idx = -1;
-        for (size_t i = 0; i < count; ++i) {
-            if (items[i].active) { active_idx = static_cast<int>(i); break; }
-        }
-
-        auto& anim = seg_anims_[seg_id];
-        if (active_idx >= 0) {
-            const float tx = seg_lx[active_idx];
-            const float ty = seg_ly[active_idx];
-            const float tw = seg_w[active_idx];
-            if (!anim.initialized || !animations_enabled_) {
-                anim.initialized = true;
-                anim.active = false;
-                anim.last_idx = active_idx;
-                anim.cur_x = anim.to_x = tx;
-                anim.cur_y = anim.to_y = ty;
-                anim.cur_w = anim.to_w = tw;
-            } else if (anim.last_idx != active_idx) {
-                anim.from_x = anim.cur_x;
-                anim.from_y = anim.cur_y;
-                anim.from_w = anim.cur_w;
-                anim.to_x = tx;
-                anim.to_y = ty;
-                anim.to_w = tw;
-                anim.last_idx = active_idx;
-                anim.start_ms = qpc_now_ms();
-                anim.active = true;
-                update_anim_timer();
-            } else if (!anim.active) {
-                anim.cur_x = anim.to_x = tx;
-                anim.cur_y = anim.to_y = ty;
-                anim.cur_w = anim.to_w = tw;
-            } else {
-                anim.to_x = tx;
-                anim.to_y = ty;
-                anim.to_w = tw;
-            }
-        } else {
-            anim.active = false;
-            anim.last_idx = -1;
-        }
-
-        // Hover backdrop behind inactive segments (never clobbers light-theme low-alpha surface_hover!)
-        for (size_t i = 0; i < count; ++i) {
-            const RectF sr = make_rect(track.left + seg_lx[i], track.top + seg_ly[i],
-                                       track.left + seg_lx[i] + seg_w[i], track.top + seg_ly[i] + row_h);
-            const int hk = items[i].action ? items[i].action : hit_kind;
-            const bool hov = !items[i].active && point_in_rect(hover_x_, hover_y_, sr);
-            const bool prs = !items[i].active && is_pressed(hk, items[i].param);
-            if (prs || hov) {
-                const theme::Color overlay = t.is_dark
-                    ? theme::Color{1.0f, 1.0f, 1.0f, prs ? 0.11f : 0.065f}
-                    : theme::Color{0.0f, 0.0f, 0.0f, prs ? 0.09f : 0.055f};
-                renderer_.fill_rounded_rect(sr, 5.0f, theme::blend_over(overlay, track_bg));
-            }
-            add_hit(sr, hk, items[i].param);
-        }
-
-        // Smoothly gliding active thumb pill
-        if (active_idx >= 0) {
-            const RectF thumb = make_rect(track.left + anim.cur_x, track.top + anim.cur_y,
-                                          track.left + anim.cur_x + anim.cur_w, track.top + anim.cur_y + row_h);
-            const theme::Color thumb_bg = t.is_dark
-                ? theme::blend_over(theme::with_alpha(t.accent, 0.24f), t.surface_elevated)
-                : theme::blend_over(theme::with_alpha(t.accent, 0.12f), t.surface_card);
-            const theme::Color thumb_bd = theme::blend_over(theme::with_alpha(t.accent, t.is_dark ? 0.65f : 0.55f), track_bg);
-            renderer_.fill_rounded_rect(thumb, 5.0f, thumb_bg);
-            renderer_.stroke_rounded_rect(thumb, 5.0f, thumb_bd, 1.15f);
-        }
-
-        // Crisp labels on top of track & gliding thumb
-        for (size_t i = 0; i < count; ++i) {
-            const RectF sr = make_rect(track.left + seg_lx[i], track.top + seg_ly[i],
-                                       track.left + seg_lx[i] + seg_w[i], track.top + seg_ly[i] + row_h);
-            const bool hov = point_in_rect(hover_x_, hover_y_, sr);
-            const theme::Color fg = items[i].active ? t.accent : (hov ? t.text_primary : t.text_secondary);
-            renderer_.draw_text(items[i].lbl, sr, fg, items[i].active ? FontStyle::SmallBold : FontStyle::Small, TextAlign::Center);
-        }
-    };
-
+    using ChipItem = SegItem;
     auto draw_segmented_card = [&](SegId seg_id, const wchar_t* title, const wchar_t* desc,
                                    const ChipItem* items, size_t count, int hit_kind) {
         constexpr float kPad = 3.0f;
@@ -6800,7 +6842,7 @@ void AppWindow::draw_settings_page(const theme::SemanticTheme& t, RectF area) {
             if (desc) renderer_.draw_text(desc, make_rect(r.left + 16.0f, r.top + 29.0f, r.right - 16.0f, r.top + 46.0f), t.text_muted, FontStyle::Small);
             const RectF track = make_rect(r.left + 16.0f, r.top + (title ? 51.0f : 13.0f),
                                           r.left + 16.0f + track_w, r.top + (title ? 51.0f : 13.0f) + track_h);
-            draw_segmented_track(seg_id, track, items, count, seg_lx.data(), seg_ly.data(), seg_w.data(), kSegH, hit_kind);
+            draw_segmented_track(t, seg_id, track, items, count, seg_lx.data(), seg_ly.data(), seg_w.data(), kSegH, hit_kind);
         }
         y += card_h + 6.0f;
     };
@@ -6916,7 +6958,7 @@ void AppWindow::draw_settings_page(const theme::SemanticTheme& t, RectF area) {
                     const float lx[2] = {3.0f, 3.0f + seg_each_w + 3.0f};
                     const float ly[2] = {3.0f, 3.0f};
                     const float sw[2] = {seg_each_w, seg_each_w};
-                    draw_segmented_track(static_cast<SegId>(SegRoute0 + i),
+                    draw_segmented_track(t, static_cast<SegId>(SegRoute0 + i),
                                          make_rect(tx, ty, tx + track_w, ty + 32.0f),
                                          r_items, 2, lx, ly, sw, 26.0f, HitRoute);
                 }

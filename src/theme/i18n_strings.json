@@ -1135,10 +1135,10 @@
       "サービス管理"
     ],
     [
-      "缩减本程序工作集",
-      "縮減本程式工作集",
-      "Trim HyperTask working set",
-      "HyperTask のワーキング セットを縮小"
+      "释放 HyperTask 闲置内存",
+      "釋放 HyperTask 閒置記憶體",
+      "Free HyperTask idle memory",
+      "HyperTask の未使用メモリを解放"
     ],
     [
       "正以管理员身份运行",

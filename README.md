@@ -40,10 +40,10 @@ Download the executable for your architecture from the [Releases](https://github
 - Grouped or flat process list with collapsible multi-instance groups, native app icons, localized Windows display names, and quick search (`Ctrl+F`).
 - Customizable columns (resize, drag to reorder, show/hide, values or percentages) and standard process controls (end task, restart Explorer, end process tree, efficiency mode, suspend/resume, priority, CPU affinity).
 - Hardware monitoring for multi-socket CPUs, memory (SMBIOS speed, slots, and composition), multiple physical disks, multiple network adapters, multiple GPUs (selectable engine graphs and VRAM), and NPUs.
-- Smooth refresh-rate-synced graphs with hover coordinates, overview summary mode, and single-graph summary mode.
-- One-click replacement for Windows `taskmgr.exe`, title-bar Always on Top pin button, minimize to system tray, custom start page, and custom hotkeys.
+- Smooth refresh-rate-synced graphs with hover coordinates, overview summary mode, single-graph summary mode, and configurable sidebar performance metric.
+- One-click replacement for Windows `taskmgr.exe` with per-entry launch routing (`Ctrl+Shift+Esc`, Taskbar menu, `Ctrl+Alt+Del`, Start button / `Win+X`, Start menu / Search, and `Win+R` / Other), title-bar Always on Top pin button, minimize to system tray, custom start page, and custom hotkeys.
 - Built-in background auto-update with SHA-256 verification (protected folders may require administrator approval).
-- 5 themes (Fluent Dark/Light, Catppuccin Mocha/Macchiato/Latte) and 4 languages (English, Simplified Chinese, Traditional Chinese, Japanese).
+- 5 themes (Fluent Dark/Light, Catppuccin Mocha/Macchiato/Latte) with smooth theme transitions, VBlank-synced smooth scrolling and UI animations, and 4 languages (English, Simplified Chinese, Traditional Chinese, Japanese).
 
 ## Notes on Administrator privileges
 
@@ -57,13 +57,13 @@ Under **Startup and monitoring**, choose how HyperTask runs on future launches.
 
 ## Replacing Windows Task Manager
 
-Keep the executable in a fixed location that only trusted administrators can modify. **Set as default Task Manager** changes how Windows starts `taskmgr.exe` for all users on this PC. Version 1.6.0 overwrites any existing replacement. Leave this option off if you use another replacement or your organization manages this setting.
+Keep the executable in a fixed location that only trusted administrators can modify. **Set as default Task Manager** registers HyperTask under the system `Image File Execution Options` key for `taskmgr.exe`, preserves any existing third-party association rather than overwriting it, and applies to the current Windows account (other accounts are forwarded to Windows Task Manager). Turn this switch off before moving or deleting HyperTask.
 
-Once enabled, press `Ctrl+Shift+Esc` or select **Task Manager** from the taskbar context menu to open HyperTask. With `Ctrl+Alt+Del`, select **Task Manager** on the Windows security screen.
+Once enabled, you can configure **Choose which task manager opens** under **Settings → General** to pick HyperTask or System native independently for `Ctrl+Shift+Esc`, Taskbar menu, `Ctrl+Alt+Del`, Start button menu / `Win+X`, Start menu / Search, and `Win+R` / Command line / Other. HyperTask also registers the on-demand scheduled task `HyperTaskNativeTaskMgr` so entries set to System native open Windows Task Manager without repeated UAC prompts.
 
 ## Removing HyperTask
 
-1. Before moving or deleting the executable, use the same copy to turn off **Set as default Task Manager** under **Settings → General**. If you moved it, restore it to its original path first. Check that `Ctrl+Shift+Esc` opens Windows Task Manager.
+1. Before moving or deleting the executable, use the same copy to turn off **Set as default Task Manager** under **Settings → General**. If you moved it, restore it to its original path first. Turning it off removes the IFEO entry and the `HyperTaskNativeTaskMgr` task. Check that `Ctrl+Shift+Esc` opens Windows Task Manager.
 2. If you enabled the monitoring service or administrator startup task, select **Standard startup** under **Settings → Administrator privileges → Startup and monitoring** and approve the change. HyperTask attempts to remove the service, scheduled task, and any copy it created for them. A copy in use may remain in `%ProgramFiles%\HyperTask`.
 3. After confirming those changes, exit HyperTask, including any tray instance, and delete the downloaded executable. The [privacy policy](PRIVACY.md) lists optional preferences and cache locations.
 

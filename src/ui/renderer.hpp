@@ -71,7 +71,8 @@ public:
 
     // Smooth VSync constant-speed scrolling graphs + lazy Direct2D hardware GPU path with auto CPU GDI fallback
     void set_smooth_graph_state(bool enabled, float scroll_frac, uint64_t sample_seq) noexcept;
-    void set_gpu_graphs_wanted(bool want_gpu) noexcept;
+    void set_gpu_graphs_wanted(bool want_gpu, bool release_now = false) noexcept;
+    void mark_gpu_base_dirty() noexcept { gpu_base_dirty_ = true; }
     void release_gpu_resources() noexcept;
     [[nodiscard]] bool is_gpu_active() const noexcept { return gpu_active_; }
     [[nodiscard]] bool is_gpu_available() const noexcept { return gpu_available_; }
@@ -279,6 +280,7 @@ private:
     bool gpu_available_ = false;
     bool gpu_active_ = false;
     bool gpu_frame_active_ = false;
+    bool gpu_base_dirty_ = true;
     void* d2d_factory_ = nullptr;
     void* d2d_rt_ = nullptr;
     void* d2d_gdi_interop_ = nullptr;

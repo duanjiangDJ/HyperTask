@@ -14,7 +14,7 @@ To stop future automatic checks, turn off **Settings → General → Automatic u
 ## Local data and controls
 
 - The app reads process and user names, file paths, running services, startup items, and hardware and resource usage from Windows. Copy commands place the selected process ID or hardware summary on the Windows clipboard.
-- The optional `HyperTaskTelemetry` Windows service uses local Windows event tracing. It shares process IDs and network and disk rates in memory readable by authenticated users on this PC. It does not upload these readings. To remove the service or the `HyperTaskAdmin` scheduled task, select **Standard startup** under **Startup and monitoring**.
+- The optional `HyperTaskTelemetry` Windows service uses local Windows event tracing. It shares process IDs and network and disk rates in memory readable by authenticated users on this PC. It does not upload these readings. To remove the service or the `HyperTaskAdmin` scheduled task, select **Standard startup** under **Startup and monitoring**. Enabling **Set as default Task Manager** also creates an on-demand scheduled task (`HyperTaskNativeTaskMgr`) that runs `%ProgramFiles%\HyperTask\HyperTask.exe --native-taskmgr` solely to launch `System32\Taskmgr.exe` without repeated UAC prompts; turning off **Set as default Task Manager** removes it.
 - Preferences and the time of the last successful update check are stored under `HKEY_CURRENT_USER\Software\HyperTask`. Updates and their version and checksum files are staged under `%LOCALAPPDATA%\HyperTask\update`, or in the temporary directory under `HyperTask\update` if local app data is unavailable.
 - Before removing the executable, [undo any system integration](README.md#removing-hypertask). Preferences and cached files can remain after you delete the executable.
 
@@ -34,6 +34,6 @@ HyperTask 在本机监控系统，不向维护者发送监控结果、使用统�
 ### 本机数据和管理方式
 
 - HyperTask 从 Windows 读取进程名、用户名、文件路径、服务、启动项、硬件信息和资源使用情况。使用复制命令时，程序会将所选进程的 PID 或硬件摘要写入 Windows 剪贴板。
-- 可选的 `HyperTaskTelemetry` 服务通过 Windows 事件跟踪获取本机数据。服务将进程 ID、网络和磁盘速率写入本机已通过身份验证的用户可读取的共享内存，不上传这些数据。在 **启动与监控方式** 中选回 **普通启动** 可移除该服务或 `HyperTaskAdmin` 计划任务。
+- 可选的 `HyperTaskTelemetry` 服务通过 Windows 事件跟踪获取本机数据。服务将进程 ID、网络和磁盘速率写入本机已通过身份验证的用户可读取的共享内存，不上传这些数据。在 **启动与监控方式** 中选回 **普通启动** 可移除该服务或 `HyperTaskAdmin` 计划任务。开启 **设为默认任务管理器** 时还会创建按需计划任务 `HyperTaskNativeTaskMgr`，仅用于在受保护目录 `%ProgramFiles%\HyperTask\HyperTask.exe` 下启动 `System32\Taskmgr.exe` 以避免重复 UAC，关闭该开关时会自动移除。
 - 偏好设置和上次成功检查更新的时间保存在 `HKEY_CURRENT_USER\Software\HyperTask`。更新文件、版本和校验值暂存在 `%LOCALAPPDATA%\HyperTask\update`。本地应用数据目录不可用时，程序会使用临时目录下的 `HyperTask\update`。
 - 删除程序前，请先[撤销系统设置](README.zh-CN.md#移除-hypertask)。删除可执行文件后，偏好设置和缓存文件可能仍然保留。

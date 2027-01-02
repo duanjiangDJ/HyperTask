@@ -200,6 +200,11 @@ private:
     void draw_action_button(const theme::SemanticTheme& t, RectF r, theme::lucide::IconId icon,
                             const wchar_t* label, theme::Color icon_col, int hit_kind,
                             bool enabled = true, int param = 0, bool accent_fill = false);
+    struct SegItem { const wchar_t* lbl; int param; bool active; int action = 0; };
+    void draw_segmented_track(const theme::SemanticTheme& t, uint8_t seg_id, RectF track,
+                              const SegItem* items, size_t count,
+                              const float* seg_lx, const float* seg_ly, const float* seg_w,
+                              float row_h, int hit_kind);
     [[nodiscard]] const wchar_t* L(i18n::S id) const noexcept { return i18n::tr(lang_, id); }
     void set_language_choice(i18n::LangChoice choice);
     void set_expand_groups_default(bool expand);
@@ -381,6 +386,7 @@ private:
     enum SegId : uint8_t {
         SegRoute0 = 0, SegRoute1, SegRoute2, SegRoute3, SegRoute4, SegRoute5,
         SegLang, SegTheme, SegStartPage, SegRailMetric, SegSpeed,
+        SegProcView, SegCpuGraph,
         SegCount
     };
     struct SegAnim {
@@ -466,6 +472,8 @@ private:
     float anim_pill_cur_y_ = 0.0f;
 
     bool rail_anim_active_ = false;
+    bool snapshot_deferred_during_anim_ = false;
+    bool pending_perf_trim_ = false;
     int64_t rail_anim_start_qpc_ = 0;
     float rail_anim_from_w_ = 184.0f;
     float rail_anim_to_w_ = 184.0f;
