@@ -103,8 +103,6 @@ def main() -> int:
     if prev_ver:
         parts.append(f"Full Changelog: {REPO_URL}/compare/v{prev_ver}...{vtag}")
 
-    parts.append(f"[Code signing policy]({REPO_URL}/blob/main/CODE_SIGNING.md)")
-
     out_path = Path(args.out)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text("\n\n".join(parts) + "\n", encoding="utf-8")

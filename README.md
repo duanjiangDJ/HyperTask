@@ -32,8 +32,6 @@ Download the executable for your architecture from the [Releases](https://github
 - `HyperTask-v1.6.0-win-arm64.exe`: Windows on ARM64
 - `SHA256SUMS.txt`: checksums for verifying downloads
 
-**Before you run HyperTask.** The v1.6.0 executables are unsigned. We are preparing to apply for code signing through SignPath Foundation. Automatic updates are on by default and may contact GitHub on first launch. See the [Code signing policy](CODE_SIGNING.md) and [Privacy policy](PRIVACY.md).
-
 ## Features
 
 - Full set of Task Manager tabs: Processes, Performance, App History, Startup Apps, Users, Details, and Services, with sorting on every table.
@@ -65,7 +63,7 @@ Once enabled, you can configure **Choose which task manager opens** under **Sett
 
 1. Before moving or deleting the executable, use the same copy to turn off **Set as default Task Manager** under **Settings → General**. If you moved it, restore it to its original path first. Turning it off removes the IFEO entry and the `HyperTaskNativeTaskMgr` task. Check that `Ctrl+Shift+Esc` opens Windows Task Manager.
 2. If you enabled the monitoring service or administrator startup task, select **Standard startup** under **Settings → Administrator privileges → Startup and monitoring** and approve the change. HyperTask attempts to remove the service, scheduled task, and any copy it created for them. A copy in use may remain in `%ProgramFiles%\HyperTask`.
-3. After confirming those changes, exit HyperTask, including any tray instance, and delete the downloaded executable. The [privacy policy](PRIVACY.md) lists optional preferences and cache locations.
+3. After confirming those changes, exit HyperTask, including any tray instance, and delete the downloaded executable.
 
 If you cannot restore the executable, ask an administrator to inspect the `Debugger` value under `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\taskmgr.exe`. Remove only that value and only if it exactly matches the quoted original HyperTask path followed by `--replaced`. Leave the key and any other program's configuration intact.
 
