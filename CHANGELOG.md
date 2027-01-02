@@ -10,43 +10,43 @@ All notable changes to **HyperTask** are documented in this file.
 
 - 设置页新增左侧分段导航栏，点击分区即可平滑滚动并定位到对应设置项。
 - “设置 → 常规”新增“手动设置系统入口”，开启“设为默认任务管理器”后，可为 `Ctrl+Shift+Esc`、任务栏右键菜单、`Ctrl+Alt+Del`、开始图标右键 / `Win+X`、开始菜单 / 搜索以及 `Win+R` / 命令行 / 其他入口分别选择打开 HyperTask 或系统原生任务管理器。
-- “设为默认任务管理器”改为仅对当前 Windows 账户生效（其他账户自动转发至系统原生任务管理器），且检测到其他第三方关联时会保留原配置；同时自动注册按需计划任务，使选择“系统原生”的入口无需重复弹出 UAC。
-- “设置 → 性能与监控”新增“侧栏性能指标”选项，支持在左侧导航栏实时显示 CPU、内存、单块磁盘、单块 GPU 或 NPU 的占用率。
+- “设为默认任务管理器”改为仅对当前 Windows 账户生效（其他账户自动转发至系统原生任务管理器），且检测到已有第三方关联时保留原配置而不覆盖；选择“系统原生”的入口通过按需计划任务直接启动 Windows 任务管理器，无需每次弹出 UAC。
+- “设置 → 性能与监控”新增“侧栏性能指标”选项，可在左侧导航栏选择显示 CPU、内存、单块磁盘、单块 GPU 或 NPU 的实时占用率。
 - 新增全局鼠标滚轮平滑滚动（支持纵向、横向滚动及性能页左侧硬件列表），并在“设置 → 外观与窗口”提供“平滑滚动”开关（默认开启）。
 
 ### 体验优化
 
-- 将显示语言、应用主题、默认起始页、侧栏性能指标、数据刷新间隔、系统入口选择、进程页视图（分组折叠 / 平铺排序）以及性能页 CPU 视图（总体利用率 / 逻辑处理器）统一改为带滑动动画的分段滑块控件。
-- 切换应用主题时增加平滑色彩过渡动画；左侧导航切换、设置页跳转及进程/用户/设置列表的展开与收起动画同步显示器刷新率绘制，改善掉帧。
+- 将显示语言、应用主题、默认起始页、数据刷新间隔、进程页视图（分组折叠 / 平铺排序）以及性能页 CPU 视图（总体利用率 / 逻辑处理器）改为带滑动动画的分段滑块控件。
+- 切换应用主题时增加平滑色彩过渡动画；进程与用户分组的展开和收起增加平滑动画；左侧导航与页面切换动画改为同步显示器刷新率绘制，减少掉帧。
 - 加宽“设置 → 键盘快捷键”中的快捷键设置按钮，并将“设置 → 系统工具”中的内存整理按钮更名为“释放 HyperTask 闲置内存”。
-- 校对并同步简体中文、繁體中文、English 和日本語四套界面文案；关闭“设为默认任务管理器”时自动禁用并收起“手动设置系统入口”。
+- 校对并润色简体中文、繁體中文、English 和日本語四套界面文案。
 
 ### 问题修复
 
 - 修复开启性能图表平滑滚动后，在页面之间切换时曲线更新出现卡顿或跳变的问题。
-- 修复 Fluent 11 Light 主题下悬停高亮颜色发黑的问题，并提升各深浅色主题下滑块轨道与背景的区分度。
-- 修复性能样本尚未就绪时侧栏指标可能显示异常值的问题，以及窗口初始化失败提示未按当前语言显示的问题。
+- 修复系统未上报磁盘介质类型（如部分虚拟磁盘）时仍硬编码显示为 `SSD` 或 `SSD / HDD` 的问题，现改为显示本地化的“本地磁盘”。
+- 修复窗口初始化失败时的提示弹窗未跟随当前界面语言显示的问题。
 
 <h3 id="en-v1.7.0">New Features</h3>
 
 - Added a section navigation sidebar on the Settings tab that smoothly scrolls to each section.
 - Added per-entry launch routing under Settings → General ("Choose which task manager opens"), letting you pick HyperTask or System native independently for `Ctrl+Shift+Esc`, Taskbar menu, `Ctrl+Alt+Del`, Start button menu / `Win+X`, Start menu / Search, and `Win+R` / Command line / Other.
-- Scoped "Set as default Task Manager" to the current Windows account (forwarding other accounts to Windows Task Manager) while preserving any existing third-party association, and added an on-demand scheduled task so entries set to System native open Windows Task Manager without repeated UAC prompts.
+- Scoped "Set as default Task Manager" to the current Windows account (forwarding other accounts to Windows Task Manager) while preserving any existing third-party association, and registered an on-demand scheduled task so entries set to System native open Windows Task Manager without repeated UAC prompts.
 - Added a "Sidebar performance metric" option under Settings → Performance & monitoring to show live CPU, memory, disk, GPU, or NPU usage in the left navigation rail.
 - Added global mouse wheel smooth scrolling (vertical, horizontal, and the Performance hardware card list) with a "Smooth scrolling" toggle under Settings → Appearance & window (enabled by default).
 
 ### Improvements
 
-- Replaced multi-choice controls for display language, app theme, default start page, sidebar metric, refresh speed, launch routing, Processes view mode (Grouped / Flat), and Performance CPU graph mode (Overall / Logical processors) with animated sliding segmented controls.
-- Added smooth color transitions when switching themes, and synced sidebar transitions, Settings navigation scrolling, and expandable list animations in Processes, Users, and Settings to the display refresh rate.
+- Replaced multi-choice controls for display language, app theme, default start page, refresh speed, Processes view mode (Grouped / Flat), and Performance CPU graph mode (Overall / Logical processors) with animated sliding segmented controls.
+- Added smooth color transitions when switching themes, added expand and collapse animations for process and user groups, and synced sidebar and page transition animations to the display refresh rate.
 - Widened the hotkey capture buttons under Settings → Keyboard shortcuts, and renamed the memory reduction button under Settings → System tools to "Free HyperTask idle memory".
-- Refined UI strings across English, Simplified Chinese, Traditional Chinese, and Japanese, and automatically disabled and collapsed per-entry launch routing when "Set as default Task Manager" is turned off.
+- Refined UI strings across English, Simplified Chinese, Traditional Chinese, and Japanese.
 
 ### Bug Fixes
 
 - Fixed smooth Performance graph updates stuttering or jumping when switching between pages.
-- Fixed black hover highlights on Fluent 11 Light and improved contrast between segmented control tracks and cards across dark and light themes.
-- Fixed the sidebar performance metric showing invalid values before initial telemetry samples arrive, and localized the window initialization failure message.
+- Fixed disks that do not report a media type (such as some virtual disks) displaying hardcoded `SSD` or `SSD / HDD` labels instead of the localized "Local disk" label.
+- Fixed the window initialization failure dialog ignoring the active UI language.
 
 ## [1.6.0] - 2026-12-27
 
