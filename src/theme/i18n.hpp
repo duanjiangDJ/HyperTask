@@ -530,6 +530,10 @@ enum class S : uint16_t {
     StateConnected,
     StatePending,
     RouteNative,
+    RouteWinX,
+    RouteStartMenu,
+    SetSmoothScrollTitle,
+    SetSmoothScrollDesc,
 
 
     Count

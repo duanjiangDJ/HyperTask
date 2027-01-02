@@ -647,18 +647,23 @@ static void test_settings() {
     using namespace ht::ui;
     CHECK(taskmgr_entry(L"/2") == TaskManagerEntry::Shortcut &&
           taskmgr_entry(L"/4") == TaskManagerEntry::Taskbar &&
-          taskmgr_entry(L"/3") == TaskManagerEntry::SecurityScreen, "Task Manager distinguishes shortcut, taskbar and security screen");
+          taskmgr_entry(L"/3") == TaskManagerEntry::SecurityScreen &&
+          taskmgr_entry(L"/0") == TaskManagerEntry::WinX &&
+          taskmgr_entry(L"/7") == TaskManagerEntry::StartMenu,
+          "Task Manager distinguishes shortcut, taskbar, security screen, Win+X and Start menu");
     CHECK(taskmgr_entry(L"") == TaskManagerEntry::Other && taskmgr_entry(L"/20") == TaskManagerEntry::Other &&
           taskmgr_entry(L"/1") == TaskManagerEntry::Other && taskmgr_entry(L"--install-service") == TaskManagerEntry::Other,
           "Unknown and malformed launch sources use Other");
     bool routes_ok = true;
-    for (unsigned mask = 0; mask < 16; ++mask) {
+    for (unsigned mask = 0; mask < 64; ++mask) {
         routes_ok &= use_windows_taskmgr(mask, L"/2") == bool(mask & 1) &&
                      use_windows_taskmgr(mask, L"/4") == bool(mask & 2) &&
                      use_windows_taskmgr(mask, L"/3") == bool(mask & 4) &&
-                     use_windows_taskmgr(mask, L"") == bool(mask & 8);
+                     use_windows_taskmgr(mask, L"/0") == bool(mask & 8) &&
+                     use_windows_taskmgr(mask, L"/7") == bool(mask & 16) &&
+                     use_windows_taskmgr(mask, L"") == bool(mask & 32);
     }
-    CHECK(routes_ok, "All 16 independent launch preferences select the expected application");
+    CHECK(routes_ok, "All 64 independent launch preferences select the expected application");
     const auto taskbar_only = entry_bit(TaskManagerEntry::Taskbar);
     CHECK(!(taskbar_only & entry_bit(taskmgr_entry(L"/2"))) && (taskbar_only & entry_bit(taskmgr_entry(L"/4"))),
           "Ctrl+Shift+Esc opens HyperTask when only the taskbar uses Windows");

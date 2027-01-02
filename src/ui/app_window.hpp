@@ -379,7 +379,7 @@ private:
     theme::SemanticTheme theme_anim_from_{};
     theme::SemanticTheme theme_anim_cur_{};
     enum SegId : uint8_t {
-        SegRoute0 = 0, SegRoute1, SegRoute2, SegRoute3,
+        SegRoute0 = 0, SegRoute1, SegRoute2, SegRoute3, SegRoute4, SegRoute5,
         SegLang, SegTheme, SegStartPage, SegRailMetric, SegSpeed,
         SegCount
     };
@@ -442,6 +442,14 @@ private:
     bool tray_icon_added_ = false;
     bool animations_enabled_ = true;
     bool smooth_graphs_enabled_ = true;
+    bool smooth_scroll_enabled_ = true;
+    bool wheel_v_active_ = false;
+    bool wheel_h_active_ = false;
+    bool wheel_perf_active_ = false;
+    float wheel_v_target_ = 0.0f;
+    float wheel_h_target_ = 0.0f;
+    float wheel_perf_target_ = 0.0f;
+    double wheel_last_ms_ = 0.0;
 
     // Zero-idle-cost nonlinear animation state
     enum class TransitionKind : uint8_t { None = 0, NavPage = 1, PerfHardware = 2 };

@@ -51,7 +51,7 @@ enum class TaskQueryState : uint8_t {
 bool is_current_process_elevated() noexcept;
 AccountElevationKind query_account_elevation_kind() noexcept;
 enum class TaskManagerOwner { Windows, HyperTask, Conflict };
-enum class TaskManagerEntry : uint32_t { Shortcut, Taskbar, SecurityScreen, Other, Count };
+enum class TaskManagerEntry : uint32_t { Shortcut, Taskbar, SecurityScreen, WinX, StartMenu, Other, Count };
 enum class TaskManagerLaunch { HyperTask, WindowsStarted, WindowsFailed, Cancelled };
 TaskManagerOwner taskmgr_owner() noexcept;
 TaskManagerEntry taskmgr_entry(std::wstring_view origin) noexcept;

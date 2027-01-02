@@ -1102,6 +1102,8 @@ TaskManagerEntry taskmgr_entry(std::wstring_view origin) noexcept {
     if (origin == L"/2") return TaskManagerEntry::Shortcut;
     if (origin == L"/4") return TaskManagerEntry::Taskbar;
     if (origin == L"/3") return TaskManagerEntry::SecurityScreen;
+    if (origin == L"/0") return TaskManagerEntry::WinX;
+    if (origin == L"/7") return TaskManagerEntry::StartMenu;
     return TaskManagerEntry::Other;
 }
 
@@ -1109,19 +1111,37 @@ uint32_t native_taskmgr_entries() noexcept {
     return i18n::load_pref_u32(L"NativeTaskMgrEntries", 0) & (entry_bit(TaskManagerEntry::Count) - 1);
 }
 
+namespace {
+bool is_replace_enabled_for_current_user() noexcept {
+    HKEY key = nullptr;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\HyperTask", 0, KEY_READ, &key) != ERROR_SUCCESS) {
+        return false; // Another Windows account that never enabled HyperTask -> forward to native Taskmgr
+    }
+    DWORD val = 1, sz = sizeof(val), type = 0;
+    const LONG rc = RegQueryValueExW(key, L"ReplaceActive", nullptr, &type, reinterpret_cast<LPBYTE>(&val), &sz);
+    RegCloseKey(key);
+    if (rc == ERROR_FILE_NOT_FOUND) return true; // Upgrade compat for the user who already enabled IFEO
+    return rc == ERROR_SUCCESS && type == REG_DWORD && val != 0;
+}
+} // namespace
+
 TaskManagerLaunch dispatch_taskmgr(std::wstring_view origin, bool elevated_request) {
     using Result = TaskManagerLaunch;
     const uint32_t entries = native_taskmgr_entries();
     const auto account = query_account_elevation_kind();
+    const bool user_active = is_replace_enabled_for_current_user();
     if (elevated_request) {
-        if (account != AccountElevationKind::ElevatedAdmin || entries == 0) return Result::WindowsFailed;
-        if (!origin.empty() && !use_windows_taskmgr(entries, origin)) return Result::WindowsFailed;
+        if (account != AccountElevationKind::ElevatedAdmin) return Result::WindowsFailed;
+        if (user_active && entries == 0) return Result::WindowsFailed;
+        if (user_active && !origin.empty() && !use_windows_taskmgr(entries, origin)) return Result::WindowsFailed;
         // Self-heal UAC-free native TaskMgr helper task for users upgrading from older IFEO setups
-        if (!is_native_taskmgr_task_installed()) {
+        if (user_active && !is_native_taskmgr_task_installed()) {
             ensure_native_taskmgr_task_installed();
         }
     } else {
-        if (!use_windows_taskmgr(entries, origin) || !is_taskmgr_replaced()) return Result::HyperTask;
+        if (!is_taskmgr_replaced()) return Result::HyperTask;
+        const bool want_native = !user_active || use_windows_taskmgr(entries, origin);
+        if (!want_native) return Result::HyperTask;
     }
 
     std::wstring suffix;
@@ -1202,10 +1222,12 @@ ProcessActionResult set_taskmgr_replaced_direct(bool enable) {
     if (enable) {
         // Set up protected UAC-free native Task Manager launcher task during the same UAC consent
         ensure_native_taskmgr_task_installed();
+        i18n::save_pref_u32(L"ReplaceActive", 1u);
     } else {
         DWORD del_err = 0;
         (void)delete_scheduled_task(kNativeTaskMgrTaskName, kNativeTaskMgrTaskReg, del_err);
         cleanup_protected_permanent_exe_if_unused();
+        i18n::save_pref_u32(L"ReplaceActive", 0u);
     }
     return {true, 0, i18n::tr_active_utf8(enable ? S::MsgIfeoReplacedOk : S::MsgIfeoRestoredOk)};
 }
@@ -1236,6 +1258,7 @@ ProcessActionResult set_taskmgr_replaced(bool enable, HWND owner) {
         CloseHandle(sei.hProcess);
     }
     if (exit_code == 0 && taskmgr_owner() == (enable ? TaskManagerOwner::HyperTask : TaskManagerOwner::Windows)) {
+        i18n::save_pref_u32(L"ReplaceActive", enable ? 1u : 0u);
         return {true, 0, ht::i18n::tr_active_utf8(enable ? ht::i18n::S::MsgIfeoReplacedAdminOk : ht::i18n::S::MsgIfeoRestoredOk)};
     }
     return {false, exit_code, ht::i18n::tr_active_utf8(ht::i18n::S::MsgIfeoToggleFail)};

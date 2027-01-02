@@ -109,6 +109,7 @@ enum HitKind : int {
     HitRoutesExpand,
     HitRoute,
     HitMetric,
+    HitToggleSmoothScroll,
 };
 
 enum ContextMenuId : UINT {
@@ -473,6 +474,7 @@ AppWindow::AppWindow() {
     }
     animations_enabled_ = (i18n::load_pref_u32(L"Animations", def_anim ? 1u : 0u) != 0u);
     smooth_graphs_enabled_ = (i18n::load_pref_u32(L"SmoothGraphs", 1u) != 0u);
+    smooth_scroll_enabled_ = (i18n::load_pref_u32(L"SmoothScroll", 1u) != 0u);
     always_on_top_ = (i18n::load_pref_u32(L"AlwaysOnTop", 0u) != 0u);
     expand_groups_by_default_ = (i18n::load_pref_u32(L"ExpandGroupsDefault", 0u) != 0u);
     auto_update_enabled_ = (i18n::load_pref_u32(L"AutoUpdate", 1u) != 0u);
@@ -1224,6 +1226,10 @@ LRESULT AppWindow::handle_message(UINT msg, WPARAM wp, LPARAM lp) {
             on_mouse_wheel(GET_WHEEL_DELTA_WPARAM(wp), (GET_KEYSTATE_WPARAM(wp) & MK_SHIFT) != 0);
             return 0;
 
+        case 0x020E: // WM_MOUSEHWHEEL
+            on_mouse_wheel(-GET_WHEEL_DELTA_WPARAM(wp), true);
+            return 0;
+
         case WM_KEYDOWN:
             on_key_down(wp);
             return 0;
@@ -1894,7 +1900,8 @@ double AppWindow::qpc_now_ms() const noexcept {
 bool AppWindow::has_active_ui_anim() const noexcept {
     if (anim_active_ || rail_anim_active_ || settings_scroll_.target >= 0 ||
         routes_anim_active_ || list_expand_.active || admin_highlight_active_ ||
-        settings_pill_target_sec_ >= 0 || theme_anim_active_) {
+        settings_pill_target_sec_ >= 0 || theme_anim_active_ ||
+        wheel_v_active_ || wheel_h_active_ || wheel_perf_active_) {
         return true;
     }
     for (const auto& s : seg_anims_) {
@@ -1991,6 +1998,25 @@ void AppWindow::finish_list_expand_anim() {
 
 void AppWindow::advance_ui_animations() {
     const double now_ms = qpc_now_ms();
+    if (wheel_v_active_ || wheel_h_active_ || wheel_perf_active_) {
+        const double dt = std::clamp(now_ms - wheel_last_ms_, 1.0, 34.0);
+        wheel_last_ms_ = now_ms;
+        // Refresh-rate-independent exponential ease-out: 1 - exp(-dt / 52ms) via 3rd-order Taylor denom (0 libm bloat)
+        const float u = static_cast<float>(dt / 52.0);
+        const float alpha = 1.0f - 1.0f / (1.0f + u + 0.5f * u * u + 0.1666667f * u * u * u);
+        auto step_scroll = [&](float& cur, float& tgt, float max_v, bool& act) noexcept {
+            if (!act) return;
+            tgt = std::clamp(tgt, 0.0f, std::max(0.0f, max_v));
+            cur += (tgt - cur) * alpha;
+            if (std::fabs(tgt - cur) < 0.35f) {
+                cur = tgt;
+                act = false;
+            }
+        };
+        step_scroll(scroll_offset_, wheel_v_target_, max_scroll_y_, wheel_v_active_);
+        step_scroll(horiz_scroll_, wheel_h_target_, max_scroll_x_, wheel_h_active_);
+        step_scroll(perf_cards_scroll_y_, wheel_perf_target_, perf_cards_max_scroll_, wheel_perf_active_);
+    }
     if (settings_scroll_.target >= 0) {
         scroll_offset_ = settings_scroll_.advance(max_scroll_y_, now_ms, animations_enabled_);
     }
@@ -2210,6 +2236,9 @@ void AppWindow::switch_page(NavPage p, bool allow_animate) {
     settings_pill_target_sec_ = -1;
     routes_anim_active_ = false;
     routes_expand_p_ = routes_expanded_ ? 1.0f : 0.0f;
+    wheel_v_active_ = false;
+    wheel_h_active_ = false;
+    wheel_perf_active_ = false;
     for (auto& s : seg_anims_) s.active = false;
     update_anim_timer();
     page_ = p;
@@ -2966,6 +2995,8 @@ void AppWindow::on_left_down(float x, float y, bool double_click) {
                 return;
 
             case HitVScrollThumb:
+                wheel_v_active_ = false;
+                settings_scroll_.target = -1;
                 drag_kind_ = DragKind::VScrollThumb;
                 drag_start_y_ = y;
                 drag_orig_val_ = scroll_offset_;
@@ -2973,6 +3004,7 @@ void AppWindow::on_left_down(float x, float y, bool double_click) {
                 return;
 
             case HitHScrollThumb:
+                wheel_h_active_ = false;
                 drag_kind_ = DragKind::HScrollThumb;
                 drag_start_x_ = x;
                 drag_orig_val_ = horiz_scroll_;
@@ -3244,8 +3276,21 @@ void AppWindow::on_left_down(float x, float y, bool double_click) {
                 InvalidateRect(hwnd_, nullptr, FALSE);
                 return;
 
+            case HitToggleSmoothScroll:
+                smooth_scroll_enabled_ = !smooth_scroll_enabled_;
+                i18n::save_pref_u32(L"SmoothScroll", smooth_scroll_enabled_ ? 1u : 0u);
+                if (!smooth_scroll_enabled_) {
+                    wheel_v_active_ = false;
+                    wheel_h_active_ = false;
+                    wheel_perf_active_ = false;
+                    update_anim_timer();
+                }
+                InvalidateRect(hwnd_, nullptr, FALSE);
+                return;
+
             case HitSettingsSection: {
                 capturing_hotkey_idx_ = -1;
+                wheel_v_active_ = false;
                 const double now_ms = qpc_now_ms();
                 settings_scroll_.jump(it->param, scroll_offset_, now_ms);
                 if (!animations_enabled_) {
@@ -3258,6 +3303,7 @@ void AppWindow::on_left_down(float x, float y, bool double_click) {
                 return;
             }
             case HitRoutesExpand:
+                if (taskmgr_owner_ != core::TaskManagerOwner::HyperTask) return;
                 routes_expanded_ = !routes_expanded_;
                 if (animations_enabled_) {
                     routes_expand_from_p_ = routes_expand_p_;
@@ -3306,6 +3352,18 @@ void AppWindow::on_left_down(float x, float y, bool double_click) {
                                 MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES) return;
                 auto res = core::set_taskmgr_replaced(target, hwnd_);
                 taskmgr_owner_ = core::taskmgr_owner();
+                if (taskmgr_owner_ != core::TaskManagerOwner::HyperTask && (routes_expanded_ || routes_expand_p_ > 0.0f)) {
+                    routes_expanded_ = false;
+                    if (animations_enabled_) {
+                        routes_expand_from_p_ = routes_expand_p_;
+                        routes_expand_start_ms_ = qpc_now_ms();
+                        routes_anim_active_ = true;
+                        update_anim_timer();
+                    } else {
+                        routes_expand_p_ = 0.0f;
+                        routes_anim_active_ = false;
+                    }
+                }
                 show_toast(res.message, !res.ok);
                 InvalidateRect(hwnd_, nullptr, FALSE);
                 return;
@@ -3859,23 +3917,38 @@ void AppWindow::on_command(UINT cmd_id) {
 }
 
 void AppWindow::on_mouse_wheel(int delta, bool shift_down) {
+    const float steps = static_cast<float>(delta) / 120.0f;
     const bool scroll_perf_cards = (summary_mode_ == SummaryMode::Overview) ||
                                    (summary_mode_ == SummaryMode::None && page_ == NavPage::Performance &&
                                     point_in_rect(hover_x_, hover_y_, perf_left_pane_rect_));
     if (scroll_perf_cards) {
         if (perf_cards_max_scroll_ > 0.0f) {
-            perf_cards_scroll_y_ -= (static_cast<float>(delta) / 120.0f) * 68.0f;
-            perf_cards_scroll_y_ = std::clamp(perf_cards_scroll_y_, 0.0f, perf_cards_max_scroll_);
-            InvalidateRect(hwnd_, nullptr, FALSE);
+            if (smooth_scroll_enabled_) {
+                const float base = wheel_perf_active_ ? wheel_perf_target_ : perf_cards_scroll_y_;
+                wheel_perf_target_ = std::clamp(base - steps * 82.0f, 0.0f, perf_cards_max_scroll_);
+                wheel_perf_active_ = true;
+                wheel_last_ms_ = qpc_now_ms();
+                update_anim_timer();
+            } else {
+                perf_cards_scroll_y_ = std::clamp(perf_cards_scroll_y_ - steps * 68.0f, 0.0f, perf_cards_max_scroll_);
+                InvalidateRect(hwnd_, nullptr, FALSE);
+            }
         }
         return;
     }
     if (summary_mode_ != SummaryMode::None) return;
 
     if (shift_down && max_scroll_x_ > 0.0f) {
-        horiz_scroll_ -= (static_cast<float>(delta) / 120.0f) * 48.0f;
-        horiz_scroll_ = std::clamp(horiz_scroll_, 0.0f, max_scroll_x_);
-        InvalidateRect(hwnd_, nullptr, FALSE);
+        if (smooth_scroll_enabled_) {
+            const float base = wheel_h_active_ ? wheel_h_target_ : horiz_scroll_;
+            wheel_h_target_ = std::clamp(base - steps * 64.0f, 0.0f, max_scroll_x_);
+            wheel_h_active_ = true;
+            wheel_last_ms_ = qpc_now_ms();
+            update_anim_timer();
+        } else {
+            horiz_scroll_ = std::clamp(horiz_scroll_ - steps * 48.0f, 0.0f, max_scroll_x_);
+            InvalidateRect(hwnd_, nullptr, FALSE);
+        }
         return;
     }
 
@@ -3884,9 +3957,16 @@ void AppWindow::on_mouse_wheel(int delta, bool shift_down) {
         update_anim_timer();
     }
     if (max_scroll_y_ <= 0.0f) return;
-    scroll_offset_ -= (static_cast<float>(delta) / 120.0f) * (kRowHeight * 3.0f);
-    scroll_offset_ = std::clamp(scroll_offset_, 0.0f, max_scroll_y_);
-    InvalidateRect(hwnd_, nullptr, FALSE);
+    if (smooth_scroll_enabled_) {
+        const float base = wheel_v_active_ ? wheel_v_target_ : scroll_offset_;
+        wheel_v_target_ = std::clamp(base - steps * (kRowHeight * 3.4f), 0.0f, max_scroll_y_);
+        wheel_v_active_ = true;
+        wheel_last_ms_ = qpc_now_ms();
+        update_anim_timer();
+    } else {
+        scroll_offset_ = std::clamp(scroll_offset_ - steps * (kRowHeight * 3.0f), 0.0f, max_scroll_y_);
+        InvalidateRect(hwnd_, nullptr, FALSE);
+    }
 }
 
 void AppWindow::on_key_down(WPARAM vk) {
@@ -6595,9 +6675,15 @@ void AppWindow::draw_settings_page(const theme::SemanticTheme& t, RectF area) {
     struct ChipItem { const wchar_t* lbl; int param; bool active; int action = 0; };
     auto draw_segmented_track = [&](SegId seg_id, RectF track, const ChipItem* items, size_t count,
                                     const float* seg_lx, const float* seg_ly, const float* seg_w, float row_h, int hit_kind) {
-        const theme::Color track_bg = theme::blend_over(theme::with_alpha(t.surface_subtle, t.is_dark ? 0.85f : 0.72f), t.surface_card);
+        // Distinct recessed channel contrast against surface_card across ALL 5 dark & light themes
+        const theme::Color track_bg = t.is_dark
+            ? theme::blend_over(theme::Color{0.0f, 0.0f, 0.0f, 0.34f}, t.surface_card)
+            : theme::blend_over(theme::Color{0.05f, 0.08f, 0.14f, 0.075f}, t.surface_card);
+        const theme::Color track_bd = t.is_dark
+            ? theme::blend_over(theme::Color{1.0f, 1.0f, 1.0f, 0.09f}, track_bg)
+            : theme::blend_over(theme::Color{0.0f, 0.0f, 0.0f, 0.10f}, track_bg);
         renderer_.fill_rounded_rect(track, 7.0f, track_bg);
-        renderer_.stroke_rounded_rect(track, 7.0f, t.border_subtle, 1.0f);
+        renderer_.stroke_rounded_rect(track, 7.0f, track_bd, 1.0f);
 
         int active_idx = -1;
         for (size_t i = 0; i < count; ++i) {
@@ -6641,7 +6727,7 @@ void AppWindow::draw_settings_page(const theme::SemanticTheme& t, RectF area) {
             anim.last_idx = -1;
         }
 
-        // Hover backdrop behind inactive segments
+        // Hover backdrop behind inactive segments (never clobbers light-theme low-alpha surface_hover!)
         for (size_t i = 0; i < count; ++i) {
             const RectF sr = make_rect(track.left + seg_lx[i], track.top + seg_ly[i],
                                        track.left + seg_lx[i] + seg_w[i], track.top + seg_ly[i] + row_h);
@@ -6649,8 +6735,10 @@ void AppWindow::draw_settings_page(const theme::SemanticTheme& t, RectF area) {
             const bool hov = !items[i].active && point_in_rect(hover_x_, hover_y_, sr);
             const bool prs = !items[i].active && is_pressed(hk, items[i].param);
             if (prs || hov) {
-                renderer_.fill_rounded_rect(sr, 5.0f, theme::blend_over(
-                    theme::with_alpha(prs ? t.surface_selected : t.surface_hover, 0.85f), track_bg));
+                const theme::Color overlay = t.is_dark
+                    ? theme::Color{1.0f, 1.0f, 1.0f, prs ? 0.11f : 0.065f}
+                    : theme::Color{0.0f, 0.0f, 0.0f, prs ? 0.09f : 0.055f};
+                renderer_.fill_rounded_rect(sr, 5.0f, theme::blend_over(overlay, track_bg));
             }
             add_hit(sr, hk, items[i].param);
         }
@@ -6659,9 +6747,10 @@ void AppWindow::draw_settings_page(const theme::SemanticTheme& t, RectF area) {
         if (active_idx >= 0) {
             const RectF thumb = make_rect(track.left + anim.cur_x, track.top + anim.cur_y,
                                           track.left + anim.cur_x + anim.cur_w, track.top + anim.cur_y + row_h);
-            const theme::Color thumb_bg = theme::blend_over(
-                theme::with_alpha(t.accent, t.is_dark ? 0.22f : 0.16f), t.surface_elevated);
-            const theme::Color thumb_bd = theme::blend_over(theme::with_alpha(t.accent, 0.62f), t.border_subtle);
+            const theme::Color thumb_bg = t.is_dark
+                ? theme::blend_over(theme::with_alpha(t.accent, 0.24f), t.surface_elevated)
+                : theme::blend_over(theme::with_alpha(t.accent, 0.12f), t.surface_card);
+            const theme::Color thumb_bd = theme::blend_over(theme::with_alpha(t.accent, t.is_dark ? 0.65f : 0.55f), track_bg);
             renderer_.fill_rounded_rect(thumb, 5.0f, thumb_bg);
             renderer_.stroke_rounded_rect(thumb, 5.0f, thumb_bd, 1.15f);
         }
@@ -6759,20 +6848,35 @@ void AppWindow::draw_settings_page(const theme::SemanticTheme& t, RectF area) {
     draw_toggle_row(L(S::SetReplaceTitle), L(taskmgr_owner_ == core::TaskManagerOwner::Conflict ?
                     S::RouteConflict : S::SetReplaceDesc), replaced, HitToggleReplaceTaskMgr);
     {
+        if (!replaced && !routes_anim_active_) {
+            routes_expanded_ = false;
+            routes_expand_p_ = 0.0f;
+        }
         const auto r = make_rect(x0, y, x0 + max_w, y + 56);
         if (r.bottom >= list_viewport_.top && r.top <= list_viewport_.bottom) {
-            renderer_.draw_card(r, t, 8.0f);
+            const bool hov = replaced && point_in_rect(hover_x_, hover_y_, r);
+            if (replaced) {
+                const theme::Color card_bg = hov ? theme::blend_over(t.surface_hover, t.surface_card) : t.surface_card;
+                renderer_.fill_rounded_rect(r, 8.0f, card_bg);
+                renderer_.stroke_rounded_rect(r, 8.0f, hov ? theme::blend_over(theme::with_alpha(t.accent, 0.45f), t.border_subtle) : t.border_subtle, 1.0f);
+            } else {
+                renderer_.fill_rounded_rect(r, 8.0f, theme::blend_over(theme::with_alpha(t.window_bg, 0.45f), t.surface_card));
+                renderer_.stroke_rounded_rect(r, 8.0f, t.border_subtle, 1.0f);
+            }
             renderer_.draw_text(L(S::RoutesTitle), make_rect(x0 + 16, y + 7, r.right - 42, y + 28),
-                                t.text_primary, FontStyle::BodyMedium);
+                                replaced ? t.text_primary : t.text_muted, FontStyle::BodyMedium);
             renderer_.draw_text(L(replaced ? S::RoutesOn : S::RoutesOff),
                                 make_rect(x0 + 16, y + 28, r.right - 38, y + 49), t.text_muted, FontStyle::Small);
             renderer_.draw_chevron_p(make_rect(r.right - 32, y + 20, r.right - 16, y + 36), routes_expand_p_,
-                                     point_in_rect(hover_x_, hover_y_, r) ? t.accent : t.text_secondary);
-            add_hit(r, HitRoutesExpand);
+                                     replaced ? (hov ? t.accent : t.text_secondary) : t.text_muted);
+            if (replaced) add_hit(r, HitRoutesExpand);
         }
         y += 62;
         if (routes_expand_p_ > 0.004f) {
-            const wchar_t* entries[] = {L"Ctrl+Shift+Esc", L(S::RouteTaskbar), L(S::RouteSecurity), L(S::RouteOther)};
+            const wchar_t* entries[] = {
+                L"Ctrl+Shift+Esc", L(S::RouteTaskbar), L(S::RouteSecurity),
+                L(S::RouteWinX), L(S::RouteStartMenu), L(S::RouteOther)
+            };
             static_assert(std::size(entries) == size_t(core::TaskManagerEntry::Count));
             const wchar_t* native_lbl = L(S::RouteNative);
             const float seg0_w = std::max(88.0f, std::ceil(renderer_.measure_text_width(L"HyperTask", FontStyle::SmallBold)) + 22.0f);
@@ -6917,6 +7021,7 @@ void AppWindow::draw_settings_page(const theme::SemanticTheme& t, RectF area) {
         draw_segmented_card(SegStartPage, L(i18n::S::SetStartPageTitle), L(i18n::S::SetStartPageDesc), start_items, std::size(start_items), HitSetStartPage);
     }
     draw_toggle_row(L(i18n::S::SetAnimTitle), L(i18n::S::SetAnimDesc), animations_enabled_, HitToggleAnimations);
+    draw_toggle_row(L(i18n::S::SetSmoothScrollTitle), L(i18n::S::SetSmoothScrollDesc), smooth_scroll_enabled_, HitToggleSmoothScroll);
     {
         const wchar_t* sg_desc = (!renderer_.is_gpu_probed() || renderer_.is_gpu_available())
                                      ? L(i18n::S::SetSmoothGraphsDescGpu)

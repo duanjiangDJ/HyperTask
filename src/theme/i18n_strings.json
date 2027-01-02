@@ -919,10 +919,10 @@
       "既定のタスク マネージャーに設定"
     ],
     [
-      "影响所有用户。移动或删除程序前，请先关闭此开关。",
-      "影響所有使用者。移動或刪除程式前，請先關閉此開關。",
-      "Applies to all users. Turn off before moving or deleting HyperTask.",
-      "すべてのユーザーに適用されます。移動や削除の前にオフにしてください。"
+      "设置 HyperTask 为系统默认任务管理器，仅对当前账户生效，移动或删除程序前请务必关闭此开关。",
+      "將 HyperTask 設為系統預設工作管理員，僅對目前帳戶生效，移動或刪除程式前請務必關閉此開關。",
+      "Set HyperTask as default Task Manager for this account. Turn this off before moving or deleting HyperTask.",
+      "HyperTask を既定のタスク マネージャーに設定します（このアカウントのみ有効）。移動や削除の前に必ずオフにしてください。"
     ],
     [
       "显示语言",
@@ -2449,16 +2449,16 @@
       "起動方法ごとの設定"
     ],
     [
-      "设为默认后对当前账户生效。选择系统原生可自动通过计划任务免 UAC 启动。",
-      "設為預設後對目前帳戶生效。選擇系統原生可自動透過工作排程免 UAC 啟動。",
-      "Applies to this account when set as default. System native opens without a UAC prompt via Task Scheduler.",
-      "既定にするとこのアカウントに適用されます。システム標準はタスク スケジューラ経由で UAC なしで起動します。"
+      "请先开启“设为默认任务管理器”后再设置各系统入口。",
+      "請先開啟「設為預設工作管理員」後再設定各系統入口。",
+      "Turn on \"Set as default Task Manager\" above to configure launch entries.",
+      "上の「既定のタスク マネージャーに設定」をオンにすると各入口を設定できます。"
     ],
     [
-      "仅对当前账户生效。未知来源按“其他入口”处理。系统原生入口将免 UAC 直接启动 Windows 任务管理器。",
-      "僅適用於目前帳戶。不明來源使用「其他入口」。系統原生入口將免 UAC 直接啟動 Windows 工作管理員。",
-      "For this account. Unknown sources use Other. System native launches Windows Task Manager without a UAC prompt.",
-      "このアカウントのみ。不明な起動元は「その他」に従います。システム標準は UAC なしで Windows タスク マネージャーを起動します。"
+      "手动设置系统各任务管理器的入口，初次触发系统原生入口时需要通过 UAC。",
+      "手動設定系統各工作管理員的入口，初次觸發系統原生入口時需要透過 UAC。",
+      "Choose which app opens for each entry. First native launch requires UAC.",
+      "各起動入口の動作を手動設定します。初回のシステム標準起動時に UAC が必要です。"
     ],
     [
       "任务栏右键菜单",
@@ -2467,16 +2467,16 @@
       "タスク バーのメニュー"
     ],
     [
-      "Ctrl+Alt+Del 后选择任务管理器",
-      "Ctrl+Alt+Del 後選擇工作管理員",
-      "Ctrl+Alt+Del, then Task Manager",
-      "Ctrl+Alt+Del からタスク マネージャー"
+      "Ctrl+Alt+Del",
+      "Ctrl+Alt+Del",
+      "Ctrl+Alt+Del",
+      "Ctrl+Alt+Del"
     ],
     [
-      "其他入口",
-      "其他入口",
-      "Other",
-      "その他"
+      "Win+R / 命令行 / 其他入口",
+      "Win+R / 命令列 / 其他入口",
+      "Win+R / Command line / Other",
+      "Win+R / コマンド / その他"
     ],
     [
       "已有其他关联或无法读取。请先用原程序撤销设置。",
@@ -2491,10 +2491,10 @@
       "Windows タスク マネージャーを起動できないため、HyperTask を開きます。"
     ],
     [
-      "此设置将更改所有用户打开任务管理器的方式。移动或删除 HyperTask 前，请先关闭此开关。是否继续？",
-      "此設定會變更所有使用者開啟工作管理員的方式。移動或刪除 HyperTask 前，請先關閉此開關。是否繼續？",
-      "Change how all users open Task Manager? Turn this off before moving or deleting HyperTask.",
-      "すべてのユーザーの起動設定を変更しますか？HyperTask の移動や削除の前にこの設定をオフにしてください。"
+      "将 HyperTask 设为当前账户的默认任务管理器。移动或删除 HyperTask 前，请务必先关闭此开关。是否继续？",
+      "將 HyperTask 設為目前帳戶的預設工作管理員。移動或刪除 HyperTask 前，請務必先關閉此開關。是否繼續？",
+      "Set HyperTask as the default Task Manager for this account? Turn this off before moving or deleting HyperTask.",
+      "このアカウントの既定のタスク マネージャーに設定しますか？HyperTask の移動や削除の前に必ずオフにしてください。"
     ],
     [
       "侧栏性能指标",
@@ -2567,6 +2567,30 @@
       "系統原生",
       "System native",
       "システム標準"
+    ],
+    [
+      "开始图标右键 / Win+X",
+      "開始圖示右鍵 / Win+X",
+      "Start button menu / Win+X",
+      "スタート右クリック / Win+X"
+    ],
+    [
+      "开始菜单 / 搜索",
+      "開始功能表 / 搜尋",
+      "Start menu / Search",
+      "スタート メニュー / 検索"
+    ],
+    [
+      "平滑滚动",
+      "平滑捲動",
+      "Smooth scrolling",
+      "スムーズ スクロール"
+    ],
+    [
+      "使用鼠标滚轮浏览列表和设置页时平滑移动。",
+      "使用滑鼠滾輪瀏覽清單與設定頁時平滑移動。",
+      "Smoothly animate mouse wheel scrolling across lists and settings.",
+      "リストや設定画面でのマウス ホイール操作を滑らかにします。"
     ]
   ],
   "proc_names": [
