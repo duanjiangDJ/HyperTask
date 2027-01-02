@@ -25,11 +25,11 @@ HyperTask is a standalone replacement for the Windows Task Manager. It keeps the
 
 ## Download
 
-Download the executable for your architecture from the [Releases](https://github.com/duanjiangDJ/HyperTask/releases/latest) page and run it directly:
+Download the executable for your architecture from the [Releases](https://github.com/duanjiangDJ/HyperTask/releases/latest) page. These examples use v1.6.0.
 
-- `HyperTask-win-x64.exe`: 64-bit Windows (Windows 7 SP1 to Windows 11)
-- `HyperTask-win-x86.exe`: 32-bit Windows
-- `HyperTask-win-arm64.exe`: Windows on ARM64
+- `HyperTask-v1.6.0-win-x64.exe`: 64-bit Windows (Windows 7 SP1 / 8 / 8.1 / 10 / 11)
+- `HyperTask-v1.6.0-win-x86.exe`: 32-bit Windows (Windows 7 SP1 / 8 / 8.1 / 10 / 11)
+- `HyperTask-v1.6.0-win-arm64.exe`: Windows on ARM64 (Windows 11)
 - `SHA256SUMS.txt`: checksums for verifying downloads
 
 ## Features
@@ -38,10 +38,10 @@ Download the executable for your architecture from the [Releases](https://github
 - Grouped or flat process list with collapsible multi-instance groups, native app icons, localized Windows display names, and quick search (`Ctrl+F`).
 - Customizable columns (resize, drag to reorder, show/hide, values or percentages) and standard process controls (end task, restart Explorer, end process tree, efficiency mode, suspend/resume, priority, CPU affinity).
 - Hardware monitoring for multi-socket CPUs, memory (SMBIOS speed, slots, and composition), multiple physical disks, multiple network adapters, multiple GPUs (selectable engine graphs and VRAM), and NPUs.
-- Smooth refresh-rate-synced graphs with hover coordinates, overview summary mode, and single-graph summary mode.
-- One-click replacement for Windows `taskmgr.exe`, title-bar Always on Top pin button, minimize to system tray, custom start page, and custom hotkeys.
-- Built-in background auto-update with SHA-256 verification (applied on next launch).
-- 5 themes (Fluent Dark/Light, Catppuccin Mocha/Macchiato/Latte) and 4 languages (English, Simplified Chinese, Traditional Chinese, Japanese).
+- Smooth refresh-rate-synced graphs with hover coordinates, overview summary mode, single-graph summary mode, and configurable sidebar performance metric.
+- One-click replacement for Windows `taskmgr.exe` with per-entry launch routing (`Ctrl+Shift+Esc`, Taskbar menu, `Ctrl+Alt+Del`, Start button / `Win+X`, Start menu / Search, and `Win+R` / Other), title-bar Always on Top pin button, minimize to system tray, custom start page, and custom hotkeys.
+- Built-in background auto-update with SHA-256 verification (protected folders may require administrator approval).
+- 5 themes (Fluent Dark/Light, Catppuccin Mocha/Macchiato/Latte) with smooth theme transitions, VBlank-synced smooth scrolling and UI animations, and 4 languages (English, Simplified Chinese, Traditional Chinese, Japanese).
 
 ## Notes on Administrator privileges
 
@@ -55,13 +55,17 @@ Under **Startup and monitoring**, choose how HyperTask runs on future launches.
 
 ## Replacing Windows Task Manager
 
-Move `HyperTask.exe` to a permanent directory (such as `C:\Tools\HyperTask\HyperTask.exe`) before turning on **Set as default Task Manager** in Settings. Once enabled, `Ctrl+Shift+Esc`, `Ctrl+Alt+Del`, and the taskbar right-click menu will open HyperTask.
+Keep the executable in a fixed location that only trusted administrators can modify. **Set as default Task Manager** registers HyperTask under the system `Image File Execution Options` key for `taskmgr.exe`, preserves any existing third-party association rather than overwriting it, and applies to the current Windows account (other accounts are forwarded to Windows Task Manager). Turn this switch off before moving or deleting HyperTask.
 
-To switch back, turn the option off in Settings or run `HyperTask.exe --uninstall-replace` as Administrator. If `HyperTask.exe` was moved or deleted while replacement was active, run this in an elevated terminal to restore the built-in Task Manager:
+Once enabled, you can configure **Choose which task manager opens** under **Settings → General** to pick HyperTask or System native independently for `Ctrl+Shift+Esc`, Taskbar menu, `Ctrl+Alt+Del`, Start button menu / `Win+X`, Start menu / Search, and `Win+R` / Command line / Other. HyperTask also registers the on-demand scheduled task `HyperTaskNativeTaskMgr` so entries set to System native open Windows Task Manager without repeated UAC prompts.
 
-```powershell
-reg delete "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\taskmgr.exe" /v Debugger /f
-```
+## Removing HyperTask
+
+1. Before moving or deleting the executable, use the same copy to turn off **Set as default Task Manager** under **Settings → General**. If you moved it, restore it to its original path first. Turning it off removes the IFEO entry and the `HyperTaskNativeTaskMgr` task. Check that `Ctrl+Shift+Esc` opens Windows Task Manager.
+2. If you enabled the monitoring service or administrator startup task, select **Standard startup** under **Settings → Administrator privileges → Startup and monitoring** and approve the change. HyperTask attempts to remove the service, scheduled task, and any copy it created for them. A copy in use may remain in `%ProgramFiles%\HyperTask`.
+3. After confirming those changes, exit HyperTask, including any tray instance, and delete the downloaded executable.
+
+If you cannot restore the executable, ask an administrator to inspect the `Debugger` value under `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\taskmgr.exe`. Remove only that value and only if it exactly matches the quoted original HyperTask path followed by `--replaced`. Leave the key and any other program's configuration intact.
 
 ## Resource usage
 
@@ -90,7 +94,7 @@ The x64 executable is 549 KB and links only 8 built-in Windows DLLs (`KERNEL32`,
 
 ## Building from source
 
-Requires Windows 10/11 (x64), [MSYS2](https://www.msys2.org/) MinGW64 (`pacman -S --needed mingw-w64-x86_64-gcc mingw-w64-x86_64-binutils`), and Python 3.9+.
+Build host requirements: Windows 10/11 (x64), [MSYS2](https://www.msys2.org/) MinGW64 (`pacman -S --needed mingw-w64-x86_64-gcc mingw-w64-x86_64-binutils`), and Python 3.9+ (required by MSYS2 and Python; the built x64/x86 executables run on Windows 7 SP1 / 8 / 8.1 / 10 / 11).
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File build.ps1 -Release -Tests

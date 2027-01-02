@@ -8,6 +8,7 @@
 
 #include <windows.h>
 #include <cstdint>
+#include <string_view>
 
 namespace ht::core {
 
@@ -49,9 +50,21 @@ enum class TaskQueryState : uint8_t {
 
 bool is_current_process_elevated() noexcept;
 AccountElevationKind query_account_elevation_kind() noexcept;
-bool is_taskmgr_replaced() noexcept;
+enum class TaskManagerOwner { Windows, HyperTask, Conflict };
+enum class TaskManagerEntry : uint32_t { Shortcut, Taskbar, SecurityScreen, WinX, StartMenu, Other, Count };
+enum class TaskManagerLaunch { HyperTask, WindowsStarted, WindowsFailed, Cancelled };
+TaskManagerOwner taskmgr_owner() noexcept;
+TaskManagerEntry taskmgr_entry(std::wstring_view origin) noexcept;
+uint32_t native_taskmgr_entries() noexcept;
+TaskManagerLaunch dispatch_taskmgr(std::wstring_view origin, bool elevated_request = false);
+inline bool is_taskmgr_replaced() noexcept { return taskmgr_owner() == TaskManagerOwner::HyperTask; }
+inline uint32_t entry_bit(TaskManagerEntry entry) noexcept { return 1u << static_cast<uint32_t>(entry); }
+inline bool use_windows_taskmgr(uint32_t entries, std::wstring_view origin) noexcept {
+    return (entries & entry_bit(taskmgr_entry(origin))) != 0;
+}
 ProcessActionResult set_taskmgr_replaced_direct(bool enable);
 ProcessActionResult set_taskmgr_replaced(bool enable, HWND owner);
+bool is_native_taskmgr_task_installed() noexcept;
 TaskQueryState query_silent_admin_task_state() noexcept;
 bool is_silent_admin_task_enabled() noexcept;
 ProcessActionResult set_silent_admin_task_direct(bool enable, const wchar_t* target_exe = nullptr);

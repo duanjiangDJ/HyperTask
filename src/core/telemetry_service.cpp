@@ -294,6 +294,8 @@ std::wstring get_protected_install_dir_w() {
     return dir;
 }
 
+} // namespace
+
 // Ensures permanent elevated targets (LocalSystem service / HighestAvailable task) run from a
 // SYSTEM+Administrators-protected directory (%ProgramFiles%\HyperTask) rather than a user-writable folder!
 bool stage_protected_permanent_exe(std::wstring& out_path) {
@@ -335,7 +337,12 @@ bool stage_protected_permanent_exe(std::wstring& out_path) {
     return true;
 }
 
-void cleanup_protected_permanent_exe() noexcept {
+void cleanup_protected_permanent_exe_if_unused() noexcept {
+    if (is_telemetry_service_installed() ||
+        query_silent_admin_task_state() == TaskQueryState::Ready ||
+        is_native_taskmgr_task_installed()) {
+        return;
+    }
     const std::wstring dir = get_protected_install_dir_w();
     if (dir.empty()) return;
     const std::wstring dst = dir + L"\\HyperTask.exe";
@@ -345,8 +352,6 @@ void cleanup_protected_permanent_exe() noexcept {
     DeleteFileW(dst.c_str());
     RemoveDirectoryW(dir.c_str());
 }
-
-} // namespace
 
 void write_telemetry_shm_block(TelemetryShmBlock& blk,
                                const std::unordered_map<uint32_t, uint64_t>& net_bps,
@@ -691,7 +696,7 @@ ProcessActionResult set_permanent_admin_mode_direct(PermanentAdminMode mode) {
             if (was_svc && !orig_svc_path.empty()) (void)set_telemetry_service_direct(true, orig_svc_path.c_str());
             return r2;
         }
-        cleanup_protected_permanent_exe();
+        cleanup_protected_permanent_exe_if_unused();
         return {true, 0, ht::i18n::tr_active_utf8(ht::i18n::S::ToastPermAdminOff)};
     }
 

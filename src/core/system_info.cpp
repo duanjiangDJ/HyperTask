@@ -354,7 +354,6 @@ void query_disk_hardware(DiskHardwareInfo& dhw) {
         }
         RegCloseKey(scsi);
     }
-    if (dhw.media_type.empty()) dhw.media_type = "SSD";
     if (dhw.model.empty()) dhw.model = "";
 }
 
@@ -2937,7 +2936,6 @@ void query_all_disks(std::vector<DiskHardwareInfo>& disks, std::vector<DiskVolum
         else if (contains_icase(info.model, "NVMe")) info.media_type = "SSD (NVMe)";
         else if (contains_icase(info.model, "SSD")) info.media_type = "SSD";
         else if (bus_type == 7) info.media_type = info.is_removable ? "USB" : "Disk (USB)";
-        else info.media_type = "SSD / HDD";
 
         // IOCTL_DISK_GET_LENGTH_INFO (0x0007405C)
         LARGE_INTEGER len_info{};

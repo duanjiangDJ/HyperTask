@@ -1,22 +1,22 @@
 {
   "table": [
     [
-      "任务管理器",
-      "工作管理員",
-      "Task Manager",
-      "タスク マネージャー"
+      "HyperTask",
+      "HyperTask",
+      "HyperTask",
+      "HyperTask"
     ],
     [
-      "键入名称、发布者或 PID 进行搜索 (Ctrl+F)",
-      "輸入名稱、發行者或 PID 進行搜尋 (Ctrl+F)",
-      "Type a name, publisher, or PID to search (Ctrl+F)",
-      "名前、発行元、または PID を入力して検索 (Ctrl+F)"
+      "搜索（Ctrl+F）",
+      "搜尋（Ctrl+F）",
+      "Search this list (Ctrl+F)",
+      "一覧を検索 (Ctrl+F)"
     ],
     [
-      "输入名称、PID 或服务名...",
-      "輸入名稱、PID 或服務名稱...",
-      "Type name, PID, or service...",
-      "名前、PID、サービス名を入力..."
+      "输入搜索内容",
+      "輸入搜尋內容",
+      "Search this list",
+      "一覧を検索"
     ],
     [
       "进程",
@@ -67,22 +67,22 @@
       "設定"
     ],
     [
-      "分组折叠",
-      "分組折疊",
+      "分组视图",
+      "群組檢視",
       "Grouped",
       "グループ化"
     ],
     [
-      "平铺排序",
-      "平鋪排序",
-      "Flat",
-      "フラット"
+      "列表视图",
+      "清單檢視",
+      "Ungrouped",
+      "グループ化なし"
     ],
     [
       "运行新任务",
       "執行新工作",
       "Run new task",
-      "新しいタスク"
+      "新しいタスクを実行"
     ],
     [
       "结束任务",
@@ -99,14 +99,14 @@
     [
       "效率模式",
       "效率模式",
-      "Efficiency",
+      "Efficiency mode",
       "効率モード"
     ],
     [
-      "打开路径",
-      "開啟位置",
-      "Open path",
-      "場所を開く"
+      "打开所在文件夹",
+      "開啟所在資料夾",
+      "Open file location",
+      "ファイルの場所を開く"
     ],
     [
       "名称",
@@ -195,8 +195,8 @@
     [
       "高占用",
       "高使用率",
-      "High",
-      "高負荷"
+      "High CPU",
+      "CPU 高負荷"
     ],
     [
       "系统",
@@ -223,8 +223,8 @@
       "既定でグループを展開"
     ],
     [
-      "重新启动 (Windows 资源管理器)",
-      "重新啟動 (Windows 檔案總管)",
+      "重新启动 Windows 资源管理器",
+      "重新啟動 Windows 檔案總管",
       "Restart (Windows Explorer)",
       "再起動 (エクスプローラー)"
     ],
@@ -235,16 +235,16 @@
       "プロセス ツリーの終了"
     ],
     [
-      "效率模式 (EcoQoS)",
-      "效率模式 (EcoQoS)",
-      "Efficiency mode (EcoQoS)",
-      "効率モード (EcoQoS)"
+      "启用效率模式（EcoQoS）",
+      "啟用效率模式（EcoQoS）",
+      "Enable efficiency mode",
+      "効率モードをオンにする"
     ],
     [
       "关闭效率模式 (EcoQoS)",
       "關閉效率模式 (EcoQoS)",
-      "Disable Efficiency mode",
-      "効率モードをオフ"
+      "Disable efficiency mode",
+      "効率モードをオフにする"
     ],
     [
       "挂起进程",
@@ -262,7 +262,7 @@
       "转到详细信息",
       "移至詳細資料",
       "Go to details",
-      "詳細の表示"
+      "詳細に移動"
     ],
     [
       "设置优先级",
@@ -283,10 +283,10 @@
       "ファイルの場所を開く"
     ],
     [
-      "联机搜索",
-      "線上搜尋",
-      "Search online",
-      "オンラインで検索"
+      "用必应搜索进程名",
+      "使用 Bing 搜尋處理程序名稱",
+      "Search Bing for this process name",
+      "プロセス名を Bing で検索"
     ],
     [
       "属性",
@@ -361,14 +361,14 @@
       "イーサネット"
     ],
     [
-      "切换: 逻辑处理器",
-      "切換: 邏輯處理器",
+      "显示逻辑处理器",
+      "顯示邏輯處理器",
       "Logical processors",
       "論理プロセッサ"
     ],
     [
-      "切换: 总体利用率",
-      "切換: 整體使用率",
+      "显示总体利用率",
+      "顯示整體使用率",
       "Overall utilization",
       "全体使用率"
     ],
@@ -603,18 +603,18 @@
     [
       "显存架构:",
       "記憶體架構:",
-      "Memory arch:",
+      "Memory type:",
       "メモリ構成:"
     ],
     [
-      "性能 · 概览摘要",
-      "效能 · 概覽摘要",
+      "性能概览",
+      "效能概覽",
       "Performance · Summary",
       "パフォーマンス · 概要"
     ],
     [
-      "性能 · 图形摘要",
-      "效能 · 圖形摘要",
+      "性能图表",
+      "效能圖表",
       "Performance · Graph",
       "パフォーマンス · グラフ"
     ],
@@ -643,10 +643,10 @@
       "60 秒"
     ],
     [
-      "删除使用历史记录",
-      "刪除使用歷程記錄",
-      "Delete usage history",
-      "使用履歴の削除"
+      "重置 CPU 和 I/O 统计",
+      "重設 CPU 與 I/O 統計",
+      "Reset CPU and I/O totals",
+      "CPU 時間と I/O 累計をリセット"
     ],
     [
       "应用名称",
@@ -661,26 +661,26 @@
       "CPU 時間"
     ],
     [
-      "累计磁盘读取",
-      "累計磁碟讀取",
-      "Disk read",
-      "ディスク読み取り"
+      "累计 I/O 读取量",
+      "累計 I/O 讀取量",
+      "I/O read bytes",
+      "I/O 読み取り量"
     ],
     [
-      "累计磁盘写入",
-      "累計磁碟寫入",
-      "Disk write",
-      "ディスク書き込み"
+      "累计 I/O 写入量",
+      "累計 I/O 寫入量",
+      "I/O write bytes",
+      "I/O 書き込み量"
     ],
     [
-      "峰值工作集",
-      "尖峰工作集",
-      "Peak memory",
-      "ピーク メモリ"
+      "峰值工作集合计",
+      "尖峰工作集總和",
+      "Sum of peak working sets",
+      "ピーク ワーキング セットの合計"
     ],
     [
       "实例数",
-      "執行個體",
+      "執行個體數",
       "Instances",
       "インスタンス"
     ],
@@ -715,8 +715,8 @@
       "実行ファイル"
     ],
     [
-      "作用域",
-      "範圍",
+      "适用范围",
+      "適用範圍",
       "Scope",
       "スコープ"
     ],
@@ -771,8 +771,8 @@
     [
       "结束进程树",
       "結束處理程序樹",
-      "End tree",
-      "ツリー終了"
+      "End process tree",
+      "プロセス ツリーの終了"
     ],
     [
       "设置相关性",
@@ -793,16 +793,16 @@
       "ユーザー名"
     ],
     [
-      "专用工作集",
-      "專用工作集",
-      "Private WS",
-      "専用 WS"
+      "工作集",
+      "工作集",
+      "Working set",
+      "ワーキング セット"
     ],
     [
       "提交大小",
       "認可大小",
       "Commit size",
-      "コミット"
+      "コミット サイズ"
     ],
     [
       "优先级",
@@ -817,10 +817,10 @@
       "説明 / パス"
     ],
     [
-      "打开服务 MMC",
-      "開啟服務 MMC",
+      "打开服务管理器",
+      "開啟服務管理員",
       "Open Services",
-      "サービス管理"
+      "サービスを開く"
     ],
     [
       "刷新",
@@ -843,7 +843,7 @@
     [
       "服务名",
       "服務名稱",
-      "Service ID",
+      "Service name",
       "サービス名"
     ],
     [
@@ -919,10 +919,10 @@
       "既定のタスク マネージャーに設定"
     ],
     [
-      "使用此应用替代 Windows 任务管理器，关闭后恢复系统默认设置。",
-      "使用此應用程式取代 Windows 工作管理員，關閉後還原系統預設。",
-      "Replace Windows Task Manager with this app. Turn off to restore default.",
-      "このアプリで Windows タスク マネージャーを置き換えます。オフで復元します。"
+      "设置 HyperTask 为系统默认任务管理器，仅对当前账户生效，移动或删除程序前请务必关闭此开关。",
+      "將 HyperTask 設為系統預設工作管理員，僅對目前帳戶生效，移動或刪除程式前請務必關閉此開關。",
+      "Set HyperTask as default Task Manager for this account. Turn this off before moving or deleting HyperTask.",
+      "HyperTask を既定のタスク マネージャーに設定します（このアカウントのみ有効）。移動や削除の前に必ずオフにしてください。"
     ],
     [
       "显示语言",
@@ -949,10 +949,10 @@
       "既定でプロセス グループを展開"
     ],
     [
-      "在进程列表中默认展开同进程及其子进程分组，关闭则默认折叠。",
-      "在處理程序清單中預設展開同處理程序與子處理程序分組，關閉則預設折疊。",
-      "Expand grouped processes and child tasks by default; turn off to collapse.",
-      "プロセス一覧で子プロセスを含むグループを既定で展開します。"
+      "默认展开进程组。关闭此选项后默认折叠。",
+      "預設展開處理程序群組。關閉此選項後預設摺疊。",
+      "Expand process groups by default. Turn this off to collapse them.",
+      "プロセス グループを既定で展開します。オフにすると折りたたみます。"
     ],
     [
       "应用主题",
@@ -973,10 +973,10 @@
       "既定の開始ページ"
     ],
     [
-      "设置启动任务管理器时默认打开的页面。",
-      "設定啟動工作管理員時預設開啟的頁面。",
-      "Choose which page opens by default when starting Task Manager.",
-      "タスク マネージャー起動時に最初に開くページを選択します。"
+      "选择启动 HyperTask 时打开的页面。",
+      "選擇啟動 HyperTask 時開啟的頁面。",
+      "Choose which page opens when you start HyperTask.",
+      "HyperTask の起動時に開くページを選択します。"
     ],
     [
       "界面动画",
@@ -993,20 +993,20 @@
     [
       "性能图表平滑滚动",
       "效能圖表平滑捲動",
-      "Smooth performance graphs",
-      "パフォーマンス グラフの平滑スクロール"
+      "Smooth graph scrolling",
+      "グラフを滑らかにスクロール"
     ],
     [
-      "按屏幕刷新率匀速滚动性能曲线（当前：GPU 硬件加速绘制，无 GPU 时自动回退 CPU）。",
-      "依螢幕更新率勻速捲動效能曲線（目前：GPU 硬體加速繪製，無 GPU 時自動回退 CPU）。",
-      "Scroll performance charts smoothly at display refresh rate (active: GPU hardware acceleration, auto-falls back to CPU).",
-      "画面リフレッシュレートに合わせてグラフを一定速度で滑らかに更新します（現在: GPU ハードウェア描画、非対応時は CPU へ自動切替）。"
+      "按屏幕刷新率滚动图表。优先使用 GPU 绘制。",
+      "依螢幕更新率捲動圖表。優先使用 GPU 繪製。",
+      "Scroll graphs at the display refresh rate. Use the GPU when available.",
+      "画面のリフレッシュ レートに合わせてグラフをスクロールし、利用可能な場合は GPU を使います。"
     ],
     [
-      "按屏幕刷新率匀速滚动性能曲线（当前：CPU 兼容模式绘制，检测到可用 GPU 时自动启用硬件加速）。",
-      "依螢幕更新率勻速捲動效能曲線（目前：CPU 相容模式繪製，偵測到可用 GPU 時自動啟用硬體加速）。",
-      "Scroll performance charts smoothly at display refresh rate (active: CPU compatibility renderer; auto-uses GPU when available).",
-      "画面リフレッシュレートに合わせてグラフを一定速度で滑らかに更新します（現在: CPU 互換描画、GPU 利用可能時は自動有効化）。"
+      "按屏幕刷新率滚动图表。当前使用 CPU 绘制。",
+      "依螢幕更新率捲動圖表。目前使用 CPU 繪製。",
+      "Scroll graphs at the display refresh rate. The CPU is currently in use.",
+      "画面のリフレッシュ レートに合わせてグラフをスクロールします。現在は CPU で描画しています。"
     ],
     [
       "始终置顶",
@@ -1015,10 +1015,10 @@
       "常に手前に表示"
     ],
     [
-      "使任务管理器窗口始终显示在其他普通窗口上方。",
-      "使工作管理員視窗始終顯示在其他一般視窗上方。",
-      "Keep the Task Manager window above other normal windows.",
-      "タスク マネージャーを他の通常ウィンドウより手前に固定します。"
+      "将 HyperTask 保持在其他普通窗口上方。",
+      "讓 HyperTask 保持在其他一般視窗上方。",
+      "Keep HyperTask above other windows.",
+      "HyperTask を常に手前に表示します。"
     ],
     [
       "最小化到系统托盘",
@@ -1033,10 +1033,10 @@
       "最小化時にウィンドウを隠し、トレイにシステム使用率を表示します。"
     ],
     [
-      "数据刷新频率",
-      "資料更新頻率",
-      "Data update speed",
-      "データ更新頻度"
+      "数据刷新间隔",
+      "資料更新間隔",
+      "Refresh interval",
+      "更新間隔"
     ],
     [
       "设置系统性能数据和进程信息的刷新间隔。",
@@ -1047,20 +1047,20 @@
     [
       "快速 (0.5 秒)",
       "快速 (0.5 秒)",
-      "High (0.5s)",
-      "高 (0.5 秒)"
+      "Fast (0.5 s)",
+      "高速 (0.5 秒)"
     ],
     [
       "标准 (1 秒)",
       "標準 (1 秒)",
-      "Normal (1s)",
+      "Normal (1 s)",
       "通常 (1 秒)"
     ],
     [
-      "缓慢 (2 秒)",
-      "緩慢 (2 秒)",
-      "Low (2s)",
-      "低 (2 秒)"
+      "慢速（2 秒）",
+      "慢速（2 秒）",
+      "Slow (2 s)",
+      "低速 (2 秒)"
     ],
     [
       "暂停",
@@ -1089,13 +1089,13 @@
     [
       "切换概览视图",
       "切換概覽檢視",
-      "Toggle overview summary",
+      "Toggle overview",
       "概要ビューの切り替え"
     ],
     [
       "切换图形视图",
       "切換圖形檢視",
-      "Toggle graph summary",
+      "Toggle graph view",
       "グラフ ビューの切り替え"
     ],
     [
@@ -1105,22 +1105,22 @@
       "アニメーションの切り替え"
     ],
     [
-      "按下按键... (Esc 取消)",
-      "按下按鍵... (Esc 取消)",
-      "Press key... (Esc cancel)",
-      "キーを押下... (Esc で取消)"
+      "按下快捷键（Esc 取消）",
+      "按下快速鍵（Esc 取消）",
+      "Press a key (Esc to cancel)",
+      "キーを押してください (Esc でキャンセル)"
     ],
     [
       "恢复默认",
       "還原預設",
-      "Reset defaults",
+      "Restore defaults",
       "既定に戻す"
     ],
     [
       "后台服务已提供网络和磁盘数据，无需重启。",
       "背景服務已提供網路和磁碟資料，無須重新啟動。",
-      "Network and disk data ready. No restart needed.",
-      "ネットワークとディスクの監視に再起動は不要です。"
+      "The service provides network and disk data. No restart needed.",
+      "サービスからネットワークとディスクの情報を取得できます。再起動は不要です。"
     ],
     [
       "资源监视器",
@@ -1129,20 +1129,20 @@
       "リソース モニター"
     ],
     [
-      "服务管理",
-      "服務管理",
+      "服务管理器",
+      "服務管理員",
       "Services",
       "サービス管理"
     ],
     [
-      "释放闲置内存",
-      "釋放閒置記憶體",
-      "Release idle memory",
-      "待機メモリを解放"
+      "释放 HyperTask 闲置内存",
+      "釋放 HyperTask 閒置記憶體",
+      "Free HyperTask idle memory",
+      "HyperTask の未使用メモリを解放"
     ],
     [
-      "管理员身份运行中",
-      "以系統管理員身分執行中",
+      "正以管理员身份运行",
+      "正以系統管理員身分執行",
       "Running as administrator",
       "管理者として実行中"
     ],
@@ -1213,16 +1213,16 @@
       "不明"
     ],
     [
-      "受保护",
-      "受保護",
-      "Protected",
-      "保護済み"
+      "未知",
+      "未知",
+      "Unavailable",
+      "取得不可"
     ],
     [
-      "受保护系统进程",
-      "受保護系統處理程序",
-      "Protected system process",
-      "保護されたシステム プロセス"
+      "无法获取",
+      "無法取得",
+      "Unavailable",
+      "取得不可"
     ],
     [
       "物理内存",
@@ -1249,8 +1249,8 @@
       "VRAM"
     ],
     [
-      "% 利用率 (实线: 总计 · 虚线: 内核时间)",
-      "% 使用率 (實線: 總計 · 虛線: 核心時間)",
+      "利用率（实线为总计，虚线为内核时间）",
+      "使用率（實線為總計，虛線為核心時間）",
       "% Utilization (Solid: Total · Dashed: Kernel)",
       "% 使用率 (実線: 合計 · 破線: カーネル)"
     ],
@@ -1293,7 +1293,7 @@
     [
       "%u 个卷",
       "%u 個磁碟區",
-      "%u volumes",
+      "Volumes: %u",
       "%u ボリューム"
     ],
     [
@@ -1335,7 +1335,7 @@
     [
       "累计接收 / 发送:",
       "累計接收 / 傳送:",
-      "Total recv / send:",
+      "Total received / sent:",
       "累計受信 / 送信:"
     ],
     [
@@ -1357,10 +1357,10 @@
       "共有 GPU メモリ使用量"
     ],
     [
-      "PCI 总线 0",
-      "PCI 匯流排 0",
-      "PCI bus 0",
-      "PCI バス 0"
+      "未知",
+      "未知",
+      "Unknown",
+      "不明"
     ],
     [
       "独立显存",
@@ -1371,8 +1371,8 @@
     [
       "统一共享显存 (UMA)",
       "統一共用記憶體 (UMA)",
-      "Unified Shared (UMA)",
-      "ユニファイド共有 (UMA)"
+      "Unified memory (UMA)",
+      "統合メモリ (UMA)"
     ],
     [
       "未检测到硬件 NPU",
@@ -1381,8 +1381,8 @@
       "ハードウェア NPU が検出されません"
     ],
     [
-      "Compute / AI 推理利用率",
-      "Compute / AI 推論使用率",
+      "NPU 利用率",
+      "NPU 使用率",
       "Compute / AI inference utilization",
       "Compute / AI 推論使用率"
     ],
@@ -1405,28 +1405,28 @@
       "メモリ モジュール"
     ],
     [
-      "SSD / 本地磁盘",
-      "SSD / 本機磁碟",
-      "SSD / Local disk",
-      "SSD / ローカル ディスク"
+      "磁盘类型未知",
+      "磁碟類型未知",
+      "Unknown drive type",
+      "ドライブの種類は不明"
     ],
     [
-      "本地固定磁盘",
-      "本機固定磁碟",
-      "Local fixed disk",
-      "ローカル固定ディスク"
+      "未检测到卷",
+      "未偵測到磁碟區",
+      "No volumes found",
+      "ボリュームが見つかりません"
     ],
     [
-      "无活动硬件网卡",
-      "無使用中硬體網卡",
+      "没有可用的物理网卡",
+      "沒有可用的實體網路介面卡",
       "No active network adapter",
       "アクティブなネットワーク アダプターなし"
     ],
     [
-      "打开任务管理器",
-      "開啟工作管理員",
-      "Open Task Manager",
-      "タスク マネージャーを開く"
+      "打开 HyperTask",
+      "開啟 HyperTask",
+      "Open HyperTask",
+      "HyperTask を開く"
     ],
     [
       "退出",
@@ -1435,10 +1435,10 @@
       "終了"
     ],
     [
-      "任务管理器 — CPU %.0f%% | 内存 %.0f%% | GPU %.0f%%",
-      "工作管理員 — CPU %.0f%% | 記憶體 %.0f%% | GPU %.0f%%",
-      "Task Manager — CPU %.0f%% | Memory %.0f%% | GPU %.0f%%",
-      "タスク マネージャー — CPU %.0f%% | メモリ %.0f%% | GPU %.0f%%"
+      "HyperTask · CPU %.0f%% · 内存 %.0f%% · GPU %.0f%%",
+      "HyperTask · CPU %.0f%% · 記憶體 %.0f%% · GPU %.0f%%",
+      "HyperTask · CPU %.0f%% | Memory %.0f%% | GPU %.0f%%",
+      "HyperTask · CPU %.0f%% | メモリ %.0f%% | GPU %.0f%%"
     ],
     [
       "等待 GPU 计数器初始化...",
@@ -1473,42 +1473,42 @@
     [
       "百分比 (%)",
       "百分比 (%)",
-      "Percents (%)",
+      "Percentage (%)",
       "パーセント (%)"
     ],
     [
-      "值 (MB / GB)",
-      "值 (MB / GB)",
-      "Values (MB / GB)",
-      "値 (MB / GB)"
+      "内存用量",
+      "記憶體用量",
+      "Memory usage",
+      "メモリ使用量"
     ],
     [
-      "值 (MB/s)",
-      "值 (MB/s)",
-      "Values (MB/s)",
-      "値 (MB/s)"
+      "读写速率",
+      "讀寫速率",
+      "Transfer rate",
+      "転送速度"
     ],
     [
       "值 (Mbps)",
       "值 (Mbps)",
-      "Values (Mbps)",
-      "値 (Mbps)"
+      "Transfer rate",
+      "転送速度"
     ],
     [
-      "重置默认列宽、顺序与显示",
-      "重設預設欄寬、順序與顯示",
+      "还原默认列设置",
+      "還原預設欄位設定",
       "Reset columns to default",
       "列を既定にリセット"
     ],
     [
-      "概览摘要视图（全部硬件卡片）",
-      "概覽摘要檢視（全部硬體卡片）",
+      "概览视图（所有设备）",
+      "概覽檢視（所有裝置）",
       "Summary view (all hardware cards)",
       "概要ビュー (すべてのハードウェア)"
     ],
     [
-      "图形摘要视图（仅当前硬件图表）",
-      "圖形摘要檢視（僅目前硬體圖表）",
+      "图表视图（当前设备）",
+      "圖表檢視（目前裝置）",
       "Graph summary view (current chart only)",
       "グラフ概要ビュー (現在のグラフのみ)"
     ],
@@ -1519,10 +1519,10 @@
       "概要ビューを終了"
     ],
     [
-      "将图形更改为：逻辑处理器",
-      "將圖形變更為：邏輯處理器",
-      "Change graph to: Logical processors",
-      "グラフの変更: 論理プロセッサ"
+      "按逻辑处理器显示",
+      "依邏輯處理器顯示",
+      "Show logical processors",
+      "論理プロセッサを表示"
     ],
     [
       "复制硬件状态摘要",
@@ -1531,10 +1531,10 @@
       "ハードウェア概要をコピー"
     ],
     [
-      "PID %u  |  发布者: %s  |  描述: %s  |  优先级: %s  |  路径: %s",
-      "PID %u  |  發行者: %s  |  描述: %s  |  優先順序: %s  |  路徑: %s",
-      "PID %u  |  Publisher: %s  |  Description: %s  |  Priority: %s  |  Path: %s",
-      "PID %u  |  発行元: %s  |  説明: %s  |  優先度: %s  |  パス: %s"
+      "PID %u  ｜  公司名称：%s  ｜  描述：%s  ｜  优先级：%s  ｜  路径：%s",
+      "PID %u  ｜  公司名稱：%s  ｜  描述：%s  ｜  優先順序：%s  ｜  路徑：%s",
+      "PID %u  |  Company: %s  |  Description: %s  |  Priority: %s  |  Path: %s",
+      "PID %u  |  会社名: %s  |  説明: %s  |  優先度: %s  |  パス: %s"
     ],
     [
       "处理器相关性 — %ls",
@@ -1543,8 +1543,8 @@
       "プロセッサの関係 — %ls"
     ],
     [
-      "选择允许该进程在哪些逻辑处理器上运行：",
-      "選擇允許此處理程序在哪些邏輯處理器上執行：",
+      "选择此进程可以使用的逻辑处理器。",
+      "選擇此處理程序可使用的邏輯處理器。",
       "Select which processors this process may run on:",
       "このプロセスを実行できる論理プロセッサを選択:"
     ],
@@ -1567,10 +1567,10 @@
       "キャンセル"
     ],
     [
-      "进程必须至少关联一个逻辑处理器。",
-      "處理程序必須至少關聯一個邏輯處理器。",
-      "A process must be associated with at least one processor.",
-      "プロセスには少なくとも 1 つのプロセッサが必要です。"
+      "至少选择一个逻辑处理器。",
+      "請至少選擇一個邏輯處理器。",
+      "Select at least one logical processor.",
+      "論理プロセッサを 1 つ以上選択してください。"
     ],
     [
       "新建任务",
@@ -1581,12 +1581,12 @@
     [
       "请键入程序、文件夹、文档或 Internet 资源的名称，Windows 将为您打开它。",
       "請輸入程式、資料夾、文件或網際網路資源的名稱，Windows 將為您開啟。",
-      "Type the name of a program, folder, document, or Internet resource, and Windows will open it for you.",
-      "プログラム、フォルダー、ドキュメント、またはインターネット リソースの名前を入力してください。"
+      "Enter the name of a program, folder, document, or web address.",
+      "プログラム名、フォルダー名、ドキュメント名、または Web アドレスを入力してください。"
     ],
     [
-      "已重置列宽、顺序与默认列显示",
-      "已重設欄寬、順序與預設欄顯示",
+      "已还原默认列宽、顺序和可见列",
+      "已還原預設欄寬、順序和顯示的欄位",
       "Columns reset to default",
       "列の幅・順序・表示をリセットしました"
     ],
@@ -1597,10 +1597,10 @@
       "このサービスには実行中のプロセスがありません"
     ],
     [
-      "已重置应用使用历史记录基线",
-      "已重設應用程式使用歷程記錄基準",
-      "App history baseline reset",
-      "アプリの履歴の基準をリセットしました"
+      "已重置 CPU 时间和 I/O 统计",
+      "已重設 CPU 時間與 I/O 統計",
+      "CPU and I/O totals reset",
+      "CPU 時間と I/O 累計をリセットしました"
     ],
     [
       "已开启：始终置顶",
@@ -1615,14 +1615,14 @@
       "常に手前に表示: オフ"
     ],
     [
-      "已开启：最小化时隐藏到托盘",
-      "已開啟：最小化至系統匣",
+      "已启用“最小化到系统托盘”",
+      "已啟用「最小化到系統匣」",
       "Minimize to tray: On",
       "トレイに最小化: オン"
     ],
     [
-      "已关闭：最小化到托盘",
-      "已關閉：最小化至系統匣",
+      "已关闭“最小化到系统托盘”",
+      "已關閉「最小化到系統匣」",
       "Minimize to tray: Off",
       "トレイに最小化: オフ"
     ],
@@ -1645,16 +1645,16 @@
       "更新を再開しました"
     ],
     [
-      "更新间隔已设为 %d ms",
+      "刷新间隔已设为 %d ms",
       "更新間隔已設為 %d ms",
       "Update interval set to %d ms",
       "更新間隔を %d ms に設定しました"
     ],
     [
-      "已释放任务管理器冷内存工作集",
-      "已釋放工作管理員閒置記憶體",
-      "Released idle working set memory",
-      "待機メモリを解放しました"
+      "已请求释放 HyperTask 的闲置内存",
+      "已要求釋放 HyperTask 的閒置記憶體",
+      "Requested a memory trim for HyperTask",
+      "HyperTask のメモリ削減を要求しました"
     ],
     [
       "已复制硬件状态摘要到剪贴板",
@@ -1689,13 +1689,13 @@
     [
       "界面动画：开",
       "介面動畫：開",
-      "Animations: ON",
+      "Animations: On",
       "アニメーション: オン"
     ],
     [
       "界面动画：关",
       "介面動畫：關",
-      "Animations: OFF",
+      "Animations: Off",
       "アニメーション: オフ"
     ],
     [
@@ -1723,10 +1723,10 @@
       "保護された Windows カーネル プロセスは終了できません。"
     ],
     [
-      "已阻止结束 HyperTask 自身进程。",
-      "已阻止結束 HyperTask 自身處理程序。",
-      "Blocked terminating HyperTask itself.",
-      "HyperTask 自身の終了をブロックしました。"
+      "无法在 HyperTask 中结束自身进程。",
+      "無法在 HyperTask 中結束自身處理程序。",
+      "HyperTask cannot end its own process.",
+      "HyperTask 自身のプロセスは終了できません。"
     ],
     [
       "无法打开进程",
@@ -1755,14 +1755,14 @@
     [
       "已结束进程树中共 %u 个进程",
       "已結束處理程序樹中共 %u 個處理程序",
-      "Terminated %u processes in tree",
-      "プロセス ツリー内の %u 個のプロセスを終了しました"
+      "Processes ended in tree: %u",
+      "終了したプロセス数: %u"
     ],
     [
-      "（%u 个受保护）",
-      "（%u 個受保護）",
-      " (%u protected)",
-      "（%u 個は保護）"
+      "（另有 %u 个未能结束）",
+      "（另有 %u 個未能結束）",
+      " (%u failed)",
+      "（失敗: %u）"
     ],
     [
       "无法结束 Windows 资源管理器",
@@ -1791,14 +1791,14 @@
     [
       "无法挂起受保护进程或自身。",
       "無法暫停受保護處理程序或自身。",
-      "Cannot suspend protected process or self.",
-      "保護されたプロセスまたは自身は中断できません。"
+      "Cannot suspend HyperTask or a protected process.",
+      "HyperTask や保護されたプロセスは中断できません。"
     ],
     [
-      "NtSuspendProcess 不可用。",
-      "NtSuspendProcess 無法使用。",
-      "NtSuspendProcess is unavailable.",
-      "NtSuspendProcess は利用できません。"
+      "当前无法使用进程挂起功能。",
+      "目前無法使用暫停處理程序功能。",
+      "Suspending processes is unavailable on this system.",
+      "このシステムではプロセスを中断できません。"
     ],
     [
       "无法挂起进程",
@@ -1825,10 +1825,10 @@
       "カーネル プロセスは操作できません。"
     ],
     [
-      "NtResumeProcess 不可用。",
-      "NtResumeProcess 無法使用。",
-      "NtResumeProcess is unavailable.",
-      "NtResumeProcess は利用できません。"
+      "当前无法使用进程恢复功能。",
+      "目前無法使用繼續處理程序功能。",
+      "Resuming processes is unavailable on this system.",
+      "このシステムではプロセスを再開できません。"
     ],
     [
       "无法恢复进程",
@@ -1867,10 +1867,10 @@
       "優先度の設定に失敗しました"
     ],
     [
-      "已将 PID %u 优先级设为：%s",
-      "已將 PID %u 優先順序設為：%s",
-      "Set PID %u priority to: %s",
-      "PID %u の優先度を変更: %s"
+      "已将 PID %u 的优先级设为%s",
+      "已將 PID %u 的優先順序設為%s",
+      "Priority for PID %u set to %s",
+      "PID %u の優先度を %s に変更しました"
     ],
     [
       "无法对该进程切换效率模式。",
@@ -1903,8 +1903,8 @@
       "PID %u の効率モードを無効化"
     ],
     [
-      "无效的进程或处理器掩码。",
-      "無效的處理程序或處理器遮罩。",
+      "进程无效或未选择处理器。",
+      "處理程序無效或未選取處理器。",
       "Invalid process or processor mask.",
       "無効なプロセスまたはプロセッサ マスクです。"
     ],
@@ -1927,10 +1927,10 @@
       "PID %u の CPU 関係を更新しました"
     ],
     [
-      "无法读取该进程的处理器相关性（受保护进程需管理员权限）。",
-      "無法讀取該處理程序的處理器親和性（受保護處理程序需系統管理員權限）。",
-      "Unable to read processor affinity (protected processes require admin).",
-      "プロセッサの関係を読み取れません（保護プロセスには管理者権限が必要）。"
+      "无法读取此进程的处理器相关性。",
+      "無法讀取此處理程序的處理器親和性。",
+      "Could not read the processor affinity for this process.",
+      "このプロセスのプロセッサの関係を取得できませんでした。"
     ],
     [
       "无法创建相关性设置窗口。",
@@ -1941,7 +1941,7 @@
     [
       "已取消相关性修改",
       "已取消親和性修改",
-      "Affinity change cancelled",
+      "Affinity change canceled",
       "関係の変更をキャンセルしました"
     ],
     [
@@ -1999,10 +1999,10 @@
       "無効なプロセス名です。"
     ],
     [
-      "已在浏览器中搜索：%s",
-      "已在瀏覽器中搜尋：%s",
-      "Searched online for: %s",
-      "ブラウザーで検索: %s"
+      "正在用必应搜索 %s",
+      "正在使用 Bing 搜尋 %s",
+      "Opening Bing search for %s",
+      "Bing で %s を検索しています"
     ],
     [
       "无法获取当前可执行文件路径。",
@@ -2011,32 +2011,32 @@
       "実行ファイルのパスを取得できません。"
     ],
     [
-      "写入系统替换注册表需要管理员权限。",
-      "寫入系統取代登錄需要系統管理員權限。",
+      "需要管理员权限才能更改默认任务管理器。",
+      "需要系統管理員權限才能變更預設工作管理員。",
       "Administrator privileges are required to replace Task Manager.",
       "置き換え設定には管理者権限が必要です。"
     ],
     [
-      "设置 IFEO Debugger 失败。",
-      "設定 IFEO Debugger 失敗。",
-      "Failed to set IFEO Debugger.",
-      "IFEO Debugger の設定に失敗しました。"
+      "无法将 HyperTask 设为默认任务管理器。",
+      "無法將 HyperTask 設為預設工作管理員。",
+      "Could not set HyperTask as the default task manager.",
+      "HyperTask を既定のタスク マネージャーに設定できませんでした。"
     ],
     [
-      "已替换系统任务管理器（Ctrl+Shift+Esc / 任务栏 / taskmgr 均已接管）",
-      "已取代系統工作管理員（Ctrl+Shift+Esc / 工作列 / taskmgr 均已接管）",
-      "Replaced Windows Task Manager (Ctrl+Shift+Esc / Taskbar / taskmgr)",
-      "Windows タスク マネージャーを置き換えました"
+      "已将 HyperTask 设为默认任务管理器",
+      "已將 HyperTask 設為預設工作管理員",
+      "HyperTask is now the default task manager.",
+      "HyperTask を既定のタスク マネージャーに設定しました。"
     ],
     [
-      "已还原为 Windows 默认任务管理器",
-      "已還原為 Windows 預設工作管理員",
-      "Restored default Windows Task Manager",
-      "既定の Windows タスク マネージャーに戻しました"
+      "已取消将 HyperTask 设为默认任务管理器",
+      "已取消將 HyperTask 設為預設工作管理員",
+      "HyperTask is no longer the default task manager.",
+      "HyperTask の既定のタスク マネージャー設定を解除しました。"
     ],
     [
-      "还原系统任务管理器需要管理员权限。",
-      "還原系統工作管理員需要系統管理員權限。",
+      "需要管理员权限才能取消此设置。",
+      "需要系統管理員權限才能取消此設定。",
       "Administrator privileges are required to restore Task Manager.",
       "復元には管理者権限が必要です。"
     ],
@@ -2047,10 +2047,10 @@
       "実行ファイルが見つかりません。"
     ],
     [
-      "用户已取消 UAC 管理员授权。",
-      "使用者已取消 UAC 系統管理員授權。",
-      "UAC elevation was cancelled.",
-      "UAC 昇格がキャンセルされました。"
+      "已取消管理员授权",
+      "已取消系統管理員授權",
+      "Administrator approval canceled.",
+      "管理者権限の要求がキャンセルされました。"
     ],
     [
       "请求管理员权限失败。",
@@ -2059,22 +2059,22 @@
       "管理者権限の要求に失敗しました。"
     ],
     [
-      "已通过管理员授权替换系统任务管理器",
-      "已透過系統管理員授權取代系統工作管理員",
-      "Replaced Windows Task Manager with admin privileges",
-      "管理者権限でタスク マネージャーを置き換えました"
+      "已将 HyperTask 设为默认任务管理器",
+      "已將 HyperTask 設為預設工作管理員",
+      "HyperTask is now the default task manager.",
+      "HyperTask を既定のタスク マネージャーに設定しました。"
     ],
     [
-      "修改系统任务管理器替换状态失败。",
-      "修改系統工作管理員取代狀態失敗。",
-      "Failed to change Task Manager replacement state.",
-      "置き換え状態の変更に失敗しました。"
+      "无法更改默认任务管理器。",
+      "無法變更預設工作管理員。",
+      "Could not change the default task manager.",
+      "既定のタスク マネージャーを変更できませんでした。"
     ],
     [
-      "取消或无法以管理员身份重启。",
-      "取消或無法以系統管理員身分重啟。",
-      "Cancelled or unable to restart as administrator.",
-      "管理者としての再起動をキャンセルまたは失敗しました。"
+      "未能重新启动 HyperTask。",
+      "無法重新啟動 HyperTask。",
+      "Restart canceled or unsuccessful.",
+      "再起動がキャンセルされたか、失敗しました。"
     ],
     [
       "正在以管理员身份重启...",
@@ -2137,28 +2137,28 @@
       "サービス操作に失敗しました（エラー %lu）。"
     ],
     [
-      "已启动服务：%s",
-      "已啟動服務：%s",
-      "Started service: %s",
-      "サービスを開始: %s"
+      "已请求启动服务“%s”",
+      "已要求啟動服務「%s」",
+      "Start requested for %s",
+      "%s の開始を要求しました"
     ],
     [
-      "已停止服务：%s",
-      "已停止服務：%s",
-      "Stopped service: %s",
-      "サービスを停止: %s"
+      "已请求停止服务“%s”",
+      "已要求停止服務「%s」",
+      "Stop requested for %s",
+      "%s の停止を要求しました"
     ],
     [
-      "已重启服务：%s",
-      "已重新啟動服務：%s",
-      "Restarted service: %s",
-      "サービスを再起動: %s"
+      "已请求重启服务“%s”",
+      "已要求重新啟動服務「%s」",
+      "Restart requested for %s",
+      "%s の再起動を要求しました"
     ],
     [
       "权限不足，部分进程的网络和磁盘数据可能无法显示。",
       "權限不足，部分處理程序的網路和磁碟資料可能無法顯示。",
-      "Permissions limit network and disk data for some processes.",
-      "権限がないため、一部のプロセスのネットワークやディスクの情報を表示できません。"
+      "Some network and disk data may be unavailable with current permissions.",
+      "現在の権限では一部のプロセスのネットワークやディスクの情報を表示できない場合があります。"
     ],
     [
       "自动更新",
@@ -2167,10 +2167,10 @@
       "自動アップデート"
     ],
     [
-      "启动时在后台静默检查并下载新版本，准备就绪后于下次启动自动替换。",
-      "啟動時於背景靜默檢查並下載新版本，準備就緒後於下次啟動自動替換。",
-      "Silently check and download new releases in the background, then apply on next launch.",
-      "起動時にバックグラウンドで更新を確認・ダウンロードし、次回起動時に自動適用します。"
+      "启动时从 GitHub 检查并下载更新。安装时可能需要管理员批准。",
+      "啟動時從 GitHub 檢查並下載更新。安裝時可能需要系統管理員核准。",
+      "Check and download from GitHub on startup. Installation may require approval.",
+      "起動時に GitHub から更新をダウンロードします。適用に承認が必要な場合があります。"
     ],
     [
       "当前版本：v%s",
@@ -2179,10 +2179,10 @@
       "現在のバージョン: v%s"
     ],
     [
-      "将在后台定期检查更新",
-      "將在背景定期檢查更新",
-      "Checks automatically in the background",
-      "バックグラウンドで定期的に確認します"
+      "当前未在检查更新",
+      "目前未在檢查更新",
+      "No update check in progress",
+      "更新の確認は実行していません"
     ],
     [
       "正在检查更新...",
@@ -2193,42 +2193,42 @@
     [
       "已是最新版本",
       "已是最新版本",
-      "You're up to date",
+      "HyperTask is up to date",
       "最新バージョンです"
     ],
     [
       "正在后台下载 v%s...",
       "正在背景下載 v%s...",
-      "Downloading v%s in background...",
+      "Downloading v%s…",
       "v%s をバックグラウンドでダウンロード中..."
     ],
     [
       "v%s 已就绪，下次启动自动更新",
       "v%s 已就緒，下次啟動自動更新",
-      "v%s ready — will apply on next launch",
-      "v%s の準備完了（次回起動時に適用）"
+      "v%s is ready to install on next launch.",
+      "次回起動時に v%s を適用します。"
     ],
     [
-      "v%s 已就绪（目录受保护，点击以管理员应用）",
-      "v%s 已就緒（資料夾受保護，點擊以系統管理員套用）",
-      "v%s ready (protected folder — click to apply as Admin)",
-      "v%s の準備完了（保護フォルダのため管理者権限で適用）"
+      "安装 v%s 需要管理员批准",
+      "安裝 v%s 需要系統管理員核准",
+      "Installing v%s requires administrator approval.",
+      "v%s の適用には管理者の承認が必要です。"
     ],
     [
-      "检查更新失败，请稍后重试",
-      "檢查更新失敗，請稍後重試",
-      "Update check failed — try again later",
-      "更新の確認に失敗しました。後でお試しください"
+      "更新失败，请稍后重试",
+      "更新失敗，請稍後再試",
+      "Update failed. Try again later.",
+      "更新に失敗しました。時間をおいてもう一度お試しください。"
     ],
     [
-      "立即检查",
-      "立即檢查",
+      "检查更新",
+      "檢查更新",
       "Check now",
-      "今すぐ確認"
+      "更新を確認"
     ],
     [
-      "立即重启更新",
-      "立即重新啟動更新",
+      "重启并更新",
+      "重新啟動並更新",
       "Restart to update",
       "再起動して更新"
     ],
@@ -2239,10 +2239,10 @@
       "アップデートを確認中..."
     ],
     [
-      "新版本 v%s 已下载完成，将在下次启动时自动更新",
-      "新版本 v%s 已下載完成，將在下次啟動時自動更新",
-      "v%s downloaded — will apply on next launch",
-      "v%s のダウンロード完了（次回起動時に自動更新）"
+      "v%s 已下载，可在设置中安装",
+      "v%s 已下載，可在設定中安裝",
+      "v%s downloaded. Open Settings to update.",
+      "v%s をダウンロードしました。設定から更新できます。"
     ],
     [
       "已开启自动更新",
@@ -2251,8 +2251,8 @@
       "自動アップデートを有効にしました"
     ],
     [
-      "已关闭自动更新",
-      "已關閉自動更新",
+      "已关闭自动检查和下载",
+      "已關閉自動檢查與下載",
       "Automatic updates disabled",
       "自動アップデートを無効にしました"
     ],
@@ -2263,26 +2263,26 @@
       "常に管理者として起動"
     ],
     [
-      "每次启动时自动获取管理员权限，无需重复确认，也不安装后台服务。",
-      "每次啟動時自動取得系統管理員權限，無須重複確認，也不安裝背景服務。",
-      "No further prompts or background service required.",
-      "毎回、確認なしで管理者として起動します。常駐サービスは不要です。"
+      "通过计划任务以管理员身份启动 HyperTask，无需安装后台服务。",
+      "透過排程工作以系統管理員身分啟動 HyperTask，無須安裝背景服務。",
+      "Use a scheduled task to start HyperTask as administrator.",
+      "スケジュールされたタスクを使って管理者として起動します。"
     ],
     [
-      "下次起将以管理员身份启动",
-      "下次起將以系統管理員身分啟動",
-      "HyperTask will run as administrator on future launches",
-      "次回から管理者として起動します"
+      "已启用管理员启动模式",
+      "已啟用系統管理員啟動模式",
+      "Administrator startup enabled",
+      "管理者として起動する設定を有効にしました"
     ],
     [
-      "已关闭自动管理员启动",
-      "已關閉自動以系統管理員身分啟動",
-      "Automatic administrator startup disabled",
+      "已关闭管理员启动模式",
+      "已關閉系統管理員啟動模式",
+      "Administrator startup disabled",
       "管理者としての自動起動を解除しました"
     ],
     [
-      "%u 连接",
-      "%u 連線",
+      "%u 个连接",
+      "%u 個連線",
       "%u conn",
       "%u 接続"
     ],
@@ -2299,10 +2299,10 @@
       "バックグラウンド監視サービス（推奨）"
     ],
     [
-      "普通权限下也能查看完整的网络和磁盘数据。关闭窗口后，服务自动休眠。",
-      "使用一般權限也能查看完整的網路和磁碟資料。關閉視窗後，服務會自動休眠。",
-      "See network and disk use as a standard user. Pauses on close.",
-      "通常権限でネットワークとディスクを監視します。画面を閉じると休止します。"
+      "无需以管理员身份运行 HyperTask 即可查看进程的网络和磁盘活动。",
+      "無須以系統管理員身分執行 HyperTask 即可查看處理程序的網路和磁碟活動。",
+      "View network and disk activity with standard permissions.",
+      "通常の権限でネットワークとディスクの使用状況を表示します。"
     ],
     [
       "启用后台监控服务",
@@ -2311,10 +2311,10 @@
       "バックグラウンド監視サービスを有効にする"
     ],
     [
-      "需要管理员确认。HyperTask 将安装并启动 Windows 服务 HyperTaskTelemetry，必要时会先将程序复制到 %ProgramFiles%\\HyperTask。若已设置始终以管理员身份启动，将删除相应的计划任务。\n\n服务只在本机统计各进程的网络和磁盘读写速率，不联网。关闭窗口后，服务会自动休眠。\n\n选择“普通启动”可卸载服务。现在启用吗？",
-      "需要系統管理員確認。HyperTask 會安裝並啟動 Windows 服務 HyperTaskTelemetry，必要時會先將程式複製到 %ProgramFiles%\\HyperTask。若已設定一律以系統管理員身分啟動，將刪除對應的排程工作。\n\n服務只在本機統計各處理程序的網路和磁碟讀寫速率，不會連網。關閉視窗後，服務會自動休眠。\n\n選擇「一般啟動」即可解除安裝服務。現在啟用嗎？",
-      "With administrator approval, HyperTask will install and start the Windows service HyperTaskTelemetry. If needed, it will copy the app to %ProgramFiles%\\HyperTask. This removes any scheduled task for running HyperTask as administrator.\n\nThe service measures network and disk activity per process on this PC. It does not connect to the internet. It sleeps when you close the window.\n\nChoose Standard startup to uninstall the service. Enable it now?",
-      "管理者の承認後、Windows サービス HyperTaskTelemetry をインストールして開始します。必要に応じてアプリを %ProgramFiles%\\HyperTask にコピーします。管理者として起動するタスクがある場合は削除します。\n\nサービスはこの PC 内でプロセスごとのネットワークとディスクの使用状況を計測します。外部と通信せず、ウィンドウを閉じると監視を休止します。\n\n「通常起動」を選ぶとサービスを削除できます。有効にしますか？"
+      "启用此功能需要管理员确认。HyperTask 将安装并启动 Windows 服务 HyperTaskTelemetry，必要时会先将程序复制到 %ProgramFiles%\\HyperTask。若已启用“始终以管理员身份启动”，将删除相应的计划任务。\n\n该服务只在本机统计各进程的网络传输和磁盘读写速率，不联网。没有应用实例请求数据时，服务会暂停采集。\n\n选择“普通启动”可卸载服务。是否启用后台监控服务？",
+      "啟用此功能需要系統管理員確認。HyperTask 會安裝並啟動 Windows 服務 HyperTaskTelemetry，必要時會先將程式複製到 %ProgramFiles%\\HyperTask。若已啟用「一律以系統管理員身分啟動」，將刪除對應的排程工作。\n\n此服務僅在本機統計各處理程序的網路傳輸和磁碟讀寫速率，不會連網。沒有應用程式執行個體要求資料時，服務會暫停收集資料。\n\n選擇「一般啟動」即可解除安裝服務。是否啟用背景監控服務？",
+      "With administrator approval, HyperTask will install and start the Windows service HyperTaskTelemetry. If needed, it will copy the app to %ProgramFiles%\\HyperTask. This removes any scheduled task for running HyperTask as administrator.\n\nThe service measures network and disk activity per process on this PC. It does not connect to the internet. It pauses when no HyperTask window requests data.\n\nChoose Standard startup to uninstall the service. Enable it now?",
+      "管理者の承認後、Windows サービス HyperTaskTelemetry をインストールして開始します。必要に応じてアプリを %ProgramFiles%\\HyperTask にコピーします。管理者として起動するタスクがある場合は削除します。\n\nサービスはこの PC 内でプロセスごとのネットワークとディスクの使用状況を計測します。外部と通信せず、データを要求するアプリがない間は監視を休止します。\n\n「通常起動」を選ぶとサービスを削除できます。有効にしますか？"
     ],
     [
       "后台监控服务已安装并启动",
@@ -2341,10 +2341,10 @@
       "常に管理者として起動"
     ],
     [
-      "需要管理员确认。HyperTask 将创建计划任务 HyperTaskAdmin，必要时会先将程序复制到 %ProgramFiles%\\HyperTask。若已安装后台监控服务，将停止并卸载该服务。\n\n此后，HyperTask 每次都会以管理员身份启动，不再弹出确认提示。\n\n选择“普通启动”可删除此任务。现在启用吗？",
-      "需要系統管理員確認。HyperTask 會建立排程工作 HyperTaskAdmin，必要時會先將程式複製到 %ProgramFiles%\\HyperTask。若已安裝背景監控服務，將停止並移除該服務。\n\n下次起，HyperTask 每次都會以系統管理員身分啟動，不再顯示確認提示。\n\n選擇「一般啟動」即可刪除此工作。現在啟用嗎？",
-      "With administrator approval, HyperTask will create the scheduled task HyperTaskAdmin. If needed, it will copy the app to %ProgramFiles%\\HyperTask. This stops and removes the background monitoring service if installed.\n\nFrom the next launch, HyperTask will always run as administrator without asking again.\n\nChoose Standard startup to delete the task. Enable it now?",
-      "管理者の承認後、スケジュールされたタスク HyperTaskAdmin を作成します。必要に応じてアプリを %ProgramFiles%\\HyperTask にコピーします。バックグラウンド監視サービスがある場合は停止して削除します。\n\n次回からは確認なしで常に管理者として起動します。\n\n「通常起動」を選ぶとタスクを削除できます。有効にしますか？"
+      "启用此功能需要管理员确认。HyperTask 将创建计划任务 HyperTaskAdmin，必要时会先将程序复制到 %ProgramFiles%\\HyperTask。若已安装后台监控服务，将停止并卸载该服务。\n\n下次启动时，HyperTask 将尝试通过该任务以管理员身份运行。任务正常执行时无需再次确认。\n\n选择“普通启动”可删除此任务。是否启用此功能？",
+      "啟用此功能需要系統管理員確認。HyperTask 會建立排程工作 HyperTaskAdmin，必要時會先將程式複製到 %ProgramFiles%\\HyperTask。若已安裝背景監控服務，將停止並移除該服務。\n\n下次啟動時，HyperTask 會嘗試透過該工作以系統管理員身分執行。工作正常執行時無須再次確認。\n\n選擇「一般啟動」即可刪除此工作。是否啟用此功能？",
+      "With administrator approval, HyperTask will create the scheduled task HyperTaskAdmin. If needed, it will copy the app to %ProgramFiles%\\HyperTask. This stops and removes the background monitoring service if installed.\n\nFrom the next launch, HyperTask will use this task to request administrator privileges.\n\nChoose Standard startup to delete the task. Enable it now?",
+      "管理者の承認後、スケジュールされたタスク HyperTaskAdmin を作成します。必要に応じてアプリを %ProgramFiles%\\HyperTask にコピーします。バックグラウンド監視サービスがある場合は停止して削除します。\n\n次回からはこのタスクを使って管理者としての起動を試みます。\n\n「通常起動」を選ぶとタスクを削除できます。有効にしますか？"
     ],
     [
       "后台服务运行中",
@@ -2361,8 +2361,8 @@
     [
       "仅本次运行生效，不更改启动设置。",
       "僅本次執行有效，不變更啟動設定。",
-      "This session only. No change to startup.",
-      "今回のみ有効です。起動設定は変わりません。"
+      "Restart as administrator for this session only. Startup settings stay the same.",
+      "今回のみ管理者として再起動します。起動設定は変わりません。"
     ],
     [
       "当前使用管理员权限，无需重启。",
@@ -2377,8 +2377,8 @@
       "起動と監視の方法"
     ],
     [
-      "选择一种方式。切换后，原来的方式会自动停用。",
-      "請選擇一種方式。切換後，原本的方式會自動停用。",
+      "切换方式时，将移除原有的后台服务或计划任务。",
+      "切換方式時，將移除原有的背景服務或排程工作。",
       "Choosing a new mode turns off the previous one.",
       "別の方法を選ぶと、以前の設定は解除されます。"
     ],
@@ -2392,7 +2392,7 @@
       "部分进程的网络和磁盘数据可能无法显示。",
       "部分處理程序的網路和磁碟資料可能無法顯示。",
       "Network and disk data may be unavailable for some processes.",
-      "一部のプロセスではネットワークやディスクの情報を表示できません。"
+      "一部のプロセスではネットワークやディスクの情報を表示できない場合があります。"
     ],
     [
       "已恢复普通启动",
@@ -2416,7 +2416,7 @@
       "后台服务已停止",
       "背景服務已停止",
       "Service stopped",
-      "サービス停止中"
+      "サービスは停止しています"
     ],
     [
       "后台监控失败",
@@ -2441,6 +2441,156 @@
       "（僅限系統管理員帳戶）",
       " (administrator accounts only)",
       "（管理者アカウントのみ）"
+    ],
+    [
+      "手动设置系统入口",
+      "手動設定系統入口",
+      "Choose which task manager opens",
+      "起動方法ごとの設定"
+    ],
+    [
+      "请先开启“设为默认任务管理器”后再设置各系统入口。",
+      "請先開啟「設為預設工作管理員」後再設定各系統入口。",
+      "Turn on \"Set as default Task Manager\" above to configure launch entries.",
+      "上の「既定のタスク マネージャーに設定」をオンにすると各入口を設定できます。"
+    ],
+    [
+      "手动设置系统各任务管理器的入口，初次触发系统原生入口时需要通过 UAC。",
+      "手動設定系統各工作管理員的入口，初次觸發系統原生入口時需要透過 UAC。",
+      "Choose which app opens for each entry. First native launch requires UAC.",
+      "各起動入口の動作を手動設定します。初回のシステム標準起動時に UAC が必要です。"
+    ],
+    [
+      "任务栏右键菜单",
+      "工作列右鍵功能表",
+      "Taskbar menu",
+      "タスク バーのメニュー"
+    ],
+    [
+      "Ctrl+Alt+Del",
+      "Ctrl+Alt+Del",
+      "Ctrl+Alt+Del",
+      "Ctrl+Alt+Del"
+    ],
+    [
+      "Win+R / 命令行 / 其他入口",
+      "Win+R / 命令列 / 其他入口",
+      "Win+R / Command line / Other",
+      "Win+R / コマンド / その他"
+    ],
+    [
+      "已有其他关联或无法读取。请先用原程序撤销设置。",
+      "已有其他關聯或無法讀取。請先用原程式解除設定。",
+      "Check the existing association. Undo it in the original app.",
+      "既存の設定を確認し、元のアプリで解除してください。"
+    ],
+    [
+      "无法启动 Windows 任务管理器，将打开 HyperTask。",
+      "無法啟動 Windows 工作管理員，將開啟 HyperTask。",
+      "Could not start Windows Task Manager. Opening HyperTask instead.",
+      "Windows タスク マネージャーを起動できないため、HyperTask を開きます。"
+    ],
+    [
+      "将 HyperTask 设为当前账户的默认任务管理器。移动或删除 HyperTask 前，请务必先关闭此开关。是否继续？",
+      "將 HyperTask 設為目前帳戶的預設工作管理員。移動或刪除 HyperTask 前，請務必先關閉此開關。是否繼續？",
+      "Set HyperTask as the default Task Manager for this account? Turn this off before moving or deleting HyperTask.",
+      "このアカウントの既定のタスク マネージャーに設定しますか？HyperTask の移動や削除の前に必ずオフにしてください。"
+    ],
+    [
+      "侧栏性能指标",
+      "側邊欄效能指標",
+      "Sidebar performance metric",
+      "サイドバーのパフォーマンス指標"
+    ],
+    [
+      "选择“性能”旁显示的使用率。此项不影响图表。",
+      "選擇「效能」旁顯示的使用率。此設定不影響圖表。",
+      "Choose which percentage appears beside Performance.",
+      "「パフォーマンス」の横に表示する使用率を選択します。"
+    ],
+    [
+      "设备不可用",
+      "裝置無法使用",
+      "Device unavailable",
+      "デバイスなし"
+    ],
+    [
+      "无法保存设置",
+      "無法儲存設定",
+      "Could not save the setting.",
+      "設定を保存できませんでした。"
+    ],
+    [
+      "共享 NPU 内存",
+      "共用 NPU 記憶體",
+      "Shared NPU memory",
+      "共有 NPU メモリ"
+    ],
+    [
+      "未命名卷",
+      "未命名磁碟區",
+      "Unlabeled volume",
+      "ラベルなし"
+    ],
+    [
+      "无法打开 HyperTask 窗口。",
+      "無法開啟 HyperTask 視窗。",
+      "Could not open HyperTask.",
+      "HyperTask を開けませんでした。"
+    ],
+    [
+      "无法复制到剪贴板",
+      "無法複製到剪貼簿",
+      "Could not copy to the clipboard.",
+      "コピーできませんでした。"
+    ],
+    [
+      "无法打开浏览器",
+      "無法開啟瀏覽器",
+      "Could not open the browser.",
+      "ブラウザーを開けませんでした。"
+    ],
+    [
+      "已连接",
+      "已連線",
+      "Connected",
+      "接続中"
+    ],
+    [
+      "正在更改",
+      "正在變更",
+      "Pending",
+      "移行中"
+    ],
+    [
+      "系统原生",
+      "系統原生",
+      "System native",
+      "システム標準"
+    ],
+    [
+      "开始图标右键 / Win+X",
+      "開始圖示右鍵 / Win+X",
+      "Start button menu / Win+X",
+      "スタート右クリック / Win+X"
+    ],
+    [
+      "开始菜单 / 搜索",
+      "開始功能表 / 搜尋",
+      "Start menu / Search",
+      "スタート メニュー / 検索"
+    ],
+    [
+      "平滑滚动",
+      "平滑捲動",
+      "Smooth scrolling",
+      "スムーズ スクロール"
+    ],
+    [
+      "使用鼠标滚轮浏览列表和设置页时平滑移动。",
+      "使用滑鼠滾輪瀏覽清單與設定頁時平滑移動。",
+      "Smoothly animate mouse wheel scrolling across lists and settings.",
+      "リストや設定画面でのマウス ホイール操作を滑らかにします。"
     ]
   ],
   "proc_names": [
@@ -2761,10 +2911,10 @@
     ],
     [
       "hypertask.exe",
-      "任务管理器",
-      "工作管理員",
-      "Task Manager",
-      "タスク マネージャー"
+      "HyperTask",
+      "HyperTask",
+      "HyperTask",
+      "HyperTask"
     ],
     [
       "widgetservice.exe",

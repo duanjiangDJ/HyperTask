@@ -71,7 +71,8 @@ public:
 
     // Smooth VSync constant-speed scrolling graphs + lazy Direct2D hardware GPU path with auto CPU GDI fallback
     void set_smooth_graph_state(bool enabled, float scroll_frac, uint64_t sample_seq) noexcept;
-    void set_gpu_graphs_wanted(bool want_gpu) noexcept;
+    void set_gpu_graphs_wanted(bool want_gpu, bool release_now = false) noexcept;
+    void mark_gpu_base_dirty() noexcept { gpu_base_dirty_ = true; }
     void release_gpu_resources() noexcept;
     [[nodiscard]] bool is_gpu_active() const noexcept { return gpu_active_; }
     [[nodiscard]] bool is_gpu_available() const noexcept { return gpu_available_; }
@@ -97,6 +98,7 @@ public:
     void draw_pill(RectF rect, std::wstring_view text, theme::Color bg, theme::Color fg, FontStyle font = FontStyle::SmallBold);
     void draw_bar(RectF rect, float ratio, theme::Color track, theme::Color fill, float radius = 3.0f);
     void draw_chevron(RectF rect, bool expanded, theme::Color color, float stroke = 1.9f);
+    void draw_chevron_p(RectF rect, float expand_p, theme::Color color, float stroke = 1.9f);
     void draw_toggle_switch(RectF rect, bool on, bool hovered, bool pressed, const theme::SemanticTheme& t);
 
     [[nodiscard]] float measure_text_width(std::wstring_view text, FontStyle style);
@@ -278,6 +280,7 @@ private:
     bool gpu_available_ = false;
     bool gpu_active_ = false;
     bool gpu_frame_active_ = false;
+    bool gpu_base_dirty_ = true;
     void* d2d_factory_ = nullptr;
     void* d2d_rt_ = nullptr;
     void* d2d_gdi_interop_ = nullptr;

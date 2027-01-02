@@ -7,6 +7,7 @@
 #include "../src/core/types.hpp"
 #include "../src/core/win_compat.hpp"
 #include "../src/theme/i18n.hpp"
+#include "../src/ui/settings.hpp"
 
 #include <windows.h>
 
@@ -371,10 +372,15 @@ static void test_v9_i18n_identity_and_lazy_dlls() {
           "i18n::detect_system_lang resolves valid system UI language");
     CHECK(ht::i18n::resolve_lang(ht::i18n::LangChoice::Auto) == sys_lang,
           "i18n::resolve_lang(Auto) follows Windows system language");
-    CHECK(std::wcscmp(ht::i18n::tr(ht::i18n::Lang::EnUS, ht::i18n::S::AppTitle), L"Task Manager") == 0 &&
-          std::wcscmp(ht::i18n::tr(ht::i18n::Lang::ZhCN, ht::i18n::S::AppTitle), L"任务管理器") == 0 &&
-          std::wcscmp(ht::i18n::tr(ht::i18n::Lang::JaJP, ht::i18n::S::AppTitle), L"タスク マネージャー") == 0,
-          "i18n lookup table returns localized strings for ZhCN/EnUS/JaJP");
+    using namespace ht::i18n;
+    CHECK(std::wcscmp(tr(Lang::EnUS, S::AppTitle), L"HyperTask") == 0 &&
+          std::wcscmp(tr(Lang::ZhCN, S::NavProcesses), L"进程") == 0 &&
+          std::wcscmp(tr(Lang::JaJP, S::NavProcesses), L"プロセス") == 0,
+          "Window identifies HyperTask while navigation follows the UI language");
+    const auto ht_name = system_process_friendly_name(Lang::EnUS, "hypertask.exe");
+    const auto tm_name = system_process_friendly_name(Lang::EnUS, "taskmgr.exe");
+    CHECK(ht_name && tm_name && std::string_view(ht_name) == "HyperTask" && std::string_view(tm_name) == "Task Manager",
+          "HyperTask is distinct from Windows Task Manager in process lists");
 
     bool all_i18n_non_empty = true;
     for (size_t s = 0; s < static_cast<size_t>(ht::i18n::S::Count); ++s) {
@@ -637,7 +643,74 @@ static void test_telemetry_shm_ipc() {
               << ", HyperTaskTelemetry installed=" << (installed ? "yes" : "no") << "\n";
 }
 
+static void test_settings() {
+    using namespace ht::ui;
+    CHECK(taskmgr_entry(L"/2") == TaskManagerEntry::Shortcut &&
+          taskmgr_entry(L"/4") == TaskManagerEntry::Taskbar &&
+          taskmgr_entry(L"/3") == TaskManagerEntry::SecurityScreen &&
+          taskmgr_entry(L"/0") == TaskManagerEntry::WinX &&
+          taskmgr_entry(L"/7") == TaskManagerEntry::StartMenu,
+          "Task Manager distinguishes shortcut, taskbar, security screen, Win+X and Start menu");
+    CHECK(taskmgr_entry(L"") == TaskManagerEntry::Other && taskmgr_entry(L"/20") == TaskManagerEntry::Other &&
+          taskmgr_entry(L"/1") == TaskManagerEntry::Other && taskmgr_entry(L"--install-service") == TaskManagerEntry::Other,
+          "Unknown and malformed launch sources use Other");
+    bool routes_ok = true;
+    for (unsigned mask = 0; mask < 64; ++mask) {
+        routes_ok &= use_windows_taskmgr(mask, L"/2") == bool(mask & 1) &&
+                     use_windows_taskmgr(mask, L"/4") == bool(mask & 2) &&
+                     use_windows_taskmgr(mask, L"/3") == bool(mask & 4) &&
+                     use_windows_taskmgr(mask, L"/0") == bool(mask & 8) &&
+                     use_windows_taskmgr(mask, L"/7") == bool(mask & 16) &&
+                     use_windows_taskmgr(mask, L"") == bool(mask & 32);
+    }
+    CHECK(routes_ok, "All 64 independent launch preferences select the expected application");
+    const auto taskbar_only = entry_bit(TaskManagerEntry::Taskbar);
+    CHECK(!(taskbar_only & entry_bit(taskmgr_entry(L"/2"))) && (taskbar_only & entry_bit(taskmgr_entry(L"/4"))),
+          "Ctrl+Shift+Esc opens HyperTask when only the taskbar uses Windows");
+    SystemTelemetry sys{};
+    sys.total_cpu_percent = 21;
+    sys.mem_total_bytes = 1024;
+    sys.mem_load_percent = 70;
+    HardwareSpecs hw;
+    hw.gpus.resize(2);
+    hw.gpus[1].gpu_index = 1;
+    hw.gpus[1].available = true;
+    hw.gpus[1].util_overall = 34;
+    hw.gpus[1].util_history.push(34);
+    hw.disks.resize(1);
+    hw.disks[0].disk_index = 3;
+    hw.disks[0].active_percent = 11;
+    hw.disks[0].active_history.push(11);
+    CHECK(rail_percent(0x203, sys, hw) < 0, "A stale disk sample is not a current reading");
+    hw.disks[0].has_ioctl_rates = true;
+    CHECK(rail_percent(0, sys, hw) == 21 && rail_percent(1, sys, hw) == 70 &&
+          rail_percent(0x101, sys, hw) == 34 && rail_percent(0x203, sys, hw) == 11,
+          "Sidebar uses the requested system reading and hardware number");
+    CHECK(rail_percent(2, sys, hw) < 0 && rail_percent(0x100, sys, hw) < 0 && rail_percent(0x102, sys, hw) < 0,
+          "Missing or unsampled devices are distinct from zero utilization");
+    hw.gpus[1].available = false;
+    CHECK(rail_percent(0x101, sys, hw) < 0, "Unavailable GPUs do not display stale percentages");
+    hw.npu.available = true;
+    hw.npu.util_history.push(0);
+    CHECK(rail_percent(2, sys, hw) == 0, "An idle NPU reads zero");
+    SettingsScroll scroll;
+    scroll.top = {0, 400, 740, 1000, 1350, 1480};
+    scroll.jump(SettingsScroll::Shortcuts, 0, 100);
+    CHECK(scroll.advance(1500, 100, true) == 0 && scroll.active(0) == SettingsScroll::Shortcuts,
+          "Click selects the requested section without jumping on the first frame");
+    const float start = scroll.advance(1500, 140, true);
+    const float mid = scroll.advance(1500, 180, true);
+    CHECK(start > 0 && start > (mid - start) && mid < 996,
+          "Section scroll uses responsive ease-out and stays within the target");
+    scroll.jump(SettingsScroll::Appearance, mid, 260);
+    CHECK(scroll.advance(1500, 260, true) == mid && scroll.advance(1500, 700, true) == 396 &&
+          scroll.active(750) == SettingsScroll::Performance, "Retarget from current position and resume tracking the viewport");
+    scroll.jump(SettingsScroll::Admin, 300, 800);
+    CHECK(scroll.advance(1200, 800, false) == 1200 && scroll.target == -1, "Reduced motion lands immediately within the scroll range");
+}
+
 int main() {
+    test_settings();
     std::cout << "=== HyperTask Core Unit Test Suite ===\n";
     test_v9_i18n_identity_and_lazy_dlls();
     test_ring_buffer();

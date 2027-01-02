@@ -397,10 +397,14 @@ void Renderer::set_smooth_graph_state(bool enabled, float scroll_frac, uint64_t 
     smooth_seq_ = sample_seq;
 }
 
-void Renderer::set_gpu_graphs_wanted(bool want_gpu) noexcept {
+void Renderer::set_gpu_graphs_wanted(bool want_gpu, bool release_now) noexcept {
     want_gpu_ = want_gpu;
-    if (!want_gpu && d2d_rt_) {
-        release_gpu_resources();
+    if (!want_gpu) {
+        gpu_frame_active_ = false;
+        gpu_base_dirty_ = true;
+        if (release_now && d2d_rt_) {
+            release_gpu_resources();
+        }
     }
 }
 
@@ -1037,6 +1041,7 @@ bool Renderer::present_gpu_frame(float frac, bool upload_base_gdi) {
         release_gpu_resources();
         return false;
     }
+    if (upload_base_gdi) gpu_base_dirty_ = false;
     return true;
 }
 
@@ -1049,7 +1054,7 @@ bool Renderer::present_smooth_charts_only(float new_frac, HDC target_hdc) {
         const float sx = std::max(1.0f, cmd.px_r - cmd.px_l) / static_cast<float>(std::max<uint16_t>(1, cmd.visible_intervals));
         if (sx > max_step_x) max_step_x = sx;
     }
-    if (last_presented_frac_ >= 0.0f && std::fabs(clamped - last_presented_frac_) * max_step_x < 0.12f) {
+    if (!gpu_base_dirty_ && last_presented_frac_ >= 0.0f && std::fabs(clamped - last_presented_frac_) * max_step_x < 0.12f) {
         return true;
     }
     smooth_scroll_frac_ = clamped;
@@ -1057,8 +1062,8 @@ bool Renderer::present_smooth_charts_only(float new_frac, HDC target_hdc) {
     if (want_gpu_) {
         const bool had_rt = (d2d_rt_ != nullptr && gpu_w_px_ == buf_w_px_ && gpu_h_px_ == buf_h_px_);
         if (ensure_gpu_target()) {
-            // Retained GPU backbuffer: skip full-window GDI BitBlt unless target was just created/resized!
-            if (present_gpu_frame(smooth_scroll_frac_, !had_rt)) {
+            // Retained GPU backbuffer: skip full-window GDI BitBlt unless target was just created/resized/dirtied!
+            if (present_gpu_frame(smooth_scroll_frac_, !had_rt || gpu_base_dirty_)) {
                 last_presented_frac_ = clamped;
                 return true;
             }
@@ -1093,6 +1098,7 @@ bool Renderer::begin_draw(const theme::SemanticTheme& t) {
     smooth_charts_.clear();
     last_presented_frac_ = -1.0f;
     gpu_frame_active_ = (want_gpu_ && ensure_gpu_target());
+    if (!gpu_frame_active_) gpu_base_dirty_ = true;
 
     SetBkMode(mem_dc_, TRANSPARENT);
     SetDCBrushColor(mem_dc_, t.window_bg.to_colorref());
@@ -1309,10 +1315,15 @@ float Renderer::measure_text_width(std::wstring_view text, FontStyle style) {
 }
 
 void Renderer::draw_chevron(RectF rect, bool expanded, theme::Color color, float stroke) {
+    draw_chevron_p(rect, expanded ? 1.0f : 0.0f, color, stroke);
+}
+
+void Renderer::draw_chevron_p(RectF rect, float expand_p, theme::Color color, float stroke) {
     if (!mem_dc_ || color.a <= 0.004f) return;
     const float cx = (rect.left + rect.right) * 0.5f;
     const float cy = (rect.top + rect.bottom) * 0.5f;
     const float sz = std::clamp(std::min(rect.width(), rect.height()) * 0.28f, 3.8f, 5.4f);
+    const float p = std::clamp(expand_p, 0.0f, 1.0f);
 
     const theme::Color eff = (color.a >= 0.99f) ? color : theme::blend_over(color, current_card_bg_);
     const int pw = std::max(2, px(stroke));
@@ -1322,16 +1333,12 @@ void Renderer::draw_chevron(RectF rect, bool expanded, theme::Color color, float
     HPEN pen = ExtCreatePen(PS_GEOMETRIC | PS_SOLID | PS_ENDCAP_ROUND | PS_JOIN_ROUND, static_cast<DWORD>(pw), &lb, 0, nullptr);
     if (!pen) return;
     HGDIOBJ old = SelectObject(mem_dc_, pen);
-    POINT pts[3];
-    if (expanded) {
-        pts[0] = {px(cx - sz), px(cy - sz * 0.45f)};
-        pts[1] = {px(cx),      px(cy + sz * 0.65f)};
-        pts[2] = {px(cx + sz), px(cy - sz * 0.45f)};
-    } else {
-        pts[0] = {px(cx - sz * 0.45f), px(cy - sz)};
-        pts[1] = {px(cx + sz * 0.65f), px(cy)};
-        pts[2] = {px(cx - sz * 0.45f), px(cy + sz)};
-    }
+    auto lerp = [p](float a, float b) noexcept { return a + (b - a) * p; };
+    const POINT pts[3] = {
+        {px(cx + sz * lerp(-0.45f, -1.0f)), px(cy + sz * lerp(-1.0f, -0.45f))},
+        {px(cx + sz * lerp( 0.65f,  0.0f)), px(cy + sz * lerp( 0.0f,  0.65f))},
+        {px(cx + sz * lerp(-0.45f,  1.0f)), px(cy + sz * lerp( 1.0f, -0.45f))},
+    };
     Polyline(mem_dc_, pts, 3);
     SelectObject(mem_dc_, old);
     DeleteObject(pen);
@@ -1965,6 +1972,7 @@ void Renderer::release_transition_buffers() {
     rail_strip_y_ = 0;
     rail_strip_w_ = 0;
     rail_strip_h_ = 0;
+    gpu_base_dirty_ = true;
 }
 
 bool Renderer::capture_transition_from(RectF region) {

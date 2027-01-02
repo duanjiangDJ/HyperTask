@@ -25,11 +25,11 @@ HyperTask 是一个独立可执行的 Windows 任务管理器替代工具。界�
 
 ## 下载
 
-在 [Releases](https://github.com/duanjiangDJ/HyperTask/releases/latest) 页面下载对应架构的可执行文件直接运行即可：
+在 [Releases](https://github.com/duanjiangDJ/HyperTask/releases/latest) 页面下载对应架构的可执行文件。以下以 v1.6.0 为例。
 
-- `HyperTask-win-x64.exe`：64 位 Windows（Windows 7 SP1 至 Windows 11）
-- `HyperTask-win-x86.exe`：32 位 Windows
-- `HyperTask-win-arm64.exe`：Windows on ARM64
+- `HyperTask-v1.6.0-win-x64.exe`：64 位 Windows（Windows 7 SP1 / 8 / 8.1 / 10 / 11）
+- `HyperTask-v1.6.0-win-x86.exe`：32 位 Windows（Windows 7 SP1 / 8 / 8.1 / 10 / 11）
+- `HyperTask-v1.6.0-win-arm64.exe`：Windows on ARM64（Windows 11）
 - `SHA256SUMS.txt`：文件 SHA-256 校验表
 
 ## 功能
@@ -38,10 +38,10 @@ HyperTask 是一个独立可执行的 Windows 任务管理器替代工具。界�
 - 进程列表支持分组与平铺视图、多实例折叠、原生应用图标、本地化名称显示以及快捷搜索（`Ctrl+F`）。
 - 表格支持调整列宽、拖拽调序、自定义显示列和数值/百分比切换；支持结束任务、重启资源管理器、结束进程树、效率模式、挂起/恢复、优先级和 CPU 相关性等操作。
 - 性能监控覆盖多路 CPU（总体/逻辑处理器视图、频率与缓存）、内存（SMBIOS 频率、插槽与组合条）、多块物理硬盘（活动时间与读写速率双图）、多张网卡、多块 GPU（引擎切换与显存）以及 NPU。
-- 支持按显示器刷新率平滑滚动的实时曲线、鼠标悬停查看时间与数值坐标，以及概览摘要和单硬件图形摘要视图。
-- 支持一键替换系统自带任务管理器、标题栏置顶按钮、最小化到系统托盘、自定义起始页与快捷键。
-- 支持后台静默检查与下载更新（SHA-256 校验，下次启动自动完成替换）。
-- 内置 5 套主题（Fluent 深浅色、Catppuccin 三色）与 4 种界面语言（简体中文、繁體中文、English、日本語，默认跟随系统）。
+- 支持按显示器刷新率平滑滚动的实时曲线、鼠标悬停查看时间与数值坐标、概览与单硬件图形摘要视图，以及可自定义的侧栏性能指标。
+- 支持一键替换系统自带任务管理器并按入口单独选择打开 HyperTask 或系统原生（`Ctrl+Shift+Esc`、任务栏右键菜单、`Ctrl+Alt+Del`、开始图标右键 / `Win+X`、开始菜单 / 搜索、`Win+R` / 命令行 / 其他入口），另有标题栏置顶按钮、最小化到系统托盘、自定义起始页与快捷键。
+- 支持后台静默检查与下载更新（SHA-256 校验，写入受保护目录可能需要管理员批准）。
+- 内置 5 套主题（Fluent 深浅色、Catppuccin 三色，支持平滑过渡）、与显示器刷新率同步的平滑滚动和界面动画，以及 4 种界面语言（简体中文、繁體中文、English、日本語，默认跟随系统）。
 
 ## 权限说明
 
@@ -55,13 +55,17 @@ HyperTask 是一个独立可执行的 Windows 任务管理器替代工具。界�
 
 ## 替换系统任务管理器
 
-开启「设置 → 常规 → 设为默认任务管理器」前，请先将 `HyperTask.exe` 放到固定目录（如 `C:\Tools\HyperTask\HyperTask.exe`）。开启后，`Ctrl+Shift+Esc`、`Ctrl+Alt+Del` 和任务栏右键菜单都会直接打开 HyperTask。
+先将程序放在只有受信任的管理员可以修改的固定目录。**设为默认任务管理器** 会通过系统 `Image File Execution Options` 注册 `taskmgr.exe` 关联，若检测到已有其他第三方关联会保留原配置而不覆盖，且仅对当前 Windows 账户生效（其他账户会自动转发至系统原生任务管理器）。移动或删除程序前请务必先关闭此开关。
 
-如需还原，在设置中关闭该开关，或以管理员身份运行 `HyperTask.exe --uninstall-replace`。如果误删或移动了程序导致无法打开任务管理器，在管理员终端执行以下命令即可恢复：
+启用后，可在 **设置 → 常规 → 手动设置系统入口** 中为 `Ctrl+Shift+Esc`、任务栏右键菜单、`Ctrl+Alt+Del`、开始图标右键 / `Win+X`、开始菜单 / 搜索以及 `Win+R` / 命令行 / 其他入口分别选择打开 HyperTask 或系统原生。开启替换时还会注册按需计划任务 `HyperTaskNativeTaskMgr`，使选择「系统原生」的入口无需重复弹出 UAC 即可打开 Windows 任务管理器。
 
-```powershell
-reg delete "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\taskmgr.exe" /v Debugger /f
-```
+## 移除 HyperTask
+
+1. 移动或删除程序前，使用启用替换时的那份程序，在 **设置 → 常规** 中关闭 **设为默认任务管理器**。如果已经移动了程序，先将它放回原路径。关闭时会一并移除 IFEO 关联与 `HyperTaskNativeTaskMgr` 计划任务。确认 `Ctrl+Shift+Esc` 可以打开 Windows 任务管理器。
+2. 如果启用了后台监控服务或管理员启动任务，请在 **设置 → 管理员权限 → 启动与监控方式** 中选择 **普通启动** 并批准更改。HyperTask 会尝试移除服务、计划任务以及为此创建的程序副本。正在使用的副本可能保留在 `%ProgramFiles%\HyperTask`。
+3. 确认已撤销上述设置后，完全退出 HyperTask（包括托盘中的实例），再删除下载的程序。
+
+如果无法恢复原路径，请让管理员检查 `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\taskmgr.exe` 下的 `Debugger` 值。只有确认该值正好是带引号的原 HyperTask 完整路径和 `--replaced` 参数时，才可移除该值。不要删除整个键或其他程序的配置。
 
 ## 资源占用
 
@@ -90,7 +94,7 @@ x64 单文件体积 549 KB，仅静态链接 8 个 Windows 系统自带 DLL（`K
 
 ## 从源码构建
 
-环境要求：Windows 10/11（x64）、[MSYS2](https://www.msys2.org/) MinGW64（`pacman -S --needed mingw-w64-x86_64-gcc mingw-w64-x86_64-binutils`）和 Python 3.9+。
+编译环境要求：Windows 10/11（x64）、[MSYS2](https://www.msys2.org/) MinGW64（`pacman -S --needed mingw-w64-x86_64-gcc mingw-w64-x86_64-binutils`）和 Python 3.9+（这是 MSYS2 与 Python 工具链本身的要求；编译出的 x64 / x86 程序可直接运行于 Windows 7 SP1 / 8 / 8.1 / 10 / 11）。
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File build.ps1 -Release -Tests

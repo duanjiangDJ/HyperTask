@@ -19,6 +19,7 @@
 #include "../theme/i18n.hpp"
 #include "../theme/theme.hpp"
 #include "renderer.hpp"
+#include "settings.hpp"
 
 #include <windows.h>
 
@@ -185,6 +186,13 @@ private:
     void finish_page_transition();
     void toggle_rail_collapsed();
     void update_anim_timer();
+    [[nodiscard]] double qpc_now_ms() const noexcept;
+    [[nodiscard]] bool has_active_ui_anim() const noexcept;
+    void advance_ui_animations();
+    void start_list_expand_anim(uint8_t kind, uint32_t id, const std::string& key, bool expand);
+    void finish_list_expand_anim();
+    void set_theme_id(theme::ThemeId next);
+    [[nodiscard]] theme::SemanticTheme current_render_theme() const noexcept;
     [[nodiscard]] float nav_item_y(NavPage p, float h) const noexcept;
     [[nodiscard]] RectF perf_right_pane_rect(float w, float h) const noexcept;
     [[nodiscard]] bool is_pressed(int kind, int param = -1) const noexcept;
@@ -192,6 +200,11 @@ private:
     void draw_action_button(const theme::SemanticTheme& t, RectF r, theme::lucide::IconId icon,
                             const wchar_t* label, theme::Color icon_col, int hit_kind,
                             bool enabled = true, int param = 0, bool accent_fill = false);
+    struct SegItem { const wchar_t* lbl; int param; bool active; int action = 0; };
+    void draw_segmented_track(const theme::SemanticTheme& t, uint8_t seg_id, RectF track,
+                              const SegItem* items, size_t count,
+                              const float* seg_lx, const float* seg_ly, const float* seg_w,
+                              float row_h, int hit_kind);
     [[nodiscard]] const wchar_t* L(i18n::S id) const noexcept { return i18n::tr(lang_, id); }
     void set_language_choice(i18n::LangChoice choice);
     void set_expand_groups_default(bool expand);
@@ -366,21 +379,60 @@ private:
 
     // Preferences & view state
     theme::ThemeId theme_id_ = theme::ThemeId::FluentDarkMica;
+    bool theme_anim_active_ = false;
+    double theme_anim_start_ms_ = 0.0;
+    theme::SemanticTheme theme_anim_from_{};
+    theme::SemanticTheme theme_anim_cur_{};
+    enum SegId : uint8_t {
+        SegRoute0 = 0, SegRoute1, SegRoute2, SegRoute3, SegRoute4, SegRoute5,
+        SegLang, SegTheme, SegStartPage, SegRailMetric, SegSpeed,
+        SegProcView, SegCpuGraph,
+        SegCount
+    };
+    struct SegAnim {
+        bool initialized = false;
+        bool active = false;
+        int last_idx = -1;
+        float from_x = 0.0f, from_y = 0.0f, from_w = 0.0f;
+        float cur_x = 0.0f, cur_y = 0.0f, cur_w = 0.0f;
+        float to_x = 0.0f, to_y = 0.0f, to_w = 0.0f;
+        double start_ms = 0.0;
+    };
+    std::array<SegAnim, SegCount> seg_anims_{};
     i18n::LangChoice lang_choice_ = i18n::LangChoice::Auto;
     i18n::Lang lang_ = i18n::Lang::ZhCN;
     bool is_admin_ = false;
     core::AccountElevationKind account_elev_kind_ = core::AccountElevationKind::StandardUser;
     bool os_supports_etw_ = true;
-    bool taskmgr_replaced_ = false;
+    core::TaskManagerOwner taskmgr_owner_ = core::TaskManagerOwner::Windows;
     bool silent_admin_enabled_ = false;
     core::TaskQueryState silent_admin_task_state_ = core::TaskQueryState::Unknown;
     bool svc_installed_ = false;
     bool telemetry_svc_enabled_ = false;
     core::TelemetryEtwState svc_etw_state_ = core::TelemetryEtwState::Idle;
     bool net_admin_banner_dismissed_ = false;
-    bool scroll_settings_to_bottom_ = false;
-    float last_settings_total_h_ = 1600.0f;
-    float last_settings_sec6_y_ = 1180.0f;
+    SettingsScroll settings_scroll_{};
+    float settings_pill_y_ = -1.0f;
+    float settings_pill_from_y_ = 0.0f;
+    double settings_pill_start_ms_ = 0.0;
+    int settings_pill_target_sec_ = -1;
+    bool routes_expanded_ = false;
+    float routes_expand_p_ = 0.0f;
+    float routes_expand_from_p_ = 0.0f;
+    double routes_expand_start_ms_ = 0.0;
+    bool routes_anim_active_ = false;
+    struct ListExpandAnim {
+        bool active = false;
+        bool expanding = true;
+        uint8_t kind = 0; // 0=procGroup, 1=procCat, 2=user
+        uint32_t id = 0;
+        std::string key;
+        float from_p = 0.0f;
+        float p = 1.0f;
+        double start_ms = 0.0;
+    } list_expand_{};
+    uint32_t native_entries_ = 0;
+    std::atomic<uint32_t> rail_metric_{0};
     bool admin_highlight_active_ = false;
     int64_t admin_highlight_start_qpc_ = 0;
     bool icon_probe_timer_running_ = false;
@@ -396,6 +448,14 @@ private:
     bool tray_icon_added_ = false;
     bool animations_enabled_ = true;
     bool smooth_graphs_enabled_ = true;
+    bool smooth_scroll_enabled_ = true;
+    bool wheel_v_active_ = false;
+    bool wheel_h_active_ = false;
+    bool wheel_perf_active_ = false;
+    float wheel_v_target_ = 0.0f;
+    float wheel_h_target_ = 0.0f;
+    float wheel_perf_target_ = 0.0f;
+    double wheel_last_ms_ = 0.0;
 
     // Zero-idle-cost nonlinear animation state
     enum class TransitionKind : uint8_t { None = 0, NavPage = 1, PerfHardware = 2 };
@@ -412,6 +472,8 @@ private:
     float anim_pill_cur_y_ = 0.0f;
 
     bool rail_anim_active_ = false;
+    bool snapshot_deferred_during_anim_ = false;
+    bool pending_perf_trim_ = false;
     int64_t rail_anim_start_qpc_ = 0;
     float rail_anim_from_w_ = 184.0f;
     float rail_anim_to_w_ = 184.0f;
@@ -471,7 +533,7 @@ private:
     bool search_focused_ = false;
     bool ime_associated_ = false;
     uint32_t last_rail_proc_cnt_ = 0xFFFFFFFFu;
-    int last_rail_cpu_int_ = -1;
+    int last_rail_percent_ = -1;
     int last_tray_cpu_int_ = -1;
     int last_tray_mem_int_ = -1;
     int last_tray_gpu_int_ = -1;
