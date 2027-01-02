@@ -25,14 +25,12 @@ HyperTask 是一个独立可执行的 Windows 任务管理器替代工具。界�
 
 ## 下载
 
-在 [Releases](https://github.com/duanjiangDJ/HyperTask/releases/latest) 页面下载对应架构的可执行文件。以下以 v1.6.0 为例。
+在 [Releases](https://github.com/duanjiangDJ/HyperTask/releases/latest) 页面下载对应架构的可执行文件直接运行即可：
 
-- `HyperTask-v1.6.0-win-x64.exe`：64 位 Windows（Windows 7 SP1 至 Windows 11）
-- `HyperTask-v1.6.0-win-x86.exe`：32 位 Windows
-- `HyperTask-v1.6.0-win-arm64.exe`：Windows on ARM64
+- `HyperTask-win-x64.exe`：64 位 Windows（Windows 7 SP1 至 Windows 11）
+- `HyperTask-win-x86.exe`：32 位 Windows
+- `HyperTask-win-arm64.exe`：Windows on ARM64
 - `SHA256SUMS.txt`：文件 SHA-256 校验表
-
-**运行前须知。** v1.6.0 尚未签名。项目正在准备申请 SignPath Foundation 代码签名服务。自动更新默认开启，首次启动可能连接 GitHub。详见 [Code signing policy](CODE_SIGNING.md)（代码签名政策）和[隐私政策](PRIVACY.md#中文说明)。
 
 ## 功能
 
@@ -42,7 +40,7 @@ HyperTask 是一个独立可执行的 Windows 任务管理器替代工具。界�
 - 性能监控覆盖多路 CPU（总体/逻辑处理器视图、频率与缓存）、内存（SMBIOS 频率、插槽与组合条）、多块物理硬盘（活动时间与读写速率双图）、多张网卡、多块 GPU（引擎切换与显存）以及 NPU。
 - 支持按显示器刷新率平滑滚动的实时曲线、鼠标悬停查看时间与数值坐标，以及概览摘要和单硬件图形摘要视图。
 - 支持一键替换系统自带任务管理器、标题栏置顶按钮、最小化到系统托盘、自定义起始页与快捷键。
-- 支持后台静默检查与下载更新（SHA-256 校验，写入受保护目录可能需要管理员批准）。
+- 支持后台静默检查与下载更新（SHA-256 校验，下次启动自动完成替换）。
 - 内置 5 套主题（Fluent 深浅色、Catppuccin 三色）与 4 种界面语言（简体中文、繁體中文、English、日本語，默认跟随系统）。
 
 ## 权限说明
@@ -57,17 +55,13 @@ HyperTask 是一个独立可执行的 Windows 任务管理器替代工具。界�
 
 ## 替换系统任务管理器
 
-先将程序放在只有受信任的管理员可以修改的固定目录。**设为默认任务管理器** 会更改本机所有用户的 `taskmgr.exe` 启动设置。v1.6.0 会覆盖已有的替换配置。如果正在使用其他任务管理器或由组织管理此设置，请勿开启。
+开启「设置 → 常规 → 设为默认任务管理器」前，请先将 `HyperTask.exe` 放到固定目录（如 `C:\Tools\HyperTask\HyperTask.exe`）。开启后，`Ctrl+Shift+Esc`、`Ctrl+Alt+Del` 和任务栏右键菜单都会直接打开 HyperTask。
 
-启用后，按 `Ctrl+Shift+Esc` 或在任务栏右键菜单中选择 **任务管理器** 可打开 HyperTask。按 `Ctrl+Alt+Del` 会先显示 Windows 安全屏幕，再选择 **任务管理器**。
+如需还原，在设置中关闭该开关，或以管理员身份运行 `HyperTask.exe --uninstall-replace`。如果误删或移动了程序导致无法打开任务管理器，在管理员终端执行以下命令即可恢复：
 
-## 移除 HyperTask
-
-1. 移动或删除程序前，使用启用替换时的那份程序，在 **设置 → 常规** 中关闭 **设为默认任务管理器**。如果已经移动了程序，先将它放回原路径。确认 `Ctrl+Shift+Esc` 可以打开 Windows 任务管理器。
-2. 如果启用了后台监控服务或管理员启动任务，请在 **设置 → 管理员权限 → 启动与监控方式** 中选择 **普通启动** 并批准更改。HyperTask 会尝试移除服务、计划任务以及为此创建的程序副本。正在使用的副本可能保留在 `%ProgramFiles%\HyperTask`。
-3. 确认已撤销上述设置后，完全退出 HyperTask（包括托盘中的实例），再删除下载的程序。可选的清理位置见[隐私政策](PRIVACY.md#中文说明)。
-
-如果无法恢复原路径，请让管理员检查 `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\taskmgr.exe` 下的 `Debugger` 值。只有确认该值正好是带引号的原 HyperTask 完整路径和 `--replaced` 参数时，才可移除该值。不要删除整个键或其他程序的配置。
+```powershell
+reg delete "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\taskmgr.exe" /v Debugger /f
+```
 
 ## 资源占用
 
