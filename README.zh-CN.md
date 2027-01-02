@@ -25,11 +25,11 @@ HyperTask 是一个独立可执行的 Windows 任务管理器替代工具。界�
 
 ## 下载
 
-在 [Releases](https://github.com/duanjiangDJ/HyperTask/releases/latest) 页面下载对应架构的可执行文件。以下以 v1.6.0 为例。
+在 [Releases](https://github.com/duanjiangDJ/HyperTask/releases/latest) 页面下载对应架构的可执行文件。以下以 v1.7.0 为例。
 
-- `HyperTask-v1.6.0-win-x64.exe`：64 位 Windows（Windows 7 SP1 / 8 / 8.1 / 10 / 11）
-- `HyperTask-v1.6.0-win-x86.exe`：32 位 Windows（Windows 7 SP1 / 8 / 8.1 / 10 / 11）
-- `HyperTask-v1.6.0-win-arm64.exe`：Windows on ARM64（Windows 11）
+- `HyperTask-v1.7.0-win-x64.exe`：64 位 Windows（Windows 7 SP1 / 8 / 8.1 / 10 / 11）
+- `HyperTask-v1.7.0-win-x86.exe`：32 位 Windows（Windows 7 SP1 / 8 / 8.1 / 10 / 11）
+- `HyperTask-v1.7.0-win-arm64.exe`：Windows on ARM64（Windows 11）
 - `SHA256SUMS.txt`：文件 SHA-256 校验表
 
 ## 功能

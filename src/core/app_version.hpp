@@ -2,7 +2,7 @@
 
 namespace ht::core {
 
-inline constexpr const char* kAppVersion = "1.6.0";
+inline constexpr const char* kAppVersion = "1.7.0";
 
 #if defined(__aarch64__) || defined(_M_ARM64)
 inline constexpr const char* kReleaseAssetName = "HyperTask-win-arm64.exe";

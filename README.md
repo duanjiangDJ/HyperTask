@@ -25,11 +25,11 @@ HyperTask is a standalone replacement for the Windows Task Manager. It keeps the
 
 ## Download
 
-Download the executable for your architecture from the [Releases](https://github.com/duanjiangDJ/HyperTask/releases/latest) page. These examples use v1.6.0.
+Download the executable for your architecture from the [Releases](https://github.com/duanjiangDJ/HyperTask/releases/latest) page. These examples use v1.7.0.
 
-- `HyperTask-v1.6.0-win-x64.exe`: 64-bit Windows (Windows 7 SP1 / 8 / 8.1 / 10 / 11)
-- `HyperTask-v1.6.0-win-x86.exe`: 32-bit Windows (Windows 7 SP1 / 8 / 8.1 / 10 / 11)
-- `HyperTask-v1.6.0-win-arm64.exe`: Windows on ARM64 (Windows 11)
+- `HyperTask-v1.7.0-win-x64.exe`: 64-bit Windows (Windows 7 SP1 / 8 / 8.1 / 10 / 11)
+- `HyperTask-v1.7.0-win-x86.exe`: 32-bit Windows (Windows 7 SP1 / 8 / 8.1 / 10 / 11)
+- `HyperTask-v1.7.0-win-arm64.exe`: Windows on ARM64 (Windows 11)
 - `SHA256SUMS.txt`: checksums for verifying downloads
 
 ## Features
